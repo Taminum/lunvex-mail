@@ -157,4 +157,35 @@ final readonly class AppConfig
 
         return $values;
     }
+
+    /**
+     * Loads configuration from LUNVEX_ENV_FILE, <projectRoot>/.env, or process environment.
+     */
+    public static function loadFromProject(string $projectRoot): self
+    {
+        $envFile = $_SERVER['LUNVEX_ENV_FILE']
+            ?? $_ENV['LUNVEX_ENV_FILE']
+            ?? getenv('LUNVEX_ENV_FILE');
+        if (is_string($envFile) && $envFile !== '') {
+            $fileMap = self::parseDotEnvFile($envFile);
+        } elseif (is_file($projectRoot . '/.env')) {
+            $fileMap = self::parseDotEnvFile($projectRoot . '/.env');
+        } else {
+            $fileMap = [];
+        }
+
+        $merged = $fileMap;
+        foreach ($_ENV as $k => $v) {
+            if (is_string($k) && is_string($v) && $v !== '') {
+                $merged[$k] = $v;
+            }
+        }
+        foreach ($_SERVER as $k => $v) {
+            if (is_string($k) && is_string($v) && $v !== '' && !array_key_exists($k, $merged)) {
+                $merged[$k] = $v;
+            }
+        }
+
+        return self::fromArray($merged);
+    }
 }

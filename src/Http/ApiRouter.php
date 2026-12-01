@@ -1,0 +1,396 @@
+<?php
+
+declare(strict_types=1);
+
+namespace LunvexMail\Http;
+
+use InvalidArgumentException;
+use LunvexMail\Address\AddressRepository;
+use LunvexMail\Address\TtlPreset;
+use LunvexMail\Auth\OwnerAuthService;
+use LunvexMail\Config\AppConfig;
+use LunvexMail\Mail\MessageRepository;
+use LunvexMail\Storage\FileStorage;
+use RuntimeException;
+
+/**
+ * Single-owner authenticated HTTP API router (receive-only, no public registration or outbound mail).
+ */
+final class ApiRouter
+{
+    public function __construct(
+        private readonly AppConfig $config,
+        private readonly OwnerAuthService $auth,
+        private readonly AddressRepository $addresses,
+        private readonly MessageRepository $messages,
+        private readonly FileStorage $storage,
+    ) {
+    }
+
+    /**
+     * Dispatches JSON API requests or returns null when route streams binary content directly.
+     *
+     * @param array<string, mixed> $query
+     * @param array<string, mixed> $body
+     */
+    public function handle(
+        string $method,
+        string $path,
+        array $query,
+        array $body,
+        ?string $csrfHeader,
+        string $clientIp,
+    ): JsonResponse {
+        $method = strtoupper($method);
+        $path = '/' . trim($path, '/');
+
+        if ($method === 'GET' && $path === '/api/session') {
+            return $this->handleGetSession();
+        }
+
+        if ($method === 'POST' && $path === '/api/login') {
+            return $this->handleLogin($body, $csrfHeader, $clientIp);
+        }
+
+        // Every endpoint below requires an authenticated owner session
+        $session = $this->auth->getAuthenticatedSession();
+        if ($session === null) {
+            return JsonResponse::error('AUTH_REQUIRED', 'Authentication is required.', 401);
+        }
+
+        if (in_array($method, ['POST', 'PATCH', 'PUT', 'DELETE'], true)) {
+            if (!$this->auth->verifyCsrfToken($csrfHeader)) {
+                return JsonResponse::error('CSRF_INVALID', 'Invalid or missing CSRF token.', 403);
+            }
+        }
+
+        $ownerId = $session['ownerId'];
+
+        if ($method === 'POST' && $path === '/api/logout') {
+            $this->auth->logoutSession();
+            return JsonResponse::ok(['ok' => true]);
+        }
+
+        if ($method === 'PATCH' && $path === '/api/settings') {
+            try {
+                $settings = $this->auth->updateSettings($ownerId, $body);
+                return JsonResponse::ok(['settings' => $settings]);
+            } catch (InvalidArgumentException $e) {
+                return JsonResponse::error('INVALID_INPUT', $e->getMessage(), 422);
+            }
+        }
+
+        if ($method === 'POST' && $path === '/api/password') {
+            $current = (string) ($body['currentPassword'] ?? '');
+            $next = (string) ($body['newPassword'] ?? '');
+            try {
+                $this->auth->changePassword($ownerId, $current, $next);
+                $newCsrf = $this->auth->loginSession($ownerId, $session['username']);
+                return JsonResponse::ok(['ok' => true, 'csrfToken' => $newCsrf]);
+            } catch (RuntimeException $e) {
+                if ($e->getMessage() === 'CURRENT_PASSWORD_INVALID') {
+                    return JsonResponse::error('CURRENT_PASSWORD_INVALID', 'Current password is incorrect.', 422);
+                }
+                if ($e->getMessage() === 'PASSWORD_TOO_SHORT') {
+                    return JsonResponse::error('PASSWORD_TOO_SHORT', 'Password must be at least 10 characters.', 422);
+                }
+                throw $e;
+            }
+        }
+
+        if ($method === 'GET' && $path === '/api/system/status') {
+            return JsonResponse::ok([
+                'status' => $this->messages->getSystemStatus($ownerId, $this->storage),
+            ]);
+        }
+
+        if ($method === 'GET' && $path === '/api/addresses') {
+            return JsonResponse::ok([
+                'addresses' => $this->addresses->listForOwner($ownerId),
+                'primaryDomain' => $this->config->primaryDomain,
+            ]);
+        }
+
+        if ($method === 'POST' && $path === '/api/addresses') {
+            $random = (bool) ($body['random'] ?? true);
+            $localPart = isset($body['localPart']) ? (string) $body['localPart'] : null;
+            $siteDomain = isset($body['siteDomain']) ? (string) $body['siteDomain'] : null;
+            $ttlRaw = (string) ($body['ttlPreset'] ?? $this->config->defaultTtlPreset->value);
+
+            if ($random && !$this->config->allowRandomAddressGeneration) {
+                return JsonResponse::error('RANDOM_DISABLED', 'Random address generation is disabled.', 403);
+            }
+
+            try {
+                $preset = TtlPreset::fromInput($ttlRaw);
+                $created = $this->addresses->create(
+                    $ownerId,
+                    $this->config->primaryDomain,
+                    $random,
+                    $localPart,
+                    $preset,
+                    $siteDomain
+                );
+                return JsonResponse::ok(['address' => $created], 201);
+            } catch (InvalidArgumentException $e) {
+                return JsonResponse::error('INVALID_ADDRESS_INPUT', $e->getMessage(), 422);
+            } catch (RuntimeException $e) {
+                if ($e->getMessage() === 'ADDRESS_CONFLICT') {
+                    return JsonResponse::error('ADDRESS_CONFLICT', 'This address already exists or is reserved by tombstone history.', 409);
+                }
+                throw $e;
+            }
+        }
+
+        if ($method === 'PATCH' && preg_match('#^/api/addresses/(\d+)/ttl$#', $path, $m) === 1) {
+            $addressId = (int) $m[1];
+            try {
+                $preset = TtlPreset::fromInput((string) ($body['ttlPreset'] ?? ''));
+                $updated = $this->addresses->updateTtl($ownerId, $addressId, $preset);
+                return JsonResponse::ok(['address' => $updated]);
+            } catch (InvalidArgumentException $e) {
+                return JsonResponse::error('INVALID_TTL_PRESET', $e->getMessage(), 422);
+            } catch (RuntimeException $e) {
+                if ($e->getMessage() === 'ADDRESS_NOT_FOUND') {
+                    return JsonResponse::error('NOT_FOUND', 'Address not found.', 404);
+                }
+                throw $e;
+            }
+        }
+
+        if ($method === 'PATCH' && preg_match('#^/api/addresses/(\d+)/pause$#', $path, $m) === 1) {
+            $addressId = (int) $m[1];
+            $paused = (bool) ($body['paused'] ?? true);
+            try {
+                $updated = $this->addresses->setPaused($ownerId, $addressId, $paused);
+                return JsonResponse::ok(['address' => $updated]);
+            } catch (RuntimeException $e) {
+                if ($e->getMessage() === 'ADDRESS_NOT_FOUND') {
+                    return JsonResponse::error('NOT_FOUND', 'Address not found.', 404);
+                }
+                throw $e;
+            }
+        }
+
+        if ($method === 'DELETE' && preg_match('#^/api/addresses/(\d+)$#', $path, $m) === 1) {
+            $addressId = (int) $m[1];
+            try {
+                $res = $this->addresses->deleteAddress($ownerId, $addressId);
+                foreach ($res['storageKeysToDelete'] as $key) {
+                    $this->storage->deleteByKey($key);
+                }
+                return JsonResponse::ok([
+                    'deletedUnpinnedMessages' => $res['deletedUnpinnedMessages'],
+                    'preservedPinnedMessages' => $res['preservedPinnedMessages'],
+                ]);
+            } catch (RuntimeException $e) {
+                if ($e->getMessage() === 'ADDRESS_NOT_FOUND') {
+                    return JsonResponse::error('NOT_FOUND', 'Address not found.', 404);
+                }
+                throw $e;
+            }
+        }
+
+        if ($method === 'GET' && $path === '/api/messages') {
+            $addressId = isset($query['address_id']) && ctype_digit((string) $query['address_id'])
+                ? (int) $query['address_id']
+                : null;
+            $filters = [
+                'addressId' => $addressId,
+                'category' => isset($query['category']) ? (string) $query['category'] : null,
+                'unreadOnly' => (($query['unread'] ?? '') === '1' || ($query['unread'] ?? '') === 'true'),
+                'pinnedOnly' => (($query['pinned'] ?? '') === '1' || ($query['pinned'] ?? '') === 'true'),
+                'attachmentsOnly' => (($query['attachments'] ?? '') === '1' || ($query['attachments'] ?? '') === 'true'),
+                'search' => isset($query['q']) ? (string) $query['q'] : null,
+                'page' => isset($query['page']) && ctype_digit((string) $query['page']) ? (int) $query['page'] : 1,
+                'perPage' => isset($query['per_page']) && ctype_digit((string) $query['per_page']) ? (int) $query['per_page'] : 30,
+            ];
+
+            return JsonResponse::ok($this->messages->listMessages($ownerId, $filters));
+        }
+
+        if ($method === 'GET' && preg_match('#^/api/messages/(\d+)$#', $path, $m) === 1) {
+            $msg = $this->messages->getMessage($ownerId, (int) $m[1]);
+            if ($msg === null) {
+                return JsonResponse::error('NOT_FOUND', 'Message not found.', 404);
+            }
+            return JsonResponse::ok(['message' => $msg]);
+        }
+
+        if ($method === 'POST' && preg_match('#^/api/messages/(\d+)/read$#', $path, $m) === 1) {
+            $isRead = array_key_exists('isRead', $body) ? (bool) $body['isRead'] : true;
+            $ok = $this->messages->setRead($ownerId, (int) $m[1], $isRead);
+            if (!$ok) {
+                return JsonResponse::error('NOT_FOUND', 'Message not found.', 404);
+            }
+            return JsonResponse::ok(['ok' => true, 'isRead' => $isRead]);
+        }
+
+        if ($method === 'POST' && preg_match('#^/api/messages/(\d+)/pin$#', $path, $m) === 1) {
+            $isPinned = array_key_exists('isPinned', $body) ? (bool) $body['isPinned'] : true;
+            $res = $this->messages->setPinned($ownerId, (int) $m[1], $isPinned);
+            if ($res === null) {
+                return JsonResponse::error('NOT_FOUND', 'Message not found.', 404);
+            }
+            return JsonResponse::ok($res);
+        }
+
+        if ($method === 'DELETE' && preg_match('#^/api/messages/(\d+)$#', $path, $m) === 1) {
+            $keys = $this->messages->deleteMessage($ownerId, (int) $m[1]);
+            if ($keys === null) {
+                return JsonResponse::error('NOT_FOUND', 'Message not found.', 404);
+            }
+            foreach ($keys as $k) {
+                $this->storage->deleteByKey($k);
+            }
+            return JsonResponse::ok(['ok' => true]);
+        }
+
+        return JsonResponse::error('ROUTE_NOT_FOUND', 'Endpoint not found.', 404);
+    }
+
+    /**
+     * Streams a binary attachment or raw EML file after strict owner authorization.
+     *
+     * @param array<string, mixed> $query
+     */
+    public function streamBinaryIfMatched(string $method, string $path, array $query): bool
+    {
+        if (strtoupper($method) !== 'GET') {
+            return false;
+        }
+
+        $path = '/' . trim($path, '/');
+        $isAttachment = preg_match('#^/api/attachments/(\d+)$#', $path, $attMatch) === 1;
+        $isEml = !$isAttachment && preg_match('#^/api/messages/(\d+)/eml$#', $path, $emlMatch) === 1;
+
+        if (!$isAttachment && !$isEml) {
+            return false;
+        }
+
+        $session = $this->auth->getAuthenticatedSession();
+        if ($session === null) {
+            JsonResponse::error('AUTH_REQUIRED', 'Authentication is required.', 401)->emit();
+            return true;
+        }
+
+        $ownerId = $session['ownerId'];
+
+        if ($isAttachment) {
+            $att = $this->messages->getOwnedAttachment($ownerId, (int) $attMatch[1]);
+            if ($att === null) {
+                JsonResponse::error('NOT_FOUND', 'Attachment not found.', 404)->emit();
+                return true;
+            }
+
+            $bytes = $this->storage->readByKey((string) $att['storage_key']);
+            $inlineRequested = (($query['inline'] ?? '') === '1');
+            $allowInline = $inlineRequested && (int) $att['is_safe_inline_image'] === 1;
+
+            $filename = str_replace(['"', "\r", "\n"], '', (string) $att['original_filename']);
+            $contentType = $allowInline ? (string) $att['mime_type'] : 'application/octet-stream';
+            $disposition = $allowInline ? 'inline' : 'attachment';
+
+            http_response_code(200);
+            header('Content-Type: ' . $contentType);
+            header('Content-Length: ' . strlen($bytes));
+            header(sprintf('Content-Disposition: %s; filename="%s"', $disposition, $filename));
+            header('X-Content-Type-Options: nosniff');
+            header('Cache-Control: no-store, no-cache, must-revalidate, private');
+            header('Content-Security-Policy: sandbox; default-src \'none\'');
+            header('Referrer-Policy: no-referrer');
+            echo $bytes;
+            return true;
+        }
+
+        $emlMeta = $this->messages->getOwnedRawEmlMeta($ownerId, (int) $emlMatch[1]);
+        if ($emlMeta === null) {
+            JsonResponse::error('NOT_FOUND', 'Original EML message not found.', 404)->emit();
+            return true;
+        }
+
+        $bytes = $this->storage->readByKey($emlMeta['raw_eml_key']);
+        $safeSubject = preg_replace('/[^a-zA-Z0-9._-]+/', '-', $emlMeta['subject']) ?: 'message';
+        $safeName = sprintf('lunvex-%d-%s.eml', $emlMeta['id'], trim(substr($safeSubject, 0, 48), '-'));
+
+        http_response_code(200);
+        header('Content-Type: message/rfc822; charset=utf-8');
+        header('Content-Length: ' . strlen($bytes));
+        header(sprintf('Content-Disposition: attachment; filename="%s"', $safeName));
+        header('X-Content-Type-Options: nosniff');
+        header('Cache-Control: no-store, no-cache, must-revalidate, private');
+        header('Referrer-Policy: no-referrer');
+        echo $bytes;
+        return true;
+    }
+
+    private function handleGetSession(): JsonResponse
+    {
+        $session = $this->auth->getAuthenticatedSession();
+        if (!isset($_SESSION['login_csrf'])) {
+            $_SESSION['login_csrf'] = bin2hex(random_bytes(32));
+        }
+
+        if ($session === null) {
+            return JsonResponse::ok([
+                'authenticated' => false,
+                'loginCsrf' => (string) $_SESSION['login_csrf'],
+                'primaryDomain' => $this->config->primaryDomain,
+                'defaultTheme' => OwnerAuthService::DEFAULT_THEME,
+                'defaultLocale' => OwnerAuthService::DEFAULT_LOCALE,
+            ]);
+        }
+
+        return JsonResponse::ok([
+            'authenticated' => true,
+            'username' => $session['username'],
+            'csrfToken' => $session['csrfToken'],
+            'primaryDomain' => $this->config->primaryDomain,
+            'allowRandomAddressGeneration' => $this->config->allowRandomAddressGeneration,
+            'settings' => $this->auth->getSettings($session['ownerId']),
+        ]);
+    }
+
+    /**
+     * @param array<string, mixed> $body
+     */
+    private function handleLogin(array $body, ?string $csrfHeader, string $clientIp): JsonResponse
+    {
+        $this->auth->startHttpSession();
+        $expectedLoginCsrf = (string) ($_SESSION['login_csrf'] ?? '');
+        if ($expectedLoginCsrf === '' || $csrfHeader === null || !hash_equals($expectedLoginCsrf, $csrfHeader)) {
+            return JsonResponse::error('CSRF_INVALID', 'Invalid login security token. Reload and try again.', 403);
+        }
+
+        $username = (string) ($body['username'] ?? '');
+        $password = (string) ($body['password'] ?? '');
+        if ($username === '' || $password === '') {
+            return JsonResponse::error('AUTH_INVALID_CREDENTIALS', 'Username and password are required.', 422);
+        }
+
+        $res = $this->auth->authenticate($username, $password, $clientIp);
+        if (!$res['ok']) {
+            if ($res['errorCode'] === 'AUTH_RATE_LIMITED') {
+                return JsonResponse::error(
+                    'AUTH_RATE_LIMITED',
+                    'Too many failed login attempts. Please wait before trying again.',
+                    429,
+                    ['retryAfterSeconds' => $res['retryAfterSeconds']]
+                );
+            }
+            return JsonResponse::error('AUTH_INVALID_CREDENTIALS', 'Invalid username or password.', 401);
+        }
+
+        $csrfToken = $this->auth->loginSession((int) $res['ownerId'], (string) $res['username']);
+        unset($_SESSION['login_csrf']);
+
+        return JsonResponse::ok([
+            'authenticated' => true,
+            'username' => $res['username'],
+            'csrfToken' => $csrfToken,
+            'primaryDomain' => $this->config->primaryDomain,
+            'allowRandomAddressGeneration' => $this->config->allowRandomAddressGeneration,
+            'settings' => $this->auth->getSettings((int) $res['ownerId']),
+        ]);
+    }
+}

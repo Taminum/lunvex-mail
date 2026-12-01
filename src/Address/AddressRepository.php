@@ -1,0 +1,375 @@
+<?php
+
+declare(strict_types=1);
+
+namespace LunvexMail\Address;
+
+use DateTimeImmutable;
+use DateTimeZone;
+use PDO;
+use RuntimeException;
+
+/**
+ * Manages personal and temporary email addresses with tombstone protection and strict UTC/NULL TTL semantics.
+ */
+final class AddressRepository
+{
+    public function __construct(private readonly PDO $pdo)
+    {
+    }
+
+    /**
+     * Lists non-deleted addresses (and deleted addresses that still retain pinned archive messages) for the owner.
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function listForOwner(int $ownerId): array
+    {
+        $sql = 'SELECT a.id, a.local_part, a.full_address, a.site_domain, a.ttl_preset, a.status,
+                       a.created_at, a.expires_at, a.paused_at, a.deleted_at,
+                       d.domain,
+                       (SELECT COUNT(*) FROM messages m WHERE m.address_id = a.id AND m.is_read = 0) AS unread_count,
+                       (SELECT COUNT(*) FROM messages m WHERE m.address_id = a.id) AS total_count,
+                       (SELECT COUNT(*) FROM messages m WHERE m.address_id = a.id AND m.is_pinned = 1) AS pinned_count
+                FROM mail_addresses a
+                INNER JOIN mail_domains d ON d.id = a.domain_id
+                WHERE a.owner_id = :owner_id
+                  AND (a.status <> \'deleted\' OR EXISTS (SELECT 1 FROM messages mp WHERE mp.address_id = a.id AND mp.is_pinned = 1))
+                ORDER BY
+                  CASE
+                    WHEN a.status = \'active\' AND (a.expires_at IS NULL OR a.expires_at > UTC_TIMESTAMP()) THEN 0
+                    WHEN a.status = \'paused\' THEN 1
+                    ELSE 2
+                  END ASC,
+                  a.created_at DESC,
+                  a.id DESC';
+
+        $stmt = $this->pdo->prepare($sql);
+        $stmt->execute(['owner_id' => $ownerId]);
+
+        return array_map([$this, 'formatAddressRow'], $stmt->fetchAll());
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    public function findOwned(int $ownerId, int $addressId): ?array
+    {
+        $stmt = $this->pdo->prepare(
+            'SELECT a.id, a.local_part, a.full_address, a.site_domain, a.ttl_preset, a.status,
+                    a.created_at, a.expires_at, a.paused_at, a.deleted_at, d.domain,
+                    (SELECT COUNT(*) FROM messages m WHERE m.address_id = a.id AND m.is_read = 0) AS unread_count,
+                    (SELECT COUNT(*) FROM messages m WHERE m.address_id = a.id) AS total_count,
+                    (SELECT COUNT(*) FROM messages m WHERE m.address_id = a.id AND m.is_pinned = 1) AS pinned_count
+             FROM mail_addresses a
+             INNER JOIN mail_domains d ON d.id = a.domain_id
+             WHERE a.id = :id AND a.owner_id = :owner_id
+             LIMIT 1'
+        );
+        $stmt->execute(['id' => $addressId, 'owner_id' => $ownerId]);
+        $row = $stmt->fetch();
+
+        return is_array($row) ? $this->formatAddressRow($row) : null;
+    }
+
+    /**
+     * Creates either a random or manual address with tombstone collision protection.
+     *
+     * @return array<string, mixed>
+     */
+    public function create(
+        int $ownerId,
+        string $primaryDomain,
+        bool $random,
+        ?string $manualLocalPart,
+        TtlPreset $preset,
+        ?string $siteDomainInput,
+    ): array {
+        $domainRow = $this->getDomainByName($primaryDomain);
+        $siteDomain = AddressValidator::normalizeSiteDomain($siteDomainInput);
+
+        $now = new DateTimeImmutable('now', new DateTimeZone('UTC'));
+        $nowSql = $now->format('Y-m-d H:i:s');
+        $expiresSql = $preset->computeExpiresAtSql($now);
+
+        $this->pdo->beginTransaction();
+        try {
+            if ($random) {
+                $localPart = $this->pickUnusedRandomLocalPart($domainRow['domain']);
+            } else {
+                $localPart = AddressValidator::normalizeManualLocalPart((string) $manualLocalPart);
+                $candidateFull = $localPart . '@' . $domainRow['domain'];
+                if ($this->addressOrTombstoneExists($candidateFull)) {
+                    throw new RuntimeException('ADDRESS_CONFLICT');
+                }
+            }
+
+            $fullAddress = $localPart . '@' . $domainRow['domain'];
+
+            $ins = $this->pdo->prepare(
+                'INSERT INTO mail_addresses (
+                    owner_id, domain_id, local_part, full_address, site_domain,
+                    ttl_preset, status, created_at, updated_at, expires_at
+                ) VALUES (
+                    :owner_id, :domain_id, :local_part, :full_address, :site_domain,
+                    :ttl_preset, \'active\', :created_at, :updated_at, :expires_at
+                )'
+            );
+            $ins->execute([
+                'owner_id' => $ownerId,
+                'domain_id' => $domainRow['id'],
+                'local_part' => $localPart,
+                'full_address' => $fullAddress,
+                'site_domain' => $siteDomain,
+                'ttl_preset' => $preset->value,
+                'created_at' => $nowSql,
+                'updated_at' => $nowSql,
+                'expires_at' => $expiresSql,
+            ]);
+
+            $addressId = (int) $this->pdo->lastInsertId();
+
+            $tomb = $this->pdo->prepare(
+                'INSERT INTO address_tombstones (full_address, domain_id, original_address_id, reason, recorded_at)
+                 VALUES (:full_address, :domain_id, :addr_id, \'issued\', :recorded_at)
+                 ON DUPLICATE KEY UPDATE original_address_id = VALUES(original_address_id)'
+            );
+            $tomb->execute([
+                'full_address' => $fullAddress,
+                'domain_id' => $domainRow['id'],
+                'addr_id' => $addressId,
+                'recorded_at' => $nowSql,
+            ]);
+
+            $this->pdo->commit();
+        } catch (\Throwable $e) {
+            if ($this->pdo->inTransaction()) {
+                $this->pdo->rollBack();
+            }
+            throw $e;
+        }
+
+        $created = $this->findOwned($ownerId, $addressId);
+        if ($created === null) {
+            throw new RuntimeException('Created address could not be loaded.');
+        }
+
+        return $created;
+    }
+
+    /**
+     * Explicitly updates TTL preset (including finite -> never and never -> finite transitions) without overwriting never with defaults.
+     *
+     * @return array<string, mixed>
+     */
+    public function updateTtl(int $ownerId, int $addressId, TtlPreset $preset): array
+    {
+        $existing = $this->findOwned($ownerId, $addressId);
+        if ($existing === null || $existing['status'] === 'deleted') {
+            throw new RuntimeException('ADDRESS_NOT_FOUND');
+        }
+
+        $now = new DateTimeImmutable('now', new DateTimeZone('UTC'));
+        $expiresSql = $preset->computeExpiresAtSql($now);
+
+        $upd = $this->pdo->prepare(
+            'UPDATE mail_addresses
+             SET ttl_preset = :preset,
+                 expires_at = :expires_at,
+                 updated_at = :updated_at
+             WHERE id = :id AND owner_id = :owner_id'
+        );
+        $upd->execute([
+            'preset' => $preset->value,
+            'expires_at' => $expiresSql,
+            'updated_at' => $now->format('Y-m-d H:i:s'),
+            'id' => $addressId,
+            'owner_id' => $ownerId,
+        ]);
+
+        return $this->findOwned($ownerId, $addressId) ?? throw new RuntimeException('ADDRESS_NOT_FOUND');
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function setPaused(int $ownerId, int $addressId, bool $paused): array
+    {
+        $existing = $this->findOwned($ownerId, $addressId);
+        if ($existing === null || $existing['status'] === 'deleted') {
+            throw new RuntimeException('ADDRESS_NOT_FOUND');
+        }
+
+        $newStatus = $paused ? 'paused' : 'active';
+        $upd = $this->pdo->prepare(
+            'UPDATE mail_addresses
+             SET status = :status,
+                 paused_at = CASE WHEN :is_paused = 1 THEN UTC_TIMESTAMP() ELSE NULL END,
+                 updated_at = UTC_TIMESTAMP()
+             WHERE id = :id AND owner_id = :owner_id'
+        );
+        $upd->execute([
+            'status' => $newStatus,
+            'is_paused' => $paused ? 1 : 0,
+            'id' => $addressId,
+            'owner_id' => $ownerId,
+        ]);
+
+        return $this->findOwned($ownerId, $addressId) ?? throw new RuntimeException('ADDRESS_NOT_FOUND');
+    }
+
+    /**
+     * Marks an address deleted, records a tombstone, removes unpinned messages, and preserves pinned messages in the owner archive.
+     *
+     * @return array{deletedUnpinnedMessages: int, preservedPinnedMessages: int, storageKeysToDelete: list<string>}
+     */
+    public function deleteAddress(int $ownerId, int $addressId): array
+    {
+        $existing = $this->findOwned($ownerId, $addressId);
+        if ($existing === null) {
+            throw new RuntimeException('ADDRESS_NOT_FOUND');
+        }
+
+        $this->pdo->beginTransaction();
+        try {
+            $upd = $this->pdo->prepare(
+                'UPDATE mail_addresses
+                 SET status = \'deleted\', deleted_at = UTC_TIMESTAMP(), updated_at = UTC_TIMESTAMP()
+                 WHERE id = :id AND owner_id = :owner_id'
+            );
+            $upd->execute(['id' => $addressId, 'owner_id' => $ownerId]);
+
+            $tomb = $this->pdo->prepare(
+                'UPDATE address_tombstones SET reason = \'deleted\', recorded_at = UTC_TIMESTAMP() WHERE full_address = :addr'
+            );
+            $tomb->execute(['addr' => $existing['fullAddress']]);
+
+            // Collect file keys for unpinned messages before deleting DB rows
+            $keys = $this->collectUnpinnedStorageKeys($addressId);
+
+            $delMsg = $this->pdo->prepare('DELETE FROM messages WHERE address_id = :id AND owner_id = :owner_id AND is_pinned = 0');
+            $delMsg->execute(['id' => $addressId, 'owner_id' => $ownerId]);
+            $deletedUnpinned = $delMsg->rowCount();
+
+            $pinnedStmt = $this->pdo->prepare('SELECT COUNT(*) FROM messages WHERE address_id = :id AND owner_id = :owner_id AND is_pinned = 1');
+            $pinnedStmt->execute(['id' => $addressId, 'owner_id' => $ownerId]);
+            $preservedPinned = (int) $pinnedStmt->fetchColumn();
+
+            $this->pdo->commit();
+
+            return [
+                'deletedUnpinnedMessages' => $deletedUnpinned,
+                'preservedPinnedMessages' => $preservedPinned,
+                'storageKeysToDelete' => $keys,
+            ];
+        } catch (\Throwable $e) {
+            if ($this->pdo->inTransaction()) {
+                $this->pdo->rollBack();
+            }
+            throw $e;
+        }
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function collectUnpinnedStorageKeys(int $addressId): array
+    {
+        $keys = [];
+        $emlStmt = $this->pdo->prepare('SELECT raw_eml_key FROM messages WHERE address_id = :id AND is_pinned = 0 AND raw_eml_key IS NOT NULL');
+        $emlStmt->execute(['id' => $addressId]);
+        foreach ($emlStmt->fetchAll(PDO::FETCH_COLUMN) as $k) {
+            $keys[] = (string) $k;
+        }
+
+        $attStmt = $this->pdo->prepare(
+            'SELECT ma.storage_key
+             FROM message_attachments ma
+             INNER JOIN messages m ON m.id = ma.message_id
+             WHERE m.address_id = :id AND m.is_pinned = 0'
+        );
+        $attStmt->execute(['id' => $addressId]);
+        foreach ($attStmt->fetchAll(PDO::FETCH_COLUMN) as $k) {
+            $keys[] = (string) $k;
+        }
+
+        return $keys;
+    }
+
+    private function pickUnusedRandomLocalPart(string $domain): string
+    {
+        for ($i = 0; $i < 25; $i++) {
+            $candidate = AddressValidator::generateRandomLocalPart(10);
+            if (!$this->addressOrTombstoneExists($candidate . '@' . $domain)) {
+                return $candidate;
+            }
+        }
+
+        throw new RuntimeException('Unable to allocate unique random address after multiple attempts.');
+    }
+
+    private function addressOrTombstoneExists(string $fullAddress): bool
+    {
+        $addrStmt = $this->pdo->prepare('SELECT 1 FROM mail_addresses WHERE full_address = :addr LIMIT 1');
+        $addrStmt->execute(['addr' => $fullAddress]);
+        if ($addrStmt->fetchColumn() !== false) {
+            return true;
+        }
+
+        $tombStmt = $this->pdo->prepare('SELECT 1 FROM address_tombstones WHERE full_address = :addr LIMIT 1');
+        $tombStmt->execute(['addr' => $fullAddress]);
+        return $tombStmt->fetchColumn() !== false;
+    }
+
+    /**
+     * @return array{id: int, domain: string}
+     */
+    private function getDomainByName(string $domain): array
+    {
+        $normalized = AddressValidator::normalizeDomain($domain);
+        $stmt = $this->pdo->prepare('SELECT id, domain FROM mail_domains WHERE domain = :domain AND is_active = 1 LIMIT 1');
+        $stmt->execute(['domain' => $normalized]);
+        $row = $stmt->fetch();
+
+        if (!is_array($row)) {
+            throw new RuntimeException(sprintf('Active domain "%s" is not configured.', $normalized));
+        }
+
+        return ['id' => (int) $row['id'], 'domain' => (string) $row['domain']];
+    }
+
+    /**
+     * @param array<string, mixed> $row
+     * @return array<string, mixed>
+     */
+    private function formatAddressRow(array $row): array
+    {
+        $expiresAt = $row['expires_at'] !== null ? (string) $row['expires_at'] : null;
+        $nowUtc = (new DateTimeImmutable('now', new DateTimeZone('UTC')))->format('Y-m-d H:i:s');
+        $isExpired = $expiresAt !== null && $expiresAt <= $nowUtc;
+
+        $effectiveState = match ((string) $row['status']) {
+            'deleted' => 'deleted',
+            'paused' => 'paused',
+            default => $isExpired ? 'expired' : 'active',
+        };
+
+        return [
+            'id' => (int) $row['id'],
+            'localPart' => (string) $row['local_part'],
+            'fullAddress' => (string) $row['full_address'],
+            'domain' => (string) $row['domain'],
+            'siteDomain' => $row['site_domain'] !== null ? (string) $row['site_domain'] : null,
+            'ttlPreset' => (string) $row['ttl_preset'],
+            'status' => (string) $row['status'],
+            'effectiveState' => $effectiveState,
+            'isPermanent' => $expiresAt === null,
+            'isExpired' => $isExpired,
+            'createdAtUtc' => str_replace(' ', 'T', (string) $row['created_at']) . 'Z',
+            'expiresAtUtc' => $expiresAt !== null ? str_replace(' ', 'T', $expiresAt) . 'Z' : null,
+            'unreadCount' => (int) $row['unread_count'],
+            'totalCount' => (int) $row['total_count'],
+            'pinnedCount' => (int) $row['pinned_count'],
+        ];
+    }
+}

@@ -1,0 +1,437 @@
+<?php
+
+declare(strict_types=1);
+
+namespace LunvexMail\Mail;
+
+use LunvexMail\Storage\FileStorage;
+use PDO;
+
+/**
+ * Owner-scoped repository for inbox queries, message actions, attachments, and diagnostics.
+ */
+final class MessageRepository
+{
+    public function __construct(private readonly PDO $pdo)
+    {
+    }
+
+    /**
+     * @param array{
+     *   addressId?: int|null,
+     *   category?: string|null,
+     *   unreadOnly?: bool,
+     *   pinnedOnly?: bool,
+     *   attachmentsOnly?: bool,
+     *   search?: string|null,
+     *   page?: int,
+     *   perPage?: int
+     * } $filters
+     * @return array{
+     *   items: list<array<string, mixed>>,
+     *   total: int,
+     *   page: int,
+     *   perPage: int,
+     *   totalPages: int,
+     *   unreadTotal: int,
+     *   pinnedTotal: int,
+     *   latestOtp: array<string, mixed>|null
+     * }
+     */
+    public function listMessages(int $ownerId, array $filters = []): array
+    {
+        $page = max(1, (int) ($filters['page'] ?? 1));
+        $perPage = min(100, max(1, (int) ($filters['perPage'] ?? 30)));
+        $offset = ($page - 1) * $perPage;
+
+        $where = ['m.owner_id = :owner_id'];
+        $params = ['owner_id' => $ownerId];
+
+        $addressId = $filters['addressId'] ?? null;
+        if (is_int($addressId) && $addressId > 0) {
+            $where[] = 'm.address_id = :address_id';
+            $params['address_id'] = $addressId;
+        }
+
+        $category = $filters['category'] ?? null;
+        $validCategories = [
+            MessageClassifier::CATEGORY_OTP,
+            MessageClassifier::CATEGORY_ACCOUNT,
+            MessageClassifier::CATEGORY_ORDERS,
+            MessageClassifier::CATEGORY_NOTIFICATIONS,
+            MessageClassifier::CATEGORY_OTHER,
+        ];
+        if (is_string($category) && in_array($category, $validCategories, true)) {
+            $where[] = 'm.category = :category';
+            $params['category'] = $category;
+        }
+
+        if (!empty($filters['unreadOnly'])) {
+            $where[] = 'm.is_read = 0';
+        }
+        if (!empty($filters['pinnedOnly'])) {
+            $where[] = 'm.is_pinned = 1';
+        }
+        if (!empty($filters['attachmentsOnly'])) {
+            $where[] = 'm.has_attachments = 1';
+        }
+
+        $search = trim((string) ($filters['search'] ?? ''));
+        if ($search !== '') {
+            $like = '%' . $this->escapeLike($search) . '%';
+            $where[] = '(m.subject LIKE :q1 ESCAPE \'\\\\\' OR m.sender_name LIKE :q2 ESCAPE \'\\\\\' OR m.sender_address LIKE :q3 ESCAPE \'\\\\\' OR m.envelope_recipient LIKE :q4 ESCAPE \'\\\\\' OR m.snippet LIKE :q5 ESCAPE \'\\\\\' OR m.otp_code LIKE :q6 ESCAPE \'\\\\\')';
+            $params['q1'] = $like;
+            $params['q2'] = $like;
+            $params['q3'] = $like;
+            $params['q4'] = $like;
+            $params['q5'] = $like;
+            $params['q6'] = $like;
+        }
+
+        $whereSql = implode(' AND ', $where);
+
+        $countStmt = $this->pdo->prepare("SELECT COUNT(*) FROM messages m WHERE {$whereSql}");
+        $countStmt->execute($params);
+        $total = (int) $countStmt->fetchColumn();
+        $totalPages = max(1, (int) ceil($total / $perPage));
+
+        $listSql = "SELECT m.id, m.address_id, m.envelope_recipient, m.sender_address, m.sender_name,
+                           m.subject, m.snippet, m.otp_code, m.otp_context, m.category,
+                           m.is_read, m.is_pinned, m.has_attachments, m.received_at,
+                           (SELECT COUNT(*) FROM message_attachments ma WHERE ma.message_id = m.id) AS attachment_count
+                    FROM messages m
+                    WHERE {$whereSql}
+                    ORDER BY m.received_at DESC, m.id DESC
+                    LIMIT {$perPage} OFFSET {$offset}";
+
+        $listStmt = $this->pdo->prepare($listSql);
+        $listStmt->execute($params);
+        $items = array_map([$this, 'formatListRow'], $listStmt->fetchAll());
+
+        // Scope summary counters (unfiltered by search/category so topbar/badges stay meaningful)
+        $scopeSql = 'm.owner_id = :owner_id' . (is_int($addressId) && $addressId > 0 ? ' AND m.address_id = :address_id' : '');
+        $scopeParams = ['owner_id' => $ownerId];
+        if (is_int($addressId) && $addressId > 0) {
+            $scopeParams['address_id'] = $addressId;
+        }
+
+        $statsStmt = $this->pdo->prepare(
+            "SELECT
+                SUM(CASE WHEN m.is_read = 0 THEN 1 ELSE 0 END) AS unread_total,
+                SUM(CASE WHEN m.is_pinned = 1 THEN 1 ELSE 0 END) AS pinned_total
+             FROM messages m WHERE {$scopeSql}"
+        );
+        $statsStmt->execute($scopeParams);
+        $stats = $statsStmt->fetch() ?: [];
+
+        $latestOtp = $this->findLatestUnreadOtp($ownerId, is_int($addressId) && $addressId > 0 ? $addressId : null);
+
+        return [
+            'items' => $items,
+            'total' => $total,
+            'page' => $page,
+            'perPage' => $perPage,
+            'totalPages' => $totalPages,
+            'unreadTotal' => (int) ($stats['unread_total'] ?? 0),
+            'pinnedTotal' => (int) ($stats['pinned_total'] ?? 0),
+            'latestOtp' => $latestOtp,
+        ];
+    }
+
+    /**
+     * Returns full message details strictly scoped to $ownerId without mutating is_read.
+     *
+     * @return array<string, mixed>|null
+     */
+    public function getMessage(int $ownerId, int $messageId): ?array
+    {
+        $stmt = $this->pdo->prepare(
+            'SELECT m.*, a.status AS address_status, a.expires_at AS address_expires_at
+             FROM messages m
+             INNER JOIN mail_addresses a ON a.id = m.address_id
+             WHERE m.id = :id AND m.owner_id = :owner_id
+             LIMIT 1'
+        );
+        $stmt->execute(['id' => $messageId, 'owner_id' => $ownerId]);
+        $row = $stmt->fetch();
+
+        if (!is_array($row)) {
+            return null;
+        }
+
+        $attStmt = $this->pdo->prepare(
+            'SELECT id, original_filename, mime_type, size_bytes, content_id, is_inline, is_safe_inline_image
+             FROM message_attachments
+             WHERE message_id = :msg_id
+             ORDER BY id ASC'
+        );
+        $attStmt->execute(['msg_id' => $messageId]);
+        $attachments = [];
+        foreach ($attStmt->fetchAll() as $att) {
+            $attachments[] = [
+                'id' => (int) $att['id'],
+                'filename' => (string) $att['original_filename'],
+                'mimeType' => (string) $att['mime_type'],
+                'sizeBytes' => (int) $att['size_bytes'],
+                'contentId' => $att['content_id'] !== null ? (string) $att['content_id'] : null,
+                'isInline' => (int) $att['is_inline'] === 1,
+                'isSafeInlineImage' => (int) $att['is_safe_inline_image'] === 1,
+            ];
+        }
+
+        $warnings = [];
+        if ($row['attachment_warnings'] !== null && $row['attachment_warnings'] !== '') {
+            $decoded = json_decode((string) $row['attachment_warnings'], true);
+            if (is_array($decoded)) {
+                $warnings = array_values(array_map('strval', $decoded));
+            }
+        }
+
+        return [
+            'id' => (int) $row['id'],
+            'addressId' => (int) $row['address_id'],
+            'envelopeRecipient' => (string) $row['envelope_recipient'],
+            'envelopeSender' => (string) $row['envelope_sender'],
+            'senderAddress' => (string) $row['sender_address'],
+            'senderName' => (string) $row['sender_name'],
+            'headerTo' => $row['header_to'] !== null ? (string) $row['header_to'] : null,
+            'headerCc' => $row['header_cc'] !== null ? (string) $row['header_cc'] : null,
+            'messageIdHeader' => $row['message_id_header'] !== null ? (string) $row['message_id_header'] : null,
+            'subject' => (string) $row['subject'],
+            'snippet' => (string) $row['snippet'],
+            'textBody' => $row['text_body'] !== null ? (string) $row['text_body'] : null,
+            'htmlSanitized' => $row['html_sanitized'] !== null ? (string) $row['html_sanitized'] : null,
+            'hasRemoteResourcesBlocked' => (int) $row['has_remote_resources_blocked'] === 1,
+            'rawHeaders' => (string) ($row['raw_headers'] ?? ''),
+            'hasRawEml' => $row['raw_eml_key'] !== null,
+            'rawEmlSize' => (int) $row['raw_eml_size'],
+            'otpCode' => $row['otp_code'] !== null ? (string) $row['otp_code'] : null,
+            'otpContext' => $row['otp_context'] !== null ? (string) $row['otp_context'] : null,
+            'category' => (string) $row['category'],
+            'isRead' => (int) $row['is_read'] === 1,
+            'isPinned' => (int) $row['is_pinned'] === 1,
+            'hasAttachments' => (int) $row['has_attachments'] === 1,
+            'attachmentWarnings' => $warnings,
+            'attachments' => $attachments,
+            'sentAtUtc' => $row['sent_at'] !== null ? str_replace(' ', 'T', (string) $row['sent_at']) . 'Z' : null,
+            'receivedAtUtc' => $this->formatUtcMicro((string) $row['received_at']),
+            'addressExpired' => $row['address_expires_at'] !== null && (string) $row['address_expires_at'] <= gmdate('Y-m-d H:i:s'),
+            'addressStatus' => (string) $row['address_status'],
+        ];
+    }
+
+    public function setRead(int $ownerId, int $messageId, bool $isRead): bool
+    {
+        $stmt = $this->pdo->prepare('UPDATE messages SET is_read = :is_read WHERE id = :id AND owner_id = :owner_id');
+        $stmt->execute(['is_read' => $isRead ? 1 : 0, 'id' => $messageId, 'owner_id' => $ownerId]);
+
+        $check = $this->pdo->prepare('SELECT 1 FROM messages WHERE id = :id AND owner_id = :owner_id LIMIT 1');
+        $check->execute(['id' => $messageId, 'owner_id' => $ownerId]);
+        return $check->fetchColumn() !== false;
+    }
+
+    public function setPinned(int $ownerId, int $messageId, bool $isPinned): ?array
+    {
+        $stmt = $this->pdo->prepare('UPDATE messages SET is_pinned = :is_pinned WHERE id = :id AND owner_id = :owner_id');
+        $stmt->execute(['is_pinned' => $isPinned ? 1 : 0, 'id' => $messageId, 'owner_id' => $ownerId]);
+
+        $msg = $this->getMessage($ownerId, $messageId);
+        if ($msg === null) {
+            return null;
+        }
+
+        $willExpireCleanup = !$isPinned && ($msg['addressExpired'] || $msg['addressStatus'] === 'deleted');
+
+        return [
+            'message' => $msg,
+            'subjectToCleanupWarning' => $willExpireCleanup,
+        ];
+    }
+
+    /**
+     * Deletes a single message owned by $ownerId and returns storage keys to unlink.
+     *
+     * @return list<string>|null null if message does not exist for owner
+     */
+    public function deleteMessage(int $ownerId, int $messageId): ?array
+    {
+        $this->pdo->beginTransaction();
+        try {
+            $msgStmt = $this->pdo->prepare('SELECT raw_eml_key FROM messages WHERE id = :id AND owner_id = :owner_id LIMIT 1 FOR UPDATE');
+            $msgStmt->execute(['id' => $messageId, 'owner_id' => $ownerId]);
+            $msg = $msgStmt->fetch();
+            if (!is_array($msg)) {
+                $this->pdo->rollBack();
+                return null;
+            }
+
+            $keys = [];
+            if ($msg['raw_eml_key'] !== null) {
+                $keys[] = (string) $msg['raw_eml_key'];
+            }
+
+            $attStmt = $this->pdo->prepare('SELECT storage_key FROM message_attachments WHERE message_id = :id');
+            $attStmt->execute(['id' => $messageId]);
+            foreach ($attStmt->fetchAll(PDO::FETCH_COLUMN) as $k) {
+                $keys[] = (string) $k;
+            }
+
+            $del = $this->pdo->prepare('DELETE FROM messages WHERE id = :id AND owner_id = :owner_id');
+            $del->execute(['id' => $messageId, 'owner_id' => $ownerId]);
+
+            $this->pdo->commit();
+            return $keys;
+        } catch (\Throwable $e) {
+            if ($this->pdo->inTransaction()) {
+                $this->pdo->rollBack();
+            }
+            throw $e;
+        }
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    public function getOwnedAttachment(int $ownerId, int $attachmentId): ?array
+    {
+        $stmt = $this->pdo->prepare(
+            'SELECT ma.id, ma.message_id, ma.storage_key, ma.original_filename, ma.mime_type,
+                    ma.size_bytes, ma.is_inline, ma.is_safe_inline_image
+             FROM message_attachments ma
+             INNER JOIN messages m ON m.id = ma.message_id
+             WHERE ma.id = :att_id AND m.owner_id = :owner_id
+             LIMIT 1'
+        );
+        $stmt->execute(['att_id' => $attachmentId, 'owner_id' => $ownerId]);
+        $row = $stmt->fetch();
+
+        return is_array($row) ? $row : null;
+    }
+
+    /**
+     * @return array{id: int, raw_eml_key: string, subject: string}|null
+     */
+    public function getOwnedRawEmlMeta(int $ownerId, int $messageId): ?array
+    {
+        $stmt = $this->pdo->prepare(
+            'SELECT id, raw_eml_key, subject FROM messages WHERE id = :id AND owner_id = :owner_id AND raw_eml_key IS NOT NULL LIMIT 1'
+        );
+        $stmt->execute(['id' => $messageId, 'owner_id' => $ownerId]);
+        $row = $stmt->fetch();
+
+        return is_array($row)
+            ? ['id' => (int) $row['id'], 'raw_eml_key' => (string) $row['raw_eml_key'], 'subject' => (string) $row['subject']]
+            : null;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function getSystemStatus(int $ownerId, FileStorage $storage): array
+    {
+        $usedBytes = $storage->getUsedBytes();
+        $maxBytes = $storage->getMaxStorageBytes();
+
+        $addrStats = $this->pdo->prepare(
+            'SELECT
+                COUNT(*) AS total_addresses,
+                SUM(CASE WHEN status = \'active\' AND (expires_at IS NULL OR expires_at > UTC_TIMESTAMP()) THEN 1 ELSE 0 END) AS active_addresses
+             FROM mail_addresses WHERE owner_id = :owner_id AND status <> \'deleted\''
+        );
+        $addrStats->execute(['owner_id' => $ownerId]);
+        $a = $addrStats->fetch() ?: [];
+
+        $msgStats = $this->pdo->prepare(
+            'SELECT COUNT(*) AS total_messages,
+                    SUM(CASE WHEN is_pinned = 1 THEN 1 ELSE 0 END) AS pinned_messages,
+                    MAX(received_at) AS last_received_at
+             FROM messages WHERE owner_id = :owner_id'
+        );
+        $msgStats->execute(['owner_id' => $ownerId]);
+        $m = $msgStats->fetch() ?: [];
+
+        return [
+            'storageUsedBytes' => $usedBytes,
+            'storageLimitBytes' => $maxBytes,
+            'storageQuotaNearLimit' => $maxBytes > 0 ? ($usedBytes / $maxBytes) >= 0.9 : false,
+            'storageQuotaExceeded' => $usedBytes >= $maxBytes,
+            'totalAddresses' => (int) ($a['total_addresses'] ?? 0),
+            'activeAddresses' => (int) ($a['active_addresses'] ?? 0),
+            'totalMessages' => (int) ($m['total_messages'] ?? 0),
+            'pinnedMessages' => (int) ($m['pinned_messages'] ?? 0),
+            'lastReceivedAtUtc' => $m['last_received_at'] !== null ? $this->formatUtcMicro((string) $m['last_received_at']) : null,
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    private function findLatestUnreadOtp(int $ownerId, ?int $addressId): ?array
+    {
+        $sql = 'SELECT id, address_id, envelope_recipient, sender_name, subject, otp_code, otp_context, received_at
+                FROM messages
+                WHERE owner_id = :owner_id
+                  AND is_read = 0
+                  AND otp_code IS NOT NULL';
+        $params = ['owner_id' => $ownerId];
+        if ($addressId !== null) {
+            $sql .= ' AND address_id = :address_id';
+            $params['address_id'] = $addressId;
+        }
+        $sql .= ' ORDER BY received_at DESC, id DESC LIMIT 1';
+
+        $stmt = $this->pdo->prepare($sql);
+        $stmt->execute($params);
+        $row = $stmt->fetch();
+        if (!is_array($row)) {
+            return null;
+        }
+
+        return [
+            'messageId' => (int) $row['id'],
+            'addressId' => (int) $row['address_id'],
+            'envelopeRecipient' => (string) $row['envelope_recipient'],
+            'senderName' => (string) $row['sender_name'],
+            'subject' => (string) $row['subject'],
+            'otpCode' => (string) $row['otp_code'],
+            'otpContext' => $row['otp_context'] !== null ? (string) $row['otp_context'] : null,
+            'receivedAtUtc' => $this->formatUtcMicro((string) $row['received_at']),
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $row
+     * @return array<string, mixed>
+     */
+    private function formatListRow(array $row): array
+    {
+        return [
+            'id' => (int) $row['id'],
+            'addressId' => (int) $row['address_id'],
+            'envelopeRecipient' => (string) $row['envelope_recipient'],
+            'senderAddress' => (string) $row['sender_address'],
+            'senderName' => (string) $row['sender_name'],
+            'subject' => (string) $row['subject'],
+            'snippet' => (string) $row['snippet'],
+            'otpCode' => $row['otp_code'] !== null ? (string) $row['otp_code'] : null,
+            'otpContext' => $row['otp_context'] !== null ? (string) $row['otp_context'] : null,
+            'category' => (string) $row['category'],
+            'isRead' => (int) $row['is_read'] === 1,
+            'isPinned' => (int) $row['is_pinned'] === 1,
+            'hasAttachments' => (int) $row['has_attachments'] === 1,
+            'attachmentCount' => (int) $row['attachment_count'],
+            'receivedAtUtc' => $this->formatUtcMicro((string) $row['received_at']),
+        ];
+    }
+
+    private function formatUtcMicro(string $mysqlDt): string
+    {
+        $base = explode('.', $mysqlDt)[0];
+        return str_replace(' ', 'T', $base) . 'Z';
+    }
+
+    private function escapeLike(string $value): string
+    {
+        return str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $value);
+    }
+}

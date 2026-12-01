@@ -1,0 +1,311 @@
+<?php
+
+declare(strict_types=1);
+
+namespace LunvexMail\Mail;
+
+use LunvexMail\Address\AddressValidator;
+use LunvexMail\Config\AppConfig;
+use LunvexMail\Storage\FileStorage;
+use PDO;
+use Throwable;
+
+/**
+ * Coordinates atomic delivery of incoming SMTP pipe messages into MariaDB and private storage.
+ */
+final class DeliveryService
+{
+    public const STATUS_DELIVERED = 'delivered';
+    public const STATUS_DUPLICATE = 'duplicate';
+    public const STATUS_REJECTED_RECIPIENT = 'rejected_recipient';
+    public const STATUS_REJECTED_INVALID = 'rejected_invalid';
+    public const STATUS_QUOTA_EXCEEDED = 'quota_exceeded';
+
+    public function __construct(
+        private readonly PDO $pdo,
+        private readonly AppConfig $config,
+        private readonly FileStorage $storage,
+        private readonly MimeParserAdapter $mimeParser,
+        private readonly HtmlSanitizerService $htmlSanitizer,
+        private readonly OtpExtractor $otpExtractor,
+        private readonly MessageClassifier $classifier,
+    ) {
+    }
+
+    /**
+     * @return array{status: string, messageId: int|null, reason: string}
+     */
+    public function deliver(string $envelopeRecipient, string $envelopeSender, string $rawEml): array
+    {
+        $recipient = strtolower(trim($envelopeRecipient));
+        if (!$this->isValidRecipientSyntax($recipient)) {
+            return ['status' => self::STATUS_REJECTED_INVALID, 'messageId' => null, 'reason' => 'Invalid envelope recipient'];
+        }
+
+        // Fast pre-check before heavy MIME parsing
+        $preCheck = $this->findActiveRecipient($recipient, false);
+        if ($preCheck === null) {
+            return ['status' => self::STATUS_REJECTED_RECIPIENT, 'messageId' => null, 'reason' => 'Unknown, paused, or expired recipient'];
+        }
+
+        $parsed = $this->mimeParser->parse($rawEml);
+        $sanitized = $parsed->rawHtmlBody !== null
+            ? $this->htmlSanitizer->sanitize($parsed->rawHtmlBody)
+            : ['html' => '', 'remoteResourcesBlocked' => false];
+
+        $htmlTextFallback = $sanitized['html'] !== ''
+            ? html_entity_decode(strip_tags($sanitized['html']), ENT_QUOTES | ENT_HTML5, 'UTF-8')
+            : null;
+
+        $otp = $this->otpExtractor->extract($parsed->subject, $parsed->textBody, $htmlTextFallback);
+        $category = $this->classifier->classify(
+            $parsed->subject,
+            $parsed->textBody ?? $htmlTextFallback ?? '',
+            $otp !== null
+        );
+
+        // Compute storage bytes required
+        $rawEmlSize = strlen($rawEml);
+        $rawEmlSha256 = hash('sha256', $rawEml);
+        $neededBytes = $this->config->storeRawEml ? $rawEmlSize : 0;
+        foreach ($parsed->attachments as $att) {
+            $neededBytes += $att->sizeBytes;
+        }
+
+        if (!$this->storage->hasCapacityFor($neededBytes)) {
+            return ['status' => self::STATUS_QUOTA_EXCEEDED, 'messageId' => null, 'reason' => 'Storage quota exceeded'];
+        }
+
+        // Stable deduplication fingerprint scoped to recipient address (never trusting Message-ID alone)
+        $fingerprint = hash('sha256', $this->canonicalFingerprintSource($parsed, $rawEmlSha256));
+
+        $stagedFiles = [];
+        $promotedKeys = [];
+
+        try {
+            $rawEmlKey = null;
+            if ($this->config->storeRawEml) {
+                $stagedEml = $this->storage->stageBytes('eml', 'eml', $rawEml);
+                $stagedFiles[] = $stagedEml;
+                $rawEmlKey = $stagedEml['targetKey'];
+            }
+
+            $attachmentRows = [];
+            foreach ($parsed->attachments as $att) {
+                $ext = pathinfo($att->originalFilename, PATHINFO_EXTENSION);
+                $stagedAtt = $this->storage->stageBytes('attachments', $ext !== '' ? $ext : 'bin', $att->bytes);
+                $stagedFiles[] = $stagedAtt;
+                $attachmentRows[] = [
+                    'storage_key' => $stagedAtt['targetKey'],
+                    'original_filename' => $att->originalFilename,
+                    'mime_type' => $att->mimeType,
+                    'size_bytes' => $att->sizeBytes,
+                    'sha256' => $att->sha256,
+                    'content_id' => $att->contentId,
+                    'is_inline' => $att->isInline ? 1 : 0,
+                    'is_safe_inline_image' => $att->isSafeInlineImage ? 1 : 0,
+                ];
+            }
+
+            $this->pdo->beginTransaction();
+
+            // Re-verify active status and expiration under shared lock to avoid races with pause/delete/TTL
+            $lockedTarget = $this->findActiveRecipient($recipient, true);
+            if ($lockedTarget === null) {
+                $this->pdo->rollBack();
+                $this->cleanupStaged($stagedFiles);
+                return ['status' => self::STATUS_REJECTED_RECIPIENT, 'messageId' => null, 'reason' => 'Recipient became inactive before commit'];
+            }
+
+            $dupStmt = $this->pdo->prepare(
+                'SELECT id FROM messages WHERE address_id = :address_id AND delivery_fingerprint = :fp LIMIT 1'
+            );
+            $dupStmt->execute([
+                'address_id' => $lockedTarget['address_id'],
+                'fp' => $fingerprint,
+            ]);
+            $existingId = $dupStmt->fetchColumn();
+            if ($existingId !== false) {
+                $this->pdo->rollBack();
+                $this->cleanupStaged($stagedFiles);
+                return ['status' => self::STATUS_DUPLICATE, 'messageId' => (int) $existingId, 'reason' => 'Duplicate delivery'];
+            }
+
+            // Promote files to random final keys BEFORE DB commit so DB never references non-existent files
+            foreach ($stagedFiles as $staged) {
+                $this->storage->promoteStaged($staged['stagingPath'], $staged['targetKey']);
+                $promotedKeys[] = $staged['targetKey'];
+            }
+
+            $warningsJson = $parsed->attachmentWarnings !== []
+                ? json_encode($parsed->attachmentWarnings, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)
+                : null;
+
+            $insertMsg = $this->pdo->prepare(
+                'INSERT INTO messages (
+                    owner_id, address_id, delivery_fingerprint, message_id_header,
+                    envelope_sender, envelope_recipient, sender_address, sender_name,
+                    header_to, header_cc, subject, snippet, text_body, html_sanitized,
+                    has_remote_resources_blocked, raw_headers, raw_eml_key, raw_eml_size, raw_eml_sha256,
+                    otp_code, otp_context, category, is_read, is_pinned, has_attachments,
+                    attachment_warnings, sent_at, received_at
+                ) VALUES (
+                    :owner_id, :address_id, :fp, :msg_id_hdr,
+                    :env_sender, :env_rcpt, :sender_addr, :sender_name,
+                    :hdr_to, :hdr_cc, :subject, :snippet, :text_body, :html_sanitized,
+                    :remote_blocked, :raw_headers, :raw_eml_key, :raw_eml_size, :raw_eml_sha256,
+                    :otp_code, :otp_context, :category, 0, 0, :has_attachments,
+                    :att_warnings, :sent_at, UTC_TIMESTAMP(6)
+                )'
+            );
+
+            $insertMsg->execute([
+                'owner_id' => $lockedTarget['owner_id'],
+                'address_id' => $lockedTarget['address_id'],
+                'fp' => $fingerprint,
+                'msg_id_hdr' => $parsed->messageIdHeader,
+                'env_sender' => mb_substr(strtolower(trim($envelopeSender)), 0, 320),
+                'env_rcpt' => $recipient,
+                'sender_addr' => $parsed->senderAddress,
+                'sender_name' => $parsed->senderName,
+                'hdr_to' => $parsed->headerTo,
+                'hdr_cc' => $parsed->headerCc,
+                'subject' => $parsed->subject,
+                'snippet' => $parsed->snippet,
+                'text_body' => $parsed->textBody,
+                'html_sanitized' => $sanitized['html'] !== '' ? $sanitized['html'] : null,
+                'remote_blocked' => $sanitized['remoteResourcesBlocked'] ? 1 : 0,
+                'raw_headers' => $parsed->rawHeaders,
+                'raw_eml_key' => $rawEmlKey,
+                'raw_eml_size' => $rawEmlSize,
+                'raw_eml_sha256' => $rawEmlSha256,
+                'otp_code' => $otp !== null ? $otp['code'] : null,
+                'otp_context' => $otp !== null ? $otp['context'] : null,
+                'category' => $category,
+                'has_attachments' => $attachmentRows !== [] ? 1 : 0,
+                'att_warnings' => $warningsJson,
+                'sent_at' => $parsed->sentAtUtc,
+            ]);
+
+            $messageId = (int) $this->pdo->lastInsertId();
+
+            if ($attachmentRows !== []) {
+                $insertAtt = $this->pdo->prepare(
+                    'INSERT INTO message_attachments (
+                        message_id, storage_key, original_filename, mime_type,
+                        size_bytes, sha256, content_id, is_inline, is_safe_inline_image, created_at
+                    ) VALUES (
+                        :message_id, :storage_key, :original_filename, :mime_type,
+                        :size_bytes, :sha256, :content_id, :is_inline, :is_safe_inline_image, UTC_TIMESTAMP()
+                    )'
+                );
+
+                foreach ($attachmentRows as $row) {
+                    $insertAtt->execute([
+                        'message_id' => $messageId,
+                        'storage_key' => $row['storage_key'],
+                        'original_filename' => $row['original_filename'],
+                        'mime_type' => $row['mime_type'],
+                        'size_bytes' => $row['size_bytes'],
+                        'sha256' => $row['sha256'],
+                        'content_id' => $row['content_id'],
+                        'is_inline' => $row['is_inline'],
+                        'is_safe_inline_image' => $row['is_safe_inline_image'],
+                    ]);
+                }
+            }
+
+            $this->pdo->commit();
+
+            return ['status' => self::STATUS_DELIVERED, 'messageId' => $messageId, 'reason' => 'Delivered'];
+        } catch (Throwable $e) {
+            if ($this->pdo->inTransaction()) {
+                $this->pdo->rollBack();
+            }
+            $this->cleanupStaged($stagedFiles);
+            foreach ($promotedKeys as $key) {
+                $this->storage->deleteByKey($key);
+            }
+            throw $e;
+        }
+    }
+
+    /**
+     * @return array{address_id: int, owner_id: int}|null
+     */
+    private function findActiveRecipient(string $fullAddress, bool $forShare): ?array
+    {
+        $sql = 'SELECT a.id AS address_id, a.owner_id
+                FROM mail_addresses a
+                INNER JOIN mail_domains d ON d.id = a.domain_id
+                WHERE a.full_address = :addr
+                  AND d.is_active = 1
+                  AND a.status = \'active\'
+                  AND (a.expires_at IS NULL OR a.expires_at > UTC_TIMESTAMP())
+                LIMIT 1';
+
+        if ($forShare) {
+            $sql .= ' LOCK IN SHARE MODE';
+        }
+
+        $stmt = $this->pdo->prepare($sql);
+        $stmt->execute(['addr' => $fullAddress]);
+        $row = $stmt->fetch();
+
+        if (!is_array($row)) {
+            return null;
+        }
+
+        return [
+            'address_id' => (int) $row['address_id'],
+            'owner_id' => (int) $row['owner_id'],
+        ];
+    }
+
+    private function isValidRecipientSyntax(string $recipient): bool
+    {
+        $atPos = strrpos($recipient, '@');
+        if ($atPos === false || $atPos < 1) {
+            return false;
+        }
+        $local = substr($recipient, 0, $atPos);
+        $domain = substr($recipient, $atPos + 1);
+
+        if (strlen($local) > 64 || preg_match('/^[a-z0-9._+-]+$/i', $local) !== 1) {
+            return false;
+        }
+
+        try {
+            AddressValidator::normalizeDomain($domain);
+            return true;
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
+    private function canonicalFingerprintSource(ParsedMessage $parsed, string $rawEmlSha256): string
+    {
+        // Combine parsed core content hashes with message-id & attachment digests so
+        // identical retries deduplicate while different emails sharing a Message-ID do not collide.
+        $attDigests = array_map(static fn (ParsedAttachment $a): string => $a->sha256, $parsed->attachments);
+
+        return implode('|', [
+            (string) $parsed->messageIdHeader,
+            $parsed->senderAddress,
+            $parsed->subject,
+            (string) $parsed->sentAtUtc,
+            hash('sha256', (string) $parsed->textBody),
+            hash('sha256', (string) $parsed->rawHtmlBody),
+            implode(',', $attDigests),
+            $rawEmlSha256,
+        ]);
+    }
+
+    /**
+     * @param list<array{stagingPath: string, targetKey: string}> $stagedFiles
+     */
+    private function cleanupStaged(array $stagedFiles): void
+    {
+        $this->storage->cleanupStagingPaths(array_map(static fn (array $s): string => $s['stagingPath'], $stagedFiles));
+    }
+}

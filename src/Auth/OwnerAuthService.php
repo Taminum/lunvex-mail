@@ -1,0 +1,369 @@
+<?php
+
+declare(strict_types=1);
+
+namespace LunvexMail\Auth;
+
+use LunvexMail\Address\TtlPreset;
+use LunvexMail\Config\AppConfig;
+use PDO;
+use RuntimeException;
+
+/**
+ * Single-owner authentication, session hardening, CSRF verification, and owner settings.
+ */
+final class OwnerAuthService
+{
+    public const DEFAULT_THEME = 'dark';
+    public const DEFAULT_LOCALE = 'en';
+
+    public function __construct(
+        private readonly PDO $pdo,
+        private readonly AppConfig $config,
+    ) {
+    }
+
+    /**
+     * CLI provisioning or password reset for the single owner account.
+     */
+    public function createOrResetOwner(string $username, string $plainPassword): int
+    {
+        $normalizedUser = strtolower(trim($username));
+        if (preg_match('/^[a-z0-9._-]{3,64}$/', $normalizedUser) !== 1) {
+            throw new RuntimeException('Username must be 3-64 lowercase alphanumeric/dot/underscore/hyphen characters.');
+        }
+
+        if (strlen($plainPassword) < 10) {
+            throw new RuntimeException('Password must be at least 10 characters long.');
+        }
+
+        $algo = defined('PASSWORD_ARGON2ID') ? PASSWORD_ARGON2ID : PASSWORD_BCRYPT;
+        $hash = password_hash($plainPassword, $algo);
+
+        $existingStmt = $this->pdo->prepare('SELECT id FROM owners WHERE username = :username LIMIT 1');
+        $existingStmt->execute(['username' => $normalizedUser]);
+        $existingId = $existingStmt->fetchColumn();
+
+        if ($existingId !== false) {
+            $upd = $this->pdo->prepare(
+                'UPDATE owners SET password_hash = :hash, updated_at = UTC_TIMESTAMP(), password_changed_at = UTC_TIMESTAMP() WHERE id = :id'
+            );
+            $upd->execute(['hash' => $hash, 'id' => (int) $existingId]);
+            return (int) $existingId;
+        }
+
+        $countOwners = (int) $this->pdo->query('SELECT COUNT(*) FROM owners')->fetchColumn();
+        if ($countOwners > 0) {
+            throw new RuntimeException('An owner account already exists. Pass the existing username to reset its password.');
+        }
+
+        $ins = $this->pdo->prepare(
+            'INSERT INTO owners (username, password_hash, created_at, updated_at, password_changed_at)
+             VALUES (:username, :hash, UTC_TIMESTAMP(), UTC_TIMESTAMP(), UTC_TIMESTAMP())'
+        );
+        $ins->execute(['username' => $normalizedUser, 'hash' => $hash]);
+
+        return (int) $this->pdo->lastInsertId();
+    }
+
+    /**
+     * Verifies credentials with persistent MariaDB rate-limiting.
+     *
+     * @return array{ok: bool, ownerId: int|null, username: string|null, errorCode: string|null, retryAfterSeconds: int}
+     */
+    public function authenticate(string $username, string $password, string $clientIp): array
+    {
+        $normalizedUser = strtolower(trim($username));
+        $scopeKey = hash('sha256', $clientIp . '|' . $normalizedUser);
+
+        $lockRemaining = $this->getLockoutRemainingSeconds($scopeKey);
+        if ($lockRemaining > 0) {
+            return [
+                'ok' => false,
+                'ownerId' => null,
+                'username' => null,
+                'errorCode' => 'AUTH_RATE_LIMITED',
+                'retryAfterSeconds' => $lockRemaining,
+            ];
+        }
+
+        $stmt = $this->pdo->prepare('SELECT id, username, password_hash FROM owners WHERE username = :username LIMIT 1');
+        $stmt->execute(['username' => $normalizedUser]);
+        $row = $stmt->fetch();
+
+        if (!is_array($row) || !password_verify($password, (string) $row['password_hash'])) {
+            $this->recordFailedAttempt($scopeKey);
+            return [
+                'ok' => false,
+                'ownerId' => null,
+                'username' => null,
+                'errorCode' => 'AUTH_INVALID_CREDENTIALS',
+                'retryAfterSeconds' => 0,
+            ];
+        }
+
+        $this->clearRateLimit($scopeKey);
+
+        if (password_needs_rehash((string) $row['password_hash'], defined('PASSWORD_ARGON2ID') ? PASSWORD_ARGON2ID : PASSWORD_BCRYPT)) {
+            $newHash = password_hash($password, defined('PASSWORD_ARGON2ID') ? PASSWORD_ARGON2ID : PASSWORD_BCRYPT);
+            $upd = $this->pdo->prepare('UPDATE owners SET password_hash = :hash, updated_at = UTC_TIMESTAMP() WHERE id = :id');
+            $upd->execute(['hash' => $newHash, 'id' => (int) $row['id']]);
+        }
+
+        return [
+            'ok' => true,
+            'ownerId' => (int) $row['id'],
+            'username' => (string) $row['username'],
+            'errorCode' => null,
+            'retryAfterSeconds' => 0,
+        ];
+    }
+
+    public function changePassword(int $ownerId, string $currentPassword, string $newPassword): void
+    {
+        if (strlen($newPassword) < 10) {
+            throw new RuntimeException('PASSWORD_TOO_SHORT');
+        }
+
+        $stmt = $this->pdo->prepare('SELECT password_hash FROM owners WHERE id = :id LIMIT 1');
+        $stmt->execute(['id' => $ownerId]);
+        $hash = $stmt->fetchColumn();
+
+        if (!is_string($hash) || !password_verify($currentPassword, $hash)) {
+            throw new RuntimeException('CURRENT_PASSWORD_INVALID');
+        }
+
+        $newHash = password_hash($newPassword, defined('PASSWORD_ARGON2ID') ? PASSWORD_ARGON2ID : PASSWORD_BCRYPT);
+        $upd = $this->pdo->prepare(
+            'UPDATE owners SET password_hash = :hash, updated_at = UTC_TIMESTAMP(), password_changed_at = UTC_TIMESTAMP() WHERE id = :id'
+        );
+        $upd->execute(['hash' => $newHash, 'id' => $ownerId]);
+    }
+
+    public function startHttpSession(): void
+    {
+        if (session_status() === PHP_SESSION_ACTIVE) {
+            return;
+        }
+
+        $isHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+            || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https');
+        $secure = $this->config->sessionCookieSecure && $isHttps;
+
+        session_name($this->config->sessionName);
+        session_set_cookie_params([
+            'lifetime' => $this->config->sessionTtlSeconds,
+            'path' => '/',
+            'domain' => '',
+            'secure' => $secure,
+            'httponly' => true,
+            'samesite' => $this->config->sessionCookieSameSite,
+        ]);
+
+        ini_set('session.use_strict_mode', '1');
+        ini_set('session.use_only_cookies', '1');
+        session_start();
+    }
+
+    public function loginSession(int $ownerId, string $username): string
+    {
+        $this->startHttpSession();
+        session_regenerate_id(true);
+        $_SESSION['owner_id'] = $ownerId;
+        $_SESSION['owner_username'] = $username;
+        $_SESSION['logged_in_at'] = time();
+        $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+
+        return $_SESSION['csrf_token'];
+    }
+
+    public function logoutSession(): void
+    {
+        $this->startHttpSession();
+        $_SESSION = [];
+        if (ini_get('session.use_cookies')) {
+            $params = session_get_cookie_params();
+            setcookie(
+                session_name(),
+                '',
+                [
+                    'expires' => time() - 3600,
+                    'path' => $params['path'] ?: '/',
+                    'domain' => $params['domain'] ?: '',
+                    'secure' => (bool) $params['secure'],
+                    'httponly' => true,
+                    'samesite' => $params['samesite'] ?: 'Lax',
+                ]
+            );
+        }
+        session_destroy();
+    }
+
+    /**
+     * @return array{ownerId: int, username: string, csrfToken: string}|null
+     */
+    public function getAuthenticatedSession(): ?array
+    {
+        $this->startHttpSession();
+        if (!isset($_SESSION['owner_id'], $_SESSION['owner_username'], $_SESSION['csrf_token'], $_SESSION['logged_in_at'])) {
+            return null;
+        }
+
+        if ((time() - (int) $_SESSION['logged_in_at']) > $this->config->sessionTtlSeconds) {
+            $this->logoutSession();
+            return null;
+        }
+
+        // Confirm owner still exists and session wasn't invalidated by a password reset
+        $stmt = $this->pdo->prepare('SELECT UNIX_TIMESTAMP(password_changed_at) FROM owners WHERE id = :id LIMIT 1');
+        $stmt->execute(['id' => (int) $_SESSION['owner_id']]);
+        $pwChanged = $stmt->fetchColumn();
+        if ($pwChanged === false || (int) $pwChanged > (int) $_SESSION['logged_in_at']) {
+            $this->logoutSession();
+            return null;
+        }
+
+        return [
+            'ownerId' => (int) $_SESSION['owner_id'],
+            'username' => (string) $_SESSION['owner_username'],
+            'csrfToken' => (string) $_SESSION['csrf_token'],
+        ];
+    }
+
+    public function verifyCsrfToken(?string $headerToken): bool
+    {
+        $session = $this->getAuthenticatedSession();
+        if ($session === null || $headerToken === null || $headerToken === '') {
+            return false;
+        }
+
+        return hash_equals($session['csrfToken'], $headerToken);
+    }
+
+    /**
+     * @return array{locale: string, theme: string, defaultTtl: string, soundEnabled: bool, desktopNotifications: bool}
+     */
+    public function getSettings(int $ownerId): array
+    {
+        $stmt = $this->pdo->prepare('SELECT setting_key, setting_value FROM app_settings WHERE owner_id = :owner_id');
+        $stmt->execute(['owner_id' => $ownerId]);
+        $map = [];
+        foreach ($stmt->fetchAll() as $row) {
+            $map[(string) $row['setting_key']] = (string) $row['setting_value'];
+        }
+
+        $locale = in_array($map['locale'] ?? '', ['en', 'ru'], true) ? $map['locale'] : self::DEFAULT_LOCALE;
+        $theme = in_array($map['theme'] ?? '', ['dark', 'light', 'system'], true) ? $map['theme'] : self::DEFAULT_THEME;
+        $defaultTtl = $map['default_ttl'] ?? $this->config->defaultTtlPreset->value;
+        try {
+            $defaultTtl = TtlPreset::fromInput($defaultTtl)->value;
+        } catch (\Throwable) {
+            $defaultTtl = $this->config->defaultTtlPreset->value;
+        }
+
+        return [
+            'locale' => $locale,
+            'theme' => $theme,
+            'defaultTtl' => $defaultTtl,
+            'soundEnabled' => ($map['sound_enabled'] ?? '0') === '1',
+            'desktopNotifications' => ($map['desktop_notifications'] ?? '0') === '1',
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $input
+     * @return array{locale: string, theme: string, defaultTtl: string, soundEnabled: bool, desktopNotifications: bool}
+     */
+    public function updateSettings(int $ownerId, array $input): array
+    {
+        $current = $this->getSettings($ownerId);
+
+        if (isset($input['locale']) && in_array($input['locale'], ['en', 'ru'], true)) {
+            $current['locale'] = (string) $input['locale'];
+        }
+        if (isset($input['theme']) && in_array($input['theme'], ['dark', 'light', 'system'], true)) {
+            $current['theme'] = (string) $input['theme'];
+        }
+        if (isset($input['defaultTtl']) && is_string($input['defaultTtl'])) {
+            $current['defaultTtl'] = TtlPreset::fromInput($input['defaultTtl'])->value;
+        }
+        if (array_key_exists('soundEnabled', $input)) {
+            $current['soundEnabled'] = (bool) $input['soundEnabled'];
+        }
+        if (array_key_exists('desktopNotifications', $input)) {
+            $current['desktopNotifications'] = (bool) $input['desktopNotifications'];
+        }
+
+        $pairs = [
+            'locale' => $current['locale'],
+            'theme' => $current['theme'],
+            'default_ttl' => $current['defaultTtl'],
+            'sound_enabled' => $current['soundEnabled'] ? '1' : '0',
+            'desktop_notifications' => $current['desktopNotifications'] ? '1' : '0',
+        ];
+
+        $stmt = $this->pdo->prepare(
+            'INSERT INTO app_settings (owner_id, setting_key, setting_value, updated_at)
+             VALUES (:owner_id, :k, :v, UTC_TIMESTAMP())
+             ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value), updated_at = UTC_TIMESTAMP()'
+        );
+        foreach ($pairs as $k => $v) {
+            $stmt->execute(['owner_id' => $ownerId, 'k' => $k, 'v' => $v]);
+        }
+
+        return $current;
+    }
+
+    private function getLockoutRemainingSeconds(string $scopeKey): int
+    {
+        $stmt = $this->pdo->prepare(
+            'SELECT GREATEST(0, TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(), locked_until)) AS remaining
+             FROM auth_rate_limits
+             WHERE scope_key = :scope AND locked_until IS NOT NULL AND locked_until > UTC_TIMESTAMP()
+             LIMIT 1'
+        );
+        $stmt->execute(['scope' => $scopeKey]);
+        $val = $stmt->fetchColumn();
+
+        return $val !== false ? (int) $val : 0;
+    }
+
+    private function recordFailedAttempt(string $scopeKey): void
+    {
+        $stmt = $this->pdo->prepare('SELECT attempts, TIMESTAMPDIFF(SECOND, first_attempt_at, UTC_TIMESTAMP()) AS age FROM auth_rate_limits WHERE scope_key = :scope LIMIT 1');
+        $stmt->execute(['scope' => $scopeKey]);
+        $row = $stmt->fetch();
+
+        $windowSeconds = $this->config->loginLockoutSeconds;
+        if (!is_array($row) || (int) $row['age'] > $windowSeconds) {
+            $attempts = 1;
+            $lockedExpr = $attempts >= $this->config->loginMaxAttempts
+                ? sprintf('DATE_ADD(UTC_TIMESTAMP(), INTERVAL %d SECOND)', $windowSeconds)
+                : 'NULL';
+
+            $upsert = $this->pdo->prepare(
+                "INSERT INTO auth_rate_limits (scope_key, attempts, first_attempt_at, locked_until)
+                 VALUES (:scope, 1, UTC_TIMESTAMP(), {$lockedExpr})
+                 ON DUPLICATE KEY UPDATE attempts = 1, first_attempt_at = UTC_TIMESTAMP(), locked_until = {$lockedExpr}"
+            );
+            $upsert->execute(['scope' => $scopeKey]);
+            return;
+        }
+
+        $attempts = ((int) $row['attempts']) + 1;
+        $lockedExpr = $attempts >= $this->config->loginMaxAttempts
+            ? sprintf('DATE_ADD(UTC_TIMESTAMP(), INTERVAL %d SECOND)', $windowSeconds)
+            : 'NULL';
+
+        $upd = $this->pdo->prepare(
+            "UPDATE auth_rate_limits SET attempts = :attempts, locked_until = {$lockedExpr} WHERE scope_key = :scope"
+        );
+        $upd->execute(['attempts' => $attempts, 'scope' => $scopeKey]);
+    }
+
+    private function clearRateLimit(string $scopeKey): void
+    {
+        $stmt = $this->pdo->prepare('DELETE FROM auth_rate_limits WHERE scope_key = :scope');
+        $stmt->execute(['scope' => $scopeKey]);
+    }
+}
