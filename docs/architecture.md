@@ -1,0 +1,74 @@
+# Lunvex Mail — Architecture Specification
+
+## 1. System Overview
+
+Lunvex Mail is a single-owner, receive-only mail address manager designed to run on a standard Linux host (Ubuntu 24.04 LTS+) with Nginx, PHP-FPM, MariaDB, and Postfix without requiring Node.js, Redis, or external queue brokers in production.
+
+### Mail Delivery Flow
+
+```text
+Internet SMTP (:25)
+  |
+  v
+Postfix (verify active recipient via read-only SQL lookup / map)
+  |  reject unknown/paused/expired at RCPT TO
+  v
+Postfix local pipe transport (*_destination_recipient_limit = 1)
+  |  passes normalized SMTP envelope recipient + raw RFC 5322 stream on STDIN
+  v
+bin/ingest.php (PHP CLI, unprivileged app user)
+  |-- re-checks domain & address status/TTL inside MariaDB
+  |-- parses MIME safely (zbateson/mail-mime-parser) with strict part/depth/size limits
+  |-- extracts RU/EN OTP & assigns local heuristic category
+  |-- sanitizes HTML (symfony/html-sanitizer allowlist + remote resource blocking)
+  |-- writes raw EML & attachments to staging dir -> atomic rename after DB commit
+  `-- returns EX_OK (0) only after durable persistence; EX_TEMPFAIL (75) on transient error
+```
+
+### Web & API Flow
+
+```text
+Browser (Firefox-first / PWA shell)
+  |  HTTPS
+  v
+Nginx (virtual host only; blocks internal dirs; executes only public/ entrypoints)
+  |  FastCGI unix socket (dedicated PHP-FPM pool, mail() disabled)
+  v
+public/index.php & public/api.php
+  |-- Auth / Session / CSRF middleware
+  |-- Address & TTL management (UTC storage, explicit NULL for 'never')
+  |-- Unified & per-address Inbox queries with pagination
+  |-- Safe HTML view + authenticated attachment/EML download
+  `-- MariaDB + private storage outside webroot
+```
+
+## 2. Directory Structure
+
+- `public/` — sole HTTP document root (`index.php`, `api.php`, `manifest.webmanifest`, `sw.js`, `assets/`).
+- `src/` — PSR-4 `LunvexMail\` modules:
+  - `Config/` — typed environment & limits configuration loader.
+  - `Database/` — PDO MariaDB connector & migration runner.
+  - `Auth/` — owner verification, login rate limiter, session & CSRF protection.
+  - `Address/` — TTL presets, local-part/site-domain validation, tombstone-aware address repository.
+  - `Mail/` — MIME parser adapter, HTML sanitizer, OTP extractor, local classifier, deduplication key builder.
+  - `Storage/` — safe atomic file staging, path-traversal-proof key layout, quota checks, orphan cleanup.
+  - `Http/` — JSON response helpers, input validators, API controllers.
+  - `Migration/` — neutral import format validator & idempotent importer (`dry-run` capable).
+- `bin/` — CLI commands:
+  - `ingest.php` — Postfix pipe receiver.
+  - `cleanup.php` — idempotent expiration, orphan-file cleanup, and tombstone maintenance.
+  - `owner.php` — owner provisioning and password reset/change CLI.
+  - `backup.php` / `restore.php` — consistent DB + storage backup/restore.
+  - `import.php` — migration importer from neutral export bundle.
+- `migrations/` — sequential idempotent SQL migrations tracked in `schema_migrations`.
+- `deploy/` — parameterized Nginx, PHP-FPM, Postfix, systemd timer/service, and logrotate templates.
+- `tests/` — PHPUnit unit/integration tests and synthetic EML fixtures.
+
+## 3. Core Invariants
+
+1. **TTL & `never` Semantics:** Finite presets (`10m`, `1h`, `24h`, `7d`) store UTC `expires_at` timestamps; `never` strictly stores `expires_at IS NULL`. Unknown preset identifiers fail validation explicitly. Status (`active`, `paused`, `deleted`) is separate from TTL expiration.
+2. **Tombstone Protection:** Deleted addresses and expired historical addresses remain recorded in `address_tombstones` (or soft-tombstone rows) so the random generator never re-issues a previously used address.
+3. **Envelope-Authoritative Routing:** Mail routing uses exclusively the SMTP envelope recipient provided by Postfix (`recipient_limit = 1`). Headers such as `To`, `Cc`, `Bcc`, or `Delivered-To` are metadata only.
+4. **Deduplication:** Delivery uniqueness combines `(address_id, delivery_fingerprint)` where the fingerprint hashes stable message/envelope attributes rather than trusting raw `Message-ID` alone across different recipients or messages.
+5. **Pinned Message Preservation:** Pinned (`is_pinned = 1`) messages and their attachments survive address TTL expiration and routine cleanup until explicitly deleted by the owner.
+6. **PWA Cache Isolation:** Service worker caches only explicit static shell assets (`public/assets/*`, manifest). API responses, HTML bodies, OTP payloads, attachments, `.eml` files, and auth endpoints are strictly `network-only` (`Cache-Control: no-store`).

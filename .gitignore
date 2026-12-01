@@ -1,0 +1,29 @@
+# Composer dependencies
+/vendor/
+composer.phar
+
+# Environment and local configuration
+.env
+.env.local
+.env.*.local
+
+# Runtime storage, backups, logs, and temporary data
+/storage/
+/var/
+/backups/
+*.log
+
+# Testing and tooling caches
+/.phpunit.cache/
+.phpunit.result.cache
+/coverage/
+/playwright-report/
+/test-results/
+
+# OS and IDE files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo

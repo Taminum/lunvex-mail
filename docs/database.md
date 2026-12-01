@@ -1,0 +1,35 @@
+# Database Schema & Roles
+
+Lunvex Mail uses **MariaDB 10.11+ / 11.x** (`utf8mb4` / `utf8mb4_unicode_ci`) with all timestamps stored strictly in **UTC**.
+
+Migrations live in `migrations/` and are tracked idempotently in `schema_migrations`.
+
+## Core Tables (`migrations/001_initial_schema.sql`)
+
+| Table / View | Purpose |
+| --- | --- |
+| `schema_migrations` | Applied migration versions and UTC timestamps |
+| `owners` | Single owner account (`username`, `password_hash`, `password_changed_at`) |
+| `auth_rate_limits` | Login brute-force tracking (`attempts`, `locked_until`) |
+| `mail_domains` | Receiving domains (`domain`, `is_active`, `is_primary`) enabling future multi-domain expansion |
+| `mail_addresses` | Owned addresses (`local_part`, `full_address` unique, `site_domain`, `ttl_preset`, `status`, `expires_at NULL`) |
+| `address_tombstones` | Permanent record of issued/expired/deleted/reserved addresses to prevent random re-issuance |
+| `messages` | Delivered mail bound to `address_id` and `owner_id`, deduplicated per `(address_id, delivery_fingerprint)` |
+| `message_attachments` | Attachment metadata, SHA-256, `storage_key`, `content_id`, and `is_safe_inline_image` flag |
+| `app_settings` | Owner UI/retention preferences (`default_ttl_preset`, sound/desktop notification flags) |
+| `v_active_postfix_recipients` | Read-only SQL view exposing active, non-expired `full_address` rows for Postfix `RCPT TO` verification |
+
+## Least-Privilege Database Users
+
+In production, never grant `root` or schema-admin privileges to runtime processes:
+
+- **`lunvex_app`** (PHP-FPM web/API): `SELECT, INSERT, UPDATE, DELETE` on application tables; no `DROP`/`ALTER`/global `GRANT`.
+- **`lunvex_ingest`** (Postfix pipe CLI `bin/ingest.php`): `SELECT` on `mail_domains`, `mail_addresses`; `INSERT` on `messages`, `message_attachments`. No access to `owners` password hashes or `auth_rate_limits`.
+- **`lunvex_postfix`** (Postfix `virtual_mailbox_maps` / recipient lookup): `SELECT` **only** on `v_active_postfix_recipients`.
+
+## TTL & Tombstone Rules
+
+1. **`never` Preset (`expires_at IS NULL`)**: Permanent addresses must always store `NULL` in `expires_at` and never fall back to a default finite TTL.
+2. **Immediate Delivery Cutoff**: Both `v_active_postfix_recipients` and `bin/ingest.php` check `status = 'active'` and `(expires_at IS NULL OR expires_at > UTC_TIMESTAMP())`, so expired or paused addresses stop receiving mail immediately before cleanup runs.
+3. **Tombstone Protection**: Every created address inserts into `address_tombstones`. Random generation always excludes both `mail_addresses` and `address_tombstones`.
+4. **Pinned Archive**: Messages with `is_pinned = 1` survive address expiration and manual address deletion until explicitly deleted by the owner.
