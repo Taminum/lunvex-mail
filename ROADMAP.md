@@ -1,23 +1,23 @@
 # Roadmap
 
-**Lunvex Mail** is developed in focused milestones. First priority is a clean, reliable, independent `v1.0.0` release with full functional parity and safe migration support before adding post-release enhancements.
+**Lunvex Mail** is developed in structured milestones. First priority is a clean, reliable, independent `v1.0.0` release with full functional parity, strict receive-only security, and validated migration support before adding post-release enhancements.
 
-## Milestone 1 — Core Foundation & Visual Direction (`v0.1.0`)
-- Clean repository structure, architecture spec, dependency/license inventory.
-- Interactive visual prototype (`1920x1080` desktop & `390x844` mobile, light & dark themes) for design sign-off.
-- Initial MariaDB schema, configuration loader, TTL presets (`never` -> `NULL`), and domain/address validation.
+## Milestone 1 — Core Foundation & Visual Direction (`v0.1.0`) — Completed
+- Clean repository structure on `main`, architecture & database documentation, dependency/license inventory (`MIT` / `BSD-2-Clause` / `BSD-3-Clause`).
+- Visual prototype (`1920x1080` & `390x844`, light/dark) verified in Firefox and approved.
+- Initial MariaDB schema (`001_initial_schema.sql`), configuration loader, TTL presets (`never -> NULL`), and domain/address validation.
 
-## Milestone 2 — Backend Engine & Mail Pipeline (`v0.5.0`)
-- Single-owner authentication, hardened sessions, rate limiting, CSRF protection, and owner CLI management (`bin/owner.php`).
-- Address lifecycle, tombstone protection, unified/per-address inbox queries, search, filters, and pagination.
-- MIME ingestion adapter (`zbateson/mail-mime-parser`), HTML sanitization (`symfony/html-sanitizer`), OTP extraction (RU/EN), local rule-based categorization, atomic file staging + DB transaction, deduplication, and `bin/ingest.php` for Postfix `pipe`.
-- Retention cleanup CLI (`bin/cleanup.php`), backup/restore tools, and migration importer with dry-run & checksum verification.
+## Milestone 2 — Backend Engine & Mail Pipeline (`v0.5.0`) — Implemented
+- Single-owner authentication (`Argon2id`/`bcrypt`), persistent login rate limiting, hardened sessions, CSRF verification, and CLI owner management (`bin/owner.php`).
+- Address lifecycle (`AddressRepository`), tombstone protection, unified & per-address paginated inbox queries, search, and all 5 category filters.
+- MIME ingestion adapter (`zbateson/mail-mime-parser`), allowlist HTML sanitizer (`symfony/html-sanitizer`), RU/EN OTP extraction, local rule-based classifier, atomic file staging + DB transaction, deduplication, and `bin/ingest.php` for Postfix `pipe`.
+- Retention cleanup CLI (`bin/cleanup.php`), consistent essential/full backup & restore (`bin/backup.php`, `bin/restore.php`), and validated neutral migration importer (`bin/import.php`, `lunvex-export-v1`).
 
-## Milestone 3 — Web Application, PWA & Acceptance (`v1.0.0`)
-- Modular web UI implementing approved Lunvex Mail design system, command palette, keyboard shortcuts, live polling/SSE updates, and Firefox-first behavior.
-- Safe PWA shell (manifest, custom icons, strict non-private Cache Storage service worker).
-- Parameterized production templates for Nginx, PHP-FPM, Postfix, and systemd (`deploy/`).
-- Full test suite (unit, Postfix/MIME integration, Playwright Firefox E2E across `1920x1080`, `1440x900`, `1024x768`, `390x844`).
+## Milestone 3 — Web Application, PWA, Deployment & Acceptance (`v1.0.0`) — Completed
+- Modular dark-first web UI with neutral dark graphite palette, soft reading canvas for HTML emails, Light & System themes, and EN/RU i18n dictionaries.
+- Compact settings/account popover, resizable pane width persistence, unambiguous OTP-to-message/address binding, command palette (`Ctrl/Cmd+K`), and Firefox-first behavior.
+- Safe static-shell PWA manifest & service worker excluding all private API/mail payloads from Cache Storage.
+- Parameterized Linux deployment templates (`deploy/`), CI workflow (`.github/workflows/ci.yml`), and full acceptance verification documented in [docs/acceptance.md](docs/acceptance.md).
 
 ## Post-1.0 Roadmap
 

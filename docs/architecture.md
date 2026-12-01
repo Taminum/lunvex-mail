@@ -21,7 +21,7 @@ bin/ingest.php (PHP CLI, unprivileged app user)
   |-- parses MIME safely (zbateson/mail-mime-parser) with strict part/depth/size limits
   |-- extracts RU/EN OTP & assigns local heuristic category
   |-- sanitizes HTML (symfony/html-sanitizer allowlist + remote resource blocking)
-  |-- writes raw EML & attachments to staging dir -> atomic rename after DB commit
+  |-- writes raw EML & attachments to staging dir -> atomic promote to random keys before DB commit (with rollback cleanup on error)
   `-- returns EX_OK (0) only after durable persistence; EX_TEMPFAIL (75) on transient error
 ```
 

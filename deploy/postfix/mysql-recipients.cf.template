@@ -1,0 +1,8 @@
+# Postfix MariaDB read-only recipient lookup map (/etc/postfix/lunvex-mysql-recipients.cf)
+# Permission recommendation: chmod 0640 root:postfix
+
+user = lunvex_postfix
+password = replace-with-postfix-readonly-password
+hosts = 127.0.0.1
+dbname = lunvex_mail
+query = SELECT full_address FROM v_active_postfix_recipients WHERE full_address = '%s' LIMIT 1

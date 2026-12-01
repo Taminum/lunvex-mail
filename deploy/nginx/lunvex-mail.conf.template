@@ -1,0 +1,99 @@
+# Lunvex Mail virtual host template for Nginx
+# Replace temp.example.test, TLS certificate paths, and socket/root paths as needed.
+# Keep a separate default_server catch-all block in /etc/nginx/sites-available/00-default.conf
+# so unknown Host headers never serve the Lunvex Mail interface.
+
+server {
+    listen 80;
+    server_name temp.example.test;
+
+    location /.well-known/acme-challenge/ {
+        root /var/www/certbot;
+    }
+
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
+
+server {
+    listen 443 ssl http2;
+    server_name temp.example.test;
+
+    ssl_certificate /etc/letsencrypt/live/temp.example.test/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/temp.example.test/privkey.pem;
+
+    # Only public/ is exposed as webroot; src/, bin/, storage/, migrations/, vendor/, and .env stay outside.
+    root /opt/lunvex-mail/app/public;
+    index index.php;
+
+    client_max_body_size 1m;
+    server_tokens off;
+
+    access_log /var/log/nginx/lunvex-mail.access.log;
+    error_log  /var/log/nginx/lunvex-mail.error.log warn;
+
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "DENY" always;
+    add_header Referrer-Policy "no-referrer" always;
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+
+    # Deny any hidden files or backup artifacts if ever placed under root
+    location ~ /\. {
+        return 404;
+    }
+
+    # Static shell assets
+    location ~* ^/assets/ {
+        expires 7d;
+        add_header Cache-Control "public, max-age=604800";
+        add_header X-Content-Type-Options "nosniff" always;
+        try_files $uri =404;
+    }
+
+    location = /manifest.webmanifest {
+        default_type application/manifest+json;
+        add_header Cache-Control "no-cache";
+        try_files $uri =404;
+    }
+
+    location = /sw.js {
+        default_type application/javascript;
+        add_header Cache-Control "no-cache, max-age=0";
+        try_files $uri =404;
+    }
+
+    # Route API endpoints exclusively to /api.php (note trailing slash avoids matching /api.php)
+    location = /api {
+        try_files /nonexistent /api.php$is_args$args;
+    }
+
+    location ^~ /api/ {
+        try_files /nonexistent /api.php$is_args$args;
+    }
+
+    # Serve application shell only at /; return 404 for unknown paths so internal names never fall back to PHP
+    location = / {
+        try_files /nonexistent /index.php$is_args$args;
+    }
+
+    location / {
+        return 404;
+    }
+
+    # Allow PHP execution ONLY for the two audited public entrypoints
+    location ~ ^/(index|api)\.php$ {
+        include fastcgi_params;
+        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+        fastcgi_param LUNVEX_ENV_FILE /etc/lunvex-mail/.env;
+        fastcgi_pass unix:/run/php/lunvex-mail-fpm.sock;
+        fastcgi_read_timeout 30s;
+        fastcgi_hide_header X-Content-Type-Options;
+        fastcgi_hide_header X-Frame-Options;
+        fastcgi_hide_header Referrer-Policy;
+    }
+
+    location ~ \.php$ {
+        return 404;
+    }
+}

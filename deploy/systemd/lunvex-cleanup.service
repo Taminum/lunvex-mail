@@ -1,0 +1,15 @@
+[Unit]
+Description=Lunvex Mail TTL expiration and orphan cleanup
+After=mariadb.service
+
+[Service]
+Type=oneshot
+User=lunvex
+Group=lunvex
+Environment=LUNVEX_ENV_FILE=/etc/lunvex-mail/.env
+ExecStart=/usr/bin/php /opt/lunvex-mail/app/bin/cleanup.php
+Nice=10
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/lunvex-mail /var/log/lunvex-mail

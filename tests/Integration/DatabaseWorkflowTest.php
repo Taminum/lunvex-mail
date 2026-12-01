@@ -1,0 +1,285 @@
+<?php
+
+declare(strict_types=1);
+
+namespace LunvexMail\Tests\Integration;
+
+use LunvexMail\Address\AddressRepository;
+use LunvexMail\Address\TtlPreset;
+use LunvexMail\Auth\OwnerAuthService;
+use LunvexMail\Backup\BackupService;
+use LunvexMail\Config\AppConfig;
+use LunvexMail\Database\Connection;
+use LunvexMail\Database\Migrator;
+use LunvexMail\Http\ApiRouter;
+use LunvexMail\Mail\DeliveryService;
+use LunvexMail\Mail\HtmlSanitizerService;
+use LunvexMail\Mail\MessageClassifier;
+use LunvexMail\Mail\MessageRepository;
+use LunvexMail\Mail\MimeParserAdapter;
+use LunvexMail\Mail\OtpExtractor;
+use LunvexMail\Mail\RetentionService;
+use LunvexMail\Migration\ImportService;
+use LunvexMail\Storage\FileStorage;
+use PDO;
+use PHPUnit\Framework\TestCase;
+
+final class DatabaseWorkflowTest extends TestCase
+{
+    private ?PDO $pdo = null;
+    private string $tmpDir = '';
+    private AppConfig $config;
+
+    protected function setUp(): void
+    {
+        $host = getenv('LUNVEX_TEST_DB_HOST');
+        if (!is_string($host) || $host === '') {
+            self::markTestSkipped('LUNVEX_TEST_DB_HOST is not configured.');
+        }
+
+        $port = (int) (getenv('LUNVEX_TEST_DB_PORT') ?: 3306);
+        $dbName = (string) (getenv('LUNVEX_TEST_DB_NAME') ?: 'lunvex_test');
+        $user = (string) (getenv('LUNVEX_TEST_DB_USER') ?: 'lunvex_app');
+        $pass = (string) (getenv('LUNVEX_TEST_DB_PASSWORD') ?: 'test-app-password');
+
+        $this->pdo = Connection::connect($host, $port, $dbName, $user, $pass);
+
+        // Clean schema for deterministic test run
+        $this->pdo->exec('SET FOREIGN_KEY_CHECKS = 0');
+        foreach (['message_attachments', 'messages', 'app_settings', 'address_tombstones', 'mail_addresses', 'mail_domains', 'auth_rate_limits', 'owners', 'schema_migrations'] as $tbl) {
+            $this->pdo->exec("DROP TABLE IF EXISTS {$tbl}");
+        }
+        $this->pdo->exec('DROP VIEW IF EXISTS v_active_postfix_recipients');
+        $this->pdo->exec('SET FOREIGN_KEY_CHECKS = 1');
+
+        $this->tmpDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'lunvex_it_' . bin2hex(random_bytes(5));
+        mkdir($this->tmpDir, 0750, true);
+
+        $this->config = AppConfig::fromArray([
+            'APP_ENV' => 'testing',
+            'APP_DEBUG' => 'false',
+            'APP_URL' => 'https://temp.example.test',
+            'APP_SECRET' => str_repeat('k', 64),
+            'MAIL_PRIMARY_DOMAIN' => 'example.test',
+            'MAIL_HOST' => 'mail.example.test',
+            'DB_HOST' => $host,
+            'DB_PORT' => (string) $port,
+            'DB_NAME' => $dbName,
+            'DB_USER' => $user,
+            'DB_PASSWORD' => $pass,
+            'STORAGE_PATH' => $this->tmpDir . '/storage',
+            'BACKUPS_PATH' => $this->tmpDir . '/backups',
+            'LOGIN_MAX_ATTEMPTS' => '3',
+            'LOGIN_LOCKOUT_SECONDS' => '60',
+            'MAX_STORAGE_BYTES' => '10485760',
+        ]);
+
+        $migrator = new Migrator($this->pdo, dirname(__DIR__, 2) . '/migrations');
+        $migrator->migrate();
+        // Idempotent second run must apply nothing
+        self::assertSame([], $migrator->migrate());
+        $migrator->ensurePrimaryDomain('example.test');
+    }
+
+    protected function tearDown(): void
+    {
+        if ($this->tmpDir !== '' && is_dir($this->tmpDir)) {
+            $it = new \RecursiveIteratorIterator(
+                new \RecursiveDirectoryIterator($this->tmpDir, \FilesystemIterator::SKIP_DOTS),
+                \RecursiveIteratorIterator::CHILD_FIRST
+            );
+            foreach ($it as $item) {
+                $item->isDir() ? @rmdir($item->getPathname()) : @unlink($item->getPathname());
+            }
+            @rmdir($this->tmpDir);
+        }
+    }
+
+    public function testEndToEndLifecycleAuthAddressesDeliveryRetentionBackupAndImport(): void
+    {
+        $pdo = $this->pdo;
+        self::assertNotNull($pdo);
+        $storage = new FileStorage($this->config->storagePath, $this->config->maxStorageBytes);
+        $auth = new OwnerAuthService($pdo, $this->config);
+        $addrRepo = new AddressRepository($pdo);
+        $msgRepo = new MessageRepository($pdo);
+        $delivery = new DeliveryService(
+            $pdo,
+            $this->config,
+            $storage,
+            new MimeParserAdapter(),
+            new HtmlSanitizerService(),
+            new OtpExtractor(),
+            new MessageClassifier(),
+        );
+
+        // 1. Owner provisioning + rate limiting
+        $ownerId = $auth->createOrResetOwner('owner', 'StrongPass#2026!');
+        for ($i = 0; $i < 3; $i++) {
+            $bad = $auth->authenticate('owner', 'wrong-pass', '127.0.0.1');
+            self::assertFalse($bad['ok']);
+        }
+        $locked = $auth->authenticate('owner', 'StrongPass#2026!', '127.0.0.1');
+        self::assertFalse($locked['ok']);
+        self::assertSame('AUTH_RATE_LIMITED', $locked['errorCode']);
+
+        $ok = $auth->authenticate('owner', 'StrongPass#2026!', '127.0.0.2');
+        self::assertTrue($ok['ok']);
+
+        // 2. Address creation, never -> NULL, finite <-> never transitions, tombstone check
+        $perm = $addrRepo->create($ownerId, 'example.test', false, 'perm-box', TtlPreset::Never, 'https://www.github.com/login');
+        self::assertNull($perm['expiresAtUtc']);
+        self::assertTrue($perm['isPermanent']);
+        self::assertSame('github.com', $perm['siteDomain']);
+
+        $temp = $addrRepo->create($ownerId, 'example.test', false, 'temp-box', TtlPreset::TenMinutes, null);
+        self::assertNotNull($temp['expiresAtUtc']);
+        self::assertFalse($temp['isPermanent']);
+
+        // Switch temp -> never -> 1h
+        $switchedNever = $addrRepo->updateTtl($ownerId, $temp['id'], TtlPreset::Never);
+        self::assertNull($switchedNever['expiresAtUtc']);
+        $switchedFinite = $addrRepo->updateTtl($ownerId, $temp['id'], TtlPreset::OneHour);
+        self::assertNotNull($switchedFinite['expiresAtUtc']);
+
+        // Postfix active recipient view check
+        $activeCount = (int) $pdo->query("SELECT COUNT(*) FROM v_active_postfix_recipients WHERE full_address = 'perm-box@example.test'")->fetchColumn();
+        self::assertSame(1, $activeCount);
+
+        // 3. Delivery, multi-recipient independence, BCC envelope routing, deduplication
+        $eml1 = "From: Security <sec@nordcloud.example>\r\n"
+            . "To: other-alias@external.example\r\n"
+            . "Subject: Your verification code: 551920\r\n"
+            . "Message-ID: <shared-id@nordcloud.example>\r\n"
+            . "MIME-Version: 1.0\r\n"
+            . "Content-Type: text/html; charset=UTF-8\r\n\r\n"
+            . "<p>Code: <b>551920</b></p><img src=\"https://track.example/px.gif\"><script>alert(1)</script>";
+
+        $res1 = $delivery->deliver('perm-box@example.test', 'bounce@nordcloud.example', $eml1);
+        self::assertSame(DeliveryService::STATUS_DELIVERED, $res1['status']);
+
+        // Same email delivered to temp-box (multi-recipient must not collapse across addresses)
+        $res2 = $delivery->deliver('temp-box@example.test', 'bounce@nordcloud.example', $eml1);
+        self::assertSame(DeliveryService::STATUS_DELIVERED, $res2['status']);
+        self::assertNotSame($res1['messageId'], $res2['messageId']);
+
+        // Exact retry to perm-box -> duplicate
+        $dup = $delivery->deliver('perm-box@example.test', 'bounce@nordcloud.example', $eml1);
+        self::assertSame(DeliveryService::STATUS_DUPLICATE, $dup['status']);
+
+        // Different body sharing the same Message-ID -> must still deliver!
+        $emlDiffBodySameMsgId = str_replace('551920', '998877', $eml1);
+        $res3 = $delivery->deliver('perm-box@example.test', 'bounce@nordcloud.example', $emlDiffBodySameMsgId);
+        self::assertSame(DeliveryService::STATUS_DELIVERED, $res3['status']);
+
+        // Pause blocks delivery immediately + removes from v_active_postfix_recipients
+        $addrRepo->setPaused($ownerId, $temp['id'], true);
+        $pausedView = (int) $pdo->query("SELECT COUNT(*) FROM v_active_postfix_recipients WHERE full_address = 'temp-box@example.test'")->fetchColumn();
+        self::assertSame(0, $pausedView);
+        $rejPaused = $delivery->deliver('temp-box@example.test', 'b@example.test', $eml1);
+        self::assertSame(DeliveryService::STATUS_REJECTED_RECIPIENT, $rejPaused['status']);
+        $addrRepo->setPaused($ownerId, $temp['id'], false);
+
+        // 4. Pin message #2 on temp-box, add another unpinned message on temp-box, then expire temp-box and run retention
+        $msgRepo->setPinned($ownerId, (int) $res2['messageId'], true);
+        $emlUnpinned = "From: Shop <shop@example.test>\r\nTo: temp-box@example.test\r\nSubject: Order #12345\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\nOrder shipped.";
+        $resUnpinned = $delivery->deliver('temp-box@example.test', 'shop@example.test', $emlUnpinned);
+        self::assertSame(DeliveryService::STATUS_DELIVERED, $resUnpinned['status']);
+
+        // Force temp-box expiration in UTC past
+        $pdo->exec("UPDATE mail_addresses SET expires_at = '2020-01-01 00:00:00' WHERE id = " . (int) $temp['id']);
+        self::assertSame(
+            DeliveryService::STATUS_REJECTED_RECIPIENT,
+            $delivery->deliver('temp-box@example.test', 'x@example.test', $emlUnpinned)['status']
+        );
+
+        $retention = new RetentionService($pdo, $storage);
+        $cleanupReport = $retention->runCleanup();
+        self::assertSame(1, $cleanupReport['deletedMessages']);
+        // Pinned message on expired temp-box survived!
+        self::assertNotNull($msgRepo->getMessage($ownerId, (int) $res2['messageId']));
+        // Unpinned message on expired temp-box was removed!
+        self::assertNull($msgRepo->getMessage($ownerId, (int) $resUnpinned['messageId']));
+        // Permanent address messages are untouched
+        self::assertNotNull($msgRepo->getMessage($ownerId, (int) $res1['messageId']));
+
+        // 5. Essential Backup & Restore into clean DB
+        $backupDir = $this->tmpDir . '/backup-essential';
+        $backupSvc = new BackupService($pdo, $storage);
+        $bk = $backupSvc->createBackup($backupDir, BackupService::MODE_ESSENTIAL);
+        self::assertSame(1, $bk['counts']['messages']); // only the 1 pinned message
+
+        $restoredCounts = $backupSvc->restoreBackup($backupDir, true);
+        self::assertSame(1, $restoredCounts['messages']);
+        self::assertNotNull($msgRepo->getMessage($ownerId, (int) $res2['messageId']));
+
+        // 6. Neutral Migration Import (dry-run + actual + idempotent repeat + path traversal rejection)
+        $bundleDir = $this->tmpDir . '/import-bundle';
+        mkdir($bundleDir . '/files', 0750, true);
+        $attBytes = 'imported attachment payload';
+        file_put_contents($bundleDir . '/files/note.txt', $attBytes);
+
+        $bundle = [
+            'format' => 'lunvex-export-v1',
+            'exportedAtUtc' => '2026-12-01T12:00:00Z',
+            'domains' => [['domain' => 'example.test', 'isActive' => true, 'isPrimary' => true]],
+            'addresses' => [[
+                'fullAddress' => 'legacy-keep@example.test',
+                'domain' => 'example.test',
+                'localPart' => 'legacy-keep',
+                'siteDomain' => 'legacy.example',
+                'ttlPreset' => 'never',
+                'status' => 'active',
+                'createdAtUtc' => '2026-01-01T00:00:00Z',
+                'expiresAtUtc' => null,
+            ]],
+            'tombstones' => [[
+                'fullAddress' => 'retired-old@example.test',
+                'domain' => 'example.test',
+                'reason' => 'deleted',
+                'recordedAtUtc' => '2026-06-01T00:00:00Z',
+            ]],
+            'messages' => [[
+                'externalKey' => 'legacy-msg-1',
+                'recipientAddress' => 'legacy-keep@example.test',
+                'senderAddress' => 'hello@legacy.example',
+                'senderName' => 'Legacy Sender',
+                'subject' => 'Imported OTP: 445566',
+                'textBody' => 'Your confirmation code is 445566.',
+                'rawHtmlBody' => '<p>Hi</p><script>alert(1)</script>',
+                'isPinned' => true,
+                'isRead' => true,
+                'receivedAtUtc' => '2026-11-01T09:00:00Z',
+                'attachments' => [[
+                    'filename' => 'note.txt',
+                    'mimeType' => 'text/plain',
+                    'sizeBytes' => strlen($attBytes),
+                    'sha256' => hash('sha256', $attBytes),
+                    'relPath' => 'files/note.txt',
+                ]],
+            ]],
+        ];
+        file_put_contents($bundleDir . '/bundle.json', json_encode($bundle, JSON_THROW_ON_ERROR));
+
+        $importer = new ImportService($pdo, $storage, new HtmlSanitizerService(), new OtpExtractor(), new MessageClassifier());
+        $dry = $importer->import($bundleDir, true);
+        self::assertTrue($dry['dryRun']);
+        self::assertSame([], $dry['errors']);
+        self::assertSame(1, $dry['counts']['messagesCreated']);
+
+        $actual = $importer->import($bundleDir, false);
+        self::assertSame([], $actual['errors']);
+        self::assertSame(1, $actual['counts']['messagesCreated']);
+        self::assertSame(1, $actual['counts']['attachmentsCreated']);
+
+        // Second import is idempotent
+        $repeat = $importer->import($bundleDir, false);
+        self::assertSame(1, $repeat['counts']['messagesSkipped']);
+        self::assertSame(0, $repeat['counts']['messagesCreated']);
+
+        // Unauthenticated API check
+        $router = new ApiRouter($this->config, $auth, $addrRepo, $msgRepo, $storage);
+        $unauthResp = $router->handle('GET', '/api/addresses', [], [], null, '127.0.0.1');
+        self::assertSame(401, $unauthResp->statusCode);
+    }
+}

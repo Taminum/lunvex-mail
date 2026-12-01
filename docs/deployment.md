@@ -1,0 +1,99 @@
+# Deployment Guide (Linux / Ubuntu 24.04 LTS)
+
+Lunvex Mail is designed to run cleanly alongside other websites on a standard Linux VPS using Nginx, PHP-FPM, MariaDB, and Postfix without requiring Docker, Redis, or Node.js in production.
+
+## 1. System Packages & User Isolation
+
+Install baseline packages on Ubuntu 24.04 LTS (PHP 8.3+ or PHP 8.5 via distribution/Ondrej packages):
+
+```bash
+sudo apt update
+sudo apt install -y nginx php-fpm php-cli php-mysql php-mbstring php-xml php-intl \
+  mariadb-server postfix postfix-mysql composer certbot python3-certbot-nginx
+```
+
+Create a dedicated unprivileged system user and directories outside the webroot:
+
+```bash
+sudo useradd --system --home-dir /var/lib/lunvex-mail --shell /usr/sbin/nologin lunvex
+sudo mkdir -p /opt/lunvex-mail/app /etc/lunvex-mail /var/lib/lunvex-mail/storage /var/lib/lunvex-mail/sessions /var/log/lunvex-mail /var/backups/lunvex-mail
+sudo chown -R lunvex:lunvex /var/lib/lunvex-mail /var/log/lunvex-mail /var/backups/lunvex-mail
+sudo chmod 0750 /var/lib/lunvex-mail /var/lib/lunvex-mail/storage /var/backups/lunvex-mail
+sudo chmod 0700 /var/lib/lunvex-mail/sessions
+```
+
+## 2. Application Code & Dependencies
+
+Deploy application files to `/opt/lunvex-mail/app` and install production dependencies:
+
+```bash
+cd /opt/lunvex-mail/app
+composer install --no-dev --optimize-autoloader --no-interaction
+```
+
+Copy `.env.example` to `/etc/lunvex-mail/.env`, generate strong random credentials and `APP_SECRET` (`openssl rand -hex 32`), and restrict permissions:
+
+```bash
+sudo cp /opt/lunvex-mail/app/.env.example /etc/lunvex-mail/.env
+sudo chown root:lunvex /etc/lunvex-mail/.env
+sudo chmod 0640 /etc/lunvex-mail/.env
+```
+
+## 3. MariaDB Provisioning & Migrations
+
+1. Create the `lunvex_mail` database and `lunvex_app` user (`GRANT SELECT, INSERT, UPDATE, DELETE` or temporary schema privileges during migrations), bind MariaDB strictly to `127.0.0.1`, and run migrations first so tables and `v_active_postfix_recipients` exist:
+   ```bash
+   sudo -u lunvex LUNVEX_ENV_FILE=/etc/lunvex-mail/.env php /opt/lunvex-mail/app/bin/migrate.php
+   sudo -u lunvex LUNVEX_ENV_FILE=/etc/lunvex-mail/.env php /opt/lunvex-mail/app/bin/owner.php --username=owner
+   ```
+2. Apply the least-privilege table/view grants for `lunvex_ingest` and `lunvex_postfix` using `deploy/mariadb/grants.sql.template` with unique passwords.
+
+## 4. DNS Records (Receive-Only)
+
+Configure DNS for your domain (replace `example.test` and `203.0.113.10` with your domain and VPS IPv4):
+
+| Type | Name | Value | Priority |
+| --- | --- | --- | --- |
+| `A` | `mail` | `203.0.113.10` | — |
+| `A` | `temp` | `203.0.113.10` | — |
+| `MX` | `@` | `mail.example.test.` | `10` |
+| `TXT` | `@` | `v=spf1 -all` | — |
+| `TXT` | `_dmarc` | `v=DMARC1; p=reject` | — |
+
+The root domain `@` (`example.test`) remains free for any separate website hosted on the same Nginx instance.
+
+## 5. PHP-FPM, Nginx & TLS
+
+1. Copy `deploy/php-fpm/lunvex-mail.conf.template` to `/etc/php/8.3/fpm/pool.d/lunvex-mail.conf` (adjust PHP version path if using PHP 8.5). Note `disable_functions` disables PHP `mail()`.
+2. Copy `deploy/nginx/00-default.conf.template` and `deploy/nginx/lunvex-mail.conf.template` into `/etc/nginx/sites-available/`, customize server names, enable them in `sites-enabled/`, verify `sudo nginx -t`, and obtain TLS certificates with `certbot --nginx -d temp.example.test`.
+3. Obtain a TLS certificate for `mail.example.test` (using Certbot webroot/standalone) if enabling inbound STARTTLS on Postfix.
+
+## 6. Postfix Receive-Only Pipe Configuration
+
+1. Install `deploy/postfix/mysql-recipients.cf.template` as `/etc/postfix/lunvex-mysql-recipients.cf` (`0640 root:postfix`).
+2. Install `deploy/postfix/local-aliases.template` as `/etc/postfix/lunvex-local-aliases` and compile with `sudo postmap /etc/postfix/lunvex-local-aliases`.
+3. Merge `deploy/postfix/main.cf.snippet` into `/etc/postfix/main.cf` and `deploy/postfix/master.cf.snippet` into `/etc/postfix/master.cf`.
+4. Ensure inbound TCP `25`, `80`, `443`, and your SSH port are open in the host firewall, and block outbound TCP `25` at the firewall level as defense-in-depth alongside Postfix `default_transport = error:...`.
+5. Restart services: `sudo systemctl restart php8.3-fpm nginx postfix`.
+
+## 7. Scheduled Cleanup, Logs, Backup & Restore
+
+Enable the systemd cleanup timer and logrotate rules:
+
+```bash
+sudo cp deploy/systemd/lunvex-cleanup.* /etc/systemd/system/
+sudo cp deploy/logrotate/lunvex-mail /etc/logrotate.d/lunvex-mail
+sudo systemctl daemon-reload
+sudo systemctl enable --now lunvex-cleanup.timer
+```
+
+### Backups & Retention Composition
+- **Essential backup (`bin/backup.php --mode=essential`, default):** preserves the owner account, domains, addresses, tombstones, settings, and **pinned archive messages + attachments/EMLs**. Transient unpinned temporary mail is intentionally excluded so expired temp mail is not retained indefinitely in backups.
+- **Full snapshot (`bin/backup.php --mode=full`):** includes currently existing unpinned messages in addition to essential data for short-lived maintenance or migration cutovers.
+- Store backups off-host with restricted permissions (`0750` / encrypted remote sync), and verify restore periodically into an isolated test database using `bin/restore.php --from=<dir>`.
+
+## 8. Upgrading Without Data Loss
+
+1. Take an essential or full backup before upgrading.
+2. Pull or deploy updated code to `/opt/lunvex-mail/app` and run `composer install --no-dev --optimize-autoloader`.
+3. Run `LUNVEX_ENV_FILE=/etc/lunvex-mail/.env php bin/migrate.php` and reload PHP-FPM (`systemctl reload php8.3-fpm`).

@@ -1,0 +1,6 @@
+# Postfix master.cf transport definition for Lunvex Mail direct pipe ingest
+# Runs under unprivileged 'lunvex' user with a single SMTP envelope recipient per invocation.
+# Ensure /etc/lunvex-mail/.env is readable by group 'lunvex' (0640 root:lunvex).
+
+lunvex_pipe unix  -       n       n       -       8       pipe
+  flags=FRq user=lunvex argv=/usr/bin/env LUNVEX_ENV_FILE=/etc/lunvex-mail/.env /usr/bin/php /opt/lunvex-mail/app/bin/ingest.php --recipient=${recipient} --sender=${sender}

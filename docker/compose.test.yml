@@ -1,0 +1,38 @@
+services:
+  db:
+    image: mariadb:10.11
+    environment:
+      MARIADB_ROOT_PASSWORD: test-root-password
+      MARIADB_DATABASE: lunvex_mail
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  app:
+    build:
+      context: ..
+      dockerfile: docker/test-host/Dockerfile
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DB_HOST: db
+      DB_NAME: lunvex_mail
+      DB_ROOT_PASSWORD: test-root-password
+      DB_USER: lunvex_app
+      DB_PASSWORD: test-app-password
+      INGEST_DB_USER: lunvex_ingest
+      INGEST_DB_PASSWORD: test-ingest-password
+      POSTFIX_DB_USER: lunvex_postfix
+      POSTFIX_DB_PASSWORD: test-postfix-password
+      MAIL_PRIMARY_DOMAIN: example.test
+      MAIL_HOST: mail.example.test
+      TEST_OWNER_USERNAME: owner
+      TEST_OWNER_PASSWORD: TestOwner#2026!
+    ports:
+      - "127.0.0.1:18080:80"
+      - "127.0.0.1:12525:25"
+    volumes:
+      - "..:/app"

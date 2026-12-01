@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  lint-and-unit:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        php-version: [ '8.3', '8.5' ]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup PHP ${{ matrix.php-version }}
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php-version }}
+          extensions: mbstring, fileinfo, iconv, pdo_mysql, json
+          tools: composer:v2
+
+      - name: Install Composer dependencies
+        run: composer install --no-interaction --prefer-dist
+
+      - name: PHP syntax lint
+        run: find src bin public tests -name '*.php' -print0 | xargs -0 -n1 php -l
+
+      - name: Run Unit Test Suite
+        run: vendor/bin/phpunit --testsuite Unit --testdox
+
+  integration-mariadb:
+    runs-on: ubuntu-24.04
+    services:
+      mariadb:
+        image: mariadb:10.11
+        env:
+          MARIADB_DATABASE: lunvex_test
+          MARIADB_ROOT_PASSWORD: test-root-password
+          MARIADB_USER: lunvex_app
+          MARIADB_PASSWORD: test-app-password
+        ports:
+          - 3306:3306
+        options: --health-cmd="healthcheck.sh --connect --innodb_initialized" --health-interval=5s --health-timeout=5s --health-retries=12
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup PHP 8.3
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: mbstring, fileinfo, iconv, pdo_mysql, json
+          tools: composer:v2
+
+      - name: Install Composer dependencies
+        run: composer install --no-interaction --prefer-dist
+
+      - name: Run Integration Test Suite
+        env:
+          LUNVEX_TEST_DB_HOST: 127.0.0.1
+          LUNVEX_TEST_DB_PORT: 3306
+          LUNVEX_TEST_DB_NAME: lunvex_test
+          LUNVEX_TEST_DB_USER: lunvex_app
+          LUNVEX_TEST_DB_PASSWORD: test-app-password
+        run: vendor/bin/phpunit --testsuite Integration --testdox

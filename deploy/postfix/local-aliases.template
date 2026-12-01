@@ -1,0 +1,5 @@
+# Postfix local service aliases (/etc/postfix/lunvex-local-aliases)
+# Compile with: postmap /etc/postfix/lunvex-local-aliases
+postmaster@example.test    postmaster
+abuse@example.test         postmaster
+hostmaster@example.test    postmaster

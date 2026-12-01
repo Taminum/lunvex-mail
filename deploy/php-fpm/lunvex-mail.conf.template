@@ -1,0 +1,28 @@
+; Dedicated PHP-FPM pool for Lunvex Mail (isolated unprivileged user, mail() disabled)
+[lunvex-mail]
+user = lunvex
+group = lunvex
+
+listen = /run/php/lunvex-mail-fpm.sock
+listen.owner = www-data
+listen.group = www-data
+listen.mode = 0660
+
+pm = dynamic
+pm.max_children = 10
+pm.start_servers = 2
+pm.min_spare_servers = 1
+pm.max_spare_servers = 4
+pm.max_requests = 500
+
+; Security & isolation
+php_admin_value[disable_functions] = mail,exec,passthru,shell_exec,system,proc_open,popen,pcntl_exec
+php_admin_flag[allow_url_fopen] = off
+php_admin_flag[expose_php] = off
+php_admin_flag[display_errors] = off
+php_admin_flag[log_errors] = on
+php_admin_value[error_log] = /var/log/lunvex-mail/php-fpm.log
+php_admin_value[upload_max_filesize] = 1M
+php_admin_value[post_max_size] = 1M
+php_admin_value[session.save_path] = /var/lib/lunvex-mail/sessions
+php_admin_value[open_basedir] = /opt/lunvex-mail/app:/etc/lunvex-mail:/var/lib/lunvex-mail:/tmp

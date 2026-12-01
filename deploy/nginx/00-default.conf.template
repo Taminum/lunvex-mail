@@ -1,0 +1,12 @@
+# Safe catch-all default Nginx server block
+# Prevents Lunvex Mail from being served for unknown Host headers or IP-only requests.
+
+server {
+    listen 80 default_server;
+    listen 443 ssl default_server;
+    server_name _;
+
+    ssl_reject_handshake on;
+
+    return 444;
+}

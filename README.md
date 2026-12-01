@@ -2,48 +2,69 @@
 
 Self-hosted, single-owner, receive-only personal email address manager for custom domains.
 
-> **Status:** Active early development (repository scaffold, architecture, database schema, and visual prototype).
-
 ## Overview
 
-**Lunvex Mail** lets a single owner manage both disposable (TTL-bound) and permanent personal addresses under a custom domain from one unified interface:
+**Lunvex Mail** provides a clean unified web interface and direct Postfix mail-delivery pipeline for managing both disposable (TTL-bound) and permanent (`never`) email addresses on your own domain:
 
-- **Single owner, many addresses** — one owner account managed via CLI setup/password tools; no public registration, no subscriptions, no outbound SMTP/sending.
-- **Equal support for temporary and permanent addresses** — TTL presets (`10m`, `1h`, `24h`, `7d`, `never` stored strictly as `expires_at IS NULL`), pause/resume, explicit renewal, and tombstone protection so expired or deleted addresses are never reissued randomly.
-- **Direct Postfix pipe delivery** — receives mail via SMTP envelope recipient (`Postfix -> pipe -> PHP CLI ingest`) without Dovecot/IMAP polling, rejecting unknown, paused, or expired addresses at `RCPT TO` and using `EX_TEMPFAIL` on transient storage/DB failures.
-- **Untrusted MIME & HTML safety** — built on mature MIME parsing and allowlist HTML sanitization, rendered inside an opaque sandboxed `iframe` with strict CSP, blocked remote resources by default, and authenticated attachment downloads (`Content-Disposition: attachment` + `nosniff`).
-- **OTP extraction & local classification** — extracts verification codes (RU/EN context-aware) and classifies messages locally without external APIs or LLMs.
-- **Firefox-first & PWA shell** — responsive three-pane desktop layout, three-screen mobile workflow, keyboard command palette, and safe static-shell PWA caching without caching private email data.
+- **Single owner, receive-only:** One owner account managed via CLI (`bin/owner.php`). Public registration, paid tiers, and outbound SMTP sending/relaying are excluded by design and enforced across the UI, API, PHP-FPM pool (`disable_functions = mail`), and Postfix.
+- **Equal support for temporary and permanent addresses:** Create random or manual addresses bound to optional site labels with TTL presets (`10m`, `1h`, `24h`, `7d`, `never`). Permanent addresses strictly store `expires_at IS NULL`.
+- **Direct Postfix pipe delivery:** Incoming mail flows `Postfix :25 -> pipe -> PHP CLI (bin/ingest.php) -> MariaDB + private storage` using the trusted SMTP envelope recipient (`recipient_limit = 1`), with read-only SQL recipient lookup (`v_active_postfix_recipients`) rejecting unknown, paused, or expired addresses at `RCPT TO` and returning `EX_TEMPFAIL` on transient errors.
+- **Untrusted MIME & HTML safety:** Uses `zbateson/mail-mime-parser` with strict part/depth/size limits and `symfony/html-sanitizer` allowlist sanitization. HTML bodies render inside an isolated `<iframe sandbox="" referrerpolicy="no-referrer">` with restrictive CSP and blocked remote images/trackers by default.
+- **OTP extraction & local classification:** Context-aware English/Russian verification code extraction bound explicitly to the source message and recipient address, plus deterministic local category classification (`otp`, `account`, `orders`, `notifications`, `other`).
+- **Dark-first UI & localization:** Neutral dark graphite theme by default (plus Light and System themes), English (`en`) default with full Russian (`ru`) translation dictionaries, keyboard command palette (`Ctrl/Cmd+K`), persisted resizable desktop panes, three-screen mobile workflow, and static-shell PWA support without caching private email payloads.
 
-## Technology Stack
+## Screenshots (Dark Theme, Synthetic Data)
 
-- **Backend:** PHP 8.5 target (minimum supported version: PHP 8.3+, verified across 8.3 and 8.5), Composer
-- **Database:** MariaDB 10.11+ / 11.x
-- **Mail Transfer & Web:** Postfix (`pipe` transport + SQL/map recipient lookup), Nginx, PHP-FPM
-- **Frontend:** Modular HTML, CSS, and vanilla ES Modules (no mandatory Node.js runtime in production)
+| Desktop (English) | Desktop (Russian) | Mobile |
+| --- | --- | --- |
+| ![Desktop Dark EN](docs/screenshots/desktop-dark-en.png) | ![Desktop Dark RU](docs/screenshots/desktop-dark-ru.png) | ![Mobile Dark](docs/screenshots/mobile-dark-reader.png) |
 
-## Repository Layout
+## Requirements
 
-```text
-lunvex-mail/
-  public/          # Webroot: entrypoints, static assets, PWA shell
-  src/             # Modular PHP application code
-  bin/             # CLI tools: ingest, cleanup, owner setup, backup, restore, import
-  migrations/      # Idempotent SQL schema migrations
-  tests/           # PHPUnit unit/integration tests and synthetic EML fixtures
-  deploy/          # Parameterized Nginx, Postfix, PHP-FPM, systemd templates
-  docs/            # Architecture, API, dependencies, installation, migration
-  prototype/       # Standalone interactive visual prototype (dev/review only)
-```
+- **Linux host** (tested on Ubuntu 24.04 LTS)
+- **PHP 8.3+** (verified on **PHP 8.3** and **PHP 8.5**) with `pdo_mysql`, `mbstring`, `fileinfo`, `xml`, `intl`, `json`
+- **MariaDB 10.11+ / 11.x**
+- **Nginx + PHP-FPM**
+- **Postfix** with `postfix-mysql`
+- **Composer 2** (build/install time only; no Node.js or Redis required in production)
 
-## Documentation
+## Quick Start & Installation
+
+See [docs/deployment.md](docs/deployment.md) for full step-by-step installation instructions, including:
+- Least-privilege MariaDB database and user provisioning (`lunvex_app`, `lunvex_ingest`, `lunvex_postfix`)
+- Required DNS records (`A` for `mail` and `temp`, `MX`, `TXT` SPF `v=spf1 -all`, `_dmarc` `v=DMARC1; p=reject`)
+- Parameterized Nginx, PHP-FPM, Postfix, systemd timer, and logrotate templates under `deploy/`
+- Initial migration (`bin/migrate.php`) and owner account creation (`bin/owner.php`)
+
+For local development and verification, a self-contained Docker test stack is available under [docker/compose.test.yml](docker/compose.test.yml).
+
+## Operations, Upgrade, Backup & Migration
+
+- **Operations & Queue Diagnostics:** [docs/operations.md](docs/operations.md) (service control, Postfix lookup & queue inspection, adding independent sites alongside Lunvex Mail in Nginx)
+- **Backup & Restore:** `bin/backup.php --mode=essential` preserves owner credentials, domains, addresses, tombstones, settings, and pinned archive messages/files (excluding transient unpinned temporary mail). `--mode=full` captures all currently existing mail. Restore via `bin/restore.php` with SHA-256 checksum verification.
+- **Migration Format & Cutover:** [docs/migration-format.md](docs/migration-format.md) and [docs/migration-cutover.md](docs/migration-cutover.md) (`bin/import.php --dry-run` for `lunvex-export-v1` bundles).
+
+## Limitations & Security Boundaries
+
+- **Receive-only:** Outbound email sending and SMTP relay are intentionally unsupported.
+- **Notifications:** Live in-app updates, sound alerts, and browser Desktop Notifications operate while the application tab/PWA is open; background push when the browser is completely closed (Web Push) is scheduled for a future release in [ROADMAP.md](ROADMAP.md).
+- **Offline cache:** The PWA service worker caches only static UI shell assets; API endpoints, message HTML, OTP codes, `.eml` files, and attachments are never stored in Cache Storage, `localStorage`, or `IndexedDB`.
+
+## Documentation Index
 
 - [Architecture Specification](docs/architecture.md)
+- [Database Schema & Roles](docs/database.md)
+- [HTTP API Reference](docs/api.md)
+- [Deployment Guide](docs/deployment.md)
+- [Operations & Administration](docs/operations.md)
+- [Migration Format (`lunvex-export-v1`)](docs/migration-format.md)
+- [Production Cutover & Rollback Plan](docs/migration-cutover.md)
 - [Dependencies & Licenses](docs/dependencies.md)
+- [Acceptance Verification Report](docs/acceptance.md)
 - [Changelog](CHANGELOG.md)
 - [Roadmap](ROADMAP.md)
 - [Security Policy](SECURITY.md)
 
 ## License
 
-License selection is pending final owner confirmation (recommended: MIT). Third-party package and icon licenses are tracked in [docs/dependencies.md](docs/dependencies.md) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Original source code in this repository is licensed under the **MIT License** ([LICENSE](LICENSE)); final copyright holder attribution will be confirmed prior to public repository publication. Third-party package and icon licenses are documented in [docs/dependencies.md](docs/dependencies.md) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

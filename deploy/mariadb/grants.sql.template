@@ -1,0 +1,21 @@
+-- Least-privilege MariaDB database & user provisioning template
+CREATE DATABASE IF NOT EXISTS lunvex_mail
+  CHARACTER SET utf8mb4
+  COLLATE utf8mb4_unicode_ci;
+
+-- 1. Web / API / Cleanup user
+CREATE USER IF NOT EXISTS 'lunvex_app'@'127.0.0.1' IDENTIFIED BY 'replace-with-app-password';
+GRANT SELECT, INSERT, UPDATE, DELETE ON lunvex_mail.* TO 'lunvex_app'@'127.0.0.1';
+
+-- 2. Postfix pipe ingest worker user (cannot read owner password hashes or rate limits)
+CREATE USER IF NOT EXISTS 'lunvex_ingest'@'127.0.0.1' IDENTIFIED BY 'replace-with-ingest-password';
+GRANT SELECT ON lunvex_mail.mail_domains TO 'lunvex_ingest'@'127.0.0.1';
+GRANT SELECT ON lunvex_mail.mail_addresses TO 'lunvex_ingest'@'127.0.0.1';
+GRANT SELECT, INSERT ON lunvex_mail.messages TO 'lunvex_ingest'@'127.0.0.1';
+GRANT INSERT ON lunvex_mail.message_attachments TO 'lunvex_ingest'@'127.0.0.1';
+
+-- 3. Postfix RCPT TO verification user (read-only on active recipient view only)
+CREATE USER IF NOT EXISTS 'lunvex_postfix'@'127.0.0.1' IDENTIFIED BY 'replace-with-postfix-readonly-password';
+GRANT SELECT ON lunvex_mail.v_active_postfix_recipients TO 'lunvex_postfix'@'127.0.0.1';
+
+FLUSH PRIVILEGES;
