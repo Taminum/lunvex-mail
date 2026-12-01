@@ -1,0 +1,522 @@
+<!doctype html>
+<html lang="ru" data-theme="light">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Lunvex Mail — Визуальный прототип</title>
+    <link rel="icon" type="image/svg+xml" href="assets/lunvex-mark.svg">
+    <link rel="stylesheet" href="prototype.css">
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none">
+  <!-- Icons from Lucide Icons (ISC License / MIT License for Feather-derived icons); see THIRD_PARTY_NOTICES.md -->
+  <symbol id="icon-inbox" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+    <polyline points="22 12 16 12 14 15 10 15 8 12 2 12" />
+  <path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" />
+  </symbol>
+  <symbol id="icon-mail" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+    <path d="m22 7-8.991 5.727a2 2 0 0 1-2.009 0L2 7" />
+  <rect x="2" y="4" width="20" height="16" rx="2" />
+  </symbol>
+  <symbol id="icon-mail-open" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M21.2 8.4c.5.38.8.97.8 1.6v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V10a2 2 0 0 1 .8-1.6l8-6a2 2 0 0 1 2.4 0l8 6Z" />
+  <path d="m22 10-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 10" />
+  </symbol>
+  <symbol id="icon-plus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M5 12h14" />
+  <path d="M12 5v14" />
+  </symbol>
+  <symbol id="icon-shuffle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+    <path d="m18 14 4 4-4 4" />
+  <path d="m18 2 4 4-4 4" />
+  <path d="M2 18h1.973a4 4 0 0 0 3.3-1.7l5.454-8.6a4 4 0 0 1 3.3-1.7H22" />
+  <path d="M2 6h1.972a4 4 0 0 1 3.6 2.2" />
+  <path d="M22 18h-6.041a4 4 0 0 1-3.3-1.8l-.359-.45" />
+  </symbol>
+  <symbol id="icon-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+    <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+  </symbol>
+  <symbol id="icon-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M20 6 9 17l-5-5" />
+  </symbol>
+  <symbol id="icon-clock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="12" cy="12" r="10" />
+  <path d="M12 6v6l4 2" />
+  </symbol>
+  <symbol id="icon-infinity" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M6 16c5 0 7-8 12-8a4 4 0 0 1 0 8c-5 0-7-8-12-8a4 4 0 1 0 0 8" />
+  </symbol>
+  <symbol id="icon-pause" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="14" y="3" width="5" height="18" rx="1" />
+  <rect x="5" y="3" width="5" height="18" rx="1" />
+  </symbol>
+  <symbol id="icon-play" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z" />
+  </symbol>
+  <symbol id="icon-pin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 17v5" />
+  <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z" />
+  </symbol>
+  <symbol id="icon-pin-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 17v5" />
+  <path d="M15 9.34V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H7.89" />
+  <path d="m2 2 20 20" />
+  <path d="M9 9v1.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h11" />
+  </symbol>
+  <symbol id="icon-trash-2" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M10 11v6" />
+  <path d="M14 11v6" />
+  <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" />
+  <path d="M3 6h18" />
+  <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+  </symbol>
+  <symbol id="icon-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+    <path d="m21 21-4.34-4.34" />
+  <circle cx="11" cy="11" r="8" />
+  </symbol>
+  <symbol id="icon-sliders-horizontal" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M10 5H3" />
+  <path d="M12 19H3" />
+  <path d="M14 3v4" />
+  <path d="M16 17v4" />
+  <path d="M21 12h-9" />
+  <path d="M21 19h-5" />
+  <path d="M21 5h-7" />
+  <path d="M8 10v4" />
+  <path d="M8 12H3" />
+  </symbol>
+  <symbol id="icon-paperclip" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+    <path d="m16 6-8.414 8.586a2 2 0 0 0 2.829 2.829l8.414-8.586a4 4 0 1 0-5.657-5.657l-8.379 8.551a6 6 0 1 0 8.485 8.485l8.379-8.551" />
+  </symbol>
+  <symbol id="icon-download" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 15V3" />
+  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+  <path d="m7 10 5 5 5-5" />
+  </symbol>
+  <symbol id="icon-shield-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" />
+  <path d="m9 12 2 2 4-4" />
+  </symbol>
+  <symbol id="icon-shield-alert" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" />
+  <path d="M12 8v4" />
+  <path d="M12 16h.01" />
+  </symbol>
+  <symbol id="icon-key-round" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z" />
+  <circle cx="16.5" cy="7.5" r=".5" fill="currentColor" />
+  </symbol>
+  <symbol id="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="12" cy="12" r="4" />
+  <path d="M12 2v2" />
+  <path d="M12 20v2" />
+  <path d="m4.93 4.93 1.41 1.41" />
+  <path d="m17.66 17.66 1.41 1.41" />
+  <path d="M2 12h2" />
+  <path d="M20 12h2" />
+  <path d="m6.34 17.66-1.41 1.41" />
+  <path d="m19.07 4.93-1.41 1.41" />
+  </symbol>
+  <symbol id="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401" />
+  </symbol>
+  <symbol id="icon-command" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M15 6v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3V6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3" />
+  </symbol>
+  <symbol id="icon-arrow-left" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+    <path d="m12 19-7-7 7-7" />
+  <path d="M19 12H5" />
+  </symbol>
+  <symbol id="icon-ellipsis" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="12" cy="12" r="1" />
+  <circle cx="19" cy="12" r="1" />
+  <circle cx="5" cy="12" r="1" />
+  </symbol>
+  <symbol id="icon-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M18 6 6 18" />
+  <path d="m6 6 12 12" />
+  </symbol>
+  <symbol id="icon-chevron-down" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+    <path d="m6 9 6 6 6-6" />
+  </symbol>
+  <symbol id="icon-chevron-right" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+    <path d="m9 18 6-6-6-6" />
+  </symbol>
+  <symbol id="icon-globe" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="12" cy="12" r="10" />
+  <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20" />
+  <path d="M2 12h20" />
+  </symbol>
+  <symbol id="icon-refresh-cw" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" />
+  <path d="M21 3v5h-5" />
+  <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" />
+  <path d="M8 16H3v5" />
+  </symbol>
+  <symbol id="icon-bell" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M10.268 21a2 2 0 0 0 3.464 0" />
+  <path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326" />
+  </symbol>
+  <symbol id="icon-volume-2" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z" />
+  <path d="M16 9a5 5 0 0 1 0 6" />
+  <path d="M19.364 18.364a9 9 0 0 0 0-12.728" />
+  </symbol>
+  <symbol id="icon-settings" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915" />
+  <circle cx="12" cy="12" r="3" />
+  </symbol>
+  <symbol id="icon-wifi-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 20h.01" />
+  <path d="M8.5 16.429a5 5 0 0 1 7 0" />
+  <path d="M5 12.859a10 10 0 0 1 5.17-2.69" />
+  <path d="M19 12.859a10 10 0 0 0-2.007-1.523" />
+  <path d="M2 8.82a15 15 0 0 1 4.177-2.643" />
+  <path d="M22 8.82a15 15 0 0 0-11.288-3.764" />
+  <path d="m2 2 20 20" />
+  </symbol>
+  <symbol id="icon-file-code" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z" />
+  <path d="M14 2v5a1 1 0 0 0 1 1h5" />
+  <path d="M10 12.5 8 15l2 2.5" />
+  <path d="m14 12.5 2 2.5-2 2.5" />
+  </symbol>
+  <symbol id="icon-archive" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+    <rect width="20" height="5" x="2" y="3" rx="1" />
+  <path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8" />
+  <path d="M10 12h4" />
+  </symbol>
+  <symbol id="icon-external-link" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M15 3h6v6" />
+  <path d="M10 14 21 3" />
+  <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+  </symbol>
+  <symbol id="icon-eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0" />
+  <circle cx="12" cy="12" r="3" />
+  </symbol>
+  <symbol id="icon-log-out" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+    <path d="m16 17 5-5-5-5" />
+  <path d="M21 12H9" />
+  <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+  </symbol>
+</svg>
+
+<div class="app-shell" id="app-shell" data-mobile-view="addresses">
+    <header class="topbar">
+        <div class="topbar-left">
+            <button type="button" class="btn btn-ghost mobile-only" id="mobile-back-btn" hidden aria-label="Назад">
+                <svg class="icon" aria-hidden="true"><use href="#icon-arrow-left"></use></svg>
+                <span id="mobile-back-label">Адреса</span>
+            </button>
+            <a href="#top" class="brand" aria-label="Lunvex Mail">
+                <img src="assets/lunvex-mark.svg" alt="" class="brand-mark" width="24" height="24">
+                <span>Lunvex Mail</span>
+            </a>
+            <span class="domain-chip">example.test</span>
+            <span class="sync-status" id="sync-status" title="Автообновление каждые 5 секунд">
+                <span class="sync-dot" aria-hidden="true"></span>
+                <span class="sync-status-text" id="sync-status-text">Онлайн · 5с</span>
+            </span>
+        </div>
+
+        <div class="topbar-center">
+            <label class="search-box" for="search-input">
+                <svg class="icon icon-sm search-icon" aria-hidden="true"><use href="#icon-search"></use></svg>
+                <input type="search" id="search-input" class="search-input" placeholder="Поиск по теме, отправителю, адресу или коду..." autocomplete="off">
+                <span class="kbd-hint">/</span>
+            </label>
+        </div>
+
+        <div class="topbar-actions">
+            <div class="btn-group">
+                <button type="button" class="btn btn-primary" id="open-create-btn">
+                    <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-plus"></use></svg>
+                    <span>Создать<span class="create-btn-suffix"> адрес</span></span>
+                </button>
+                <button type="button" class="btn btn-primary" id="quick-random-btn" title="Быстро создать случайный адрес (24 часа)" aria-label="Быстро создать случайный адрес">
+                    <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-shuffle"></use></svg>
+                </button>
+            </div>
+            <button type="button" class="btn btn-secondary btn-icon desktop-only" id="open-cmd-btn" title="Палитра команд (Ctrl+K)" aria-label="Палитра команд">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-command"></use></svg>
+            </button>
+            <button type="button" class="btn btn-secondary btn-icon" id="theme-toggle-btn" title="Переключить тему" aria-label="Переключить на тёмную тему">
+                <svg class="icon icon-sm" aria-hidden="true"><use id="theme-icon-use" href="#icon-moon"></use></svg>
+            </button>
+        </div>
+    </header>
+
+    <div class="status-banner" id="status-banner" hidden role="status">
+        <span id="status-banner-text">Соединение с сервером потеряно. Отображение кешировано только для открытой сессии; приём почты на сервере продолжается.</span>
+        <button type="button" class="btn btn-secondary btn-sm" id="banner-action-btn">Управление</button>
+    </div>
+
+    <main class="workspace" id="workspace">
+        <!-- Pane 1: Addresses Rail -->
+        <aside class="pane pane-rail" aria-label="Почтовые адреса">
+            <div class="rail-section-head">
+                <h2 class="rail-title">Почтовые ящики</h2>
+            </div>
+
+            <div class="rail-scroll">
+                <button type="button" class="scope-row is-active" id="all-inbox-btn">
+                    <span class="scope-row-main">
+                        <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-inbox"></use></svg>
+                        <span>Все входящие</span>
+                    </span>
+                    <span class="count-pill" id="all-unread-count">3</span>
+                </button>
+
+                <div class="rail-divider" role="separator"></div>
+
+                <div class="rail-tabs" role="tablist" aria-label="Фильтр адресов">
+                    <button type="button" class="rail-tab is-active" data-rail-tab="active" role="tab">Активные</button>
+                    <button type="button" class="rail-tab" data-rail-tab="archive" role="tab">Истёкшие</button>
+                </div>
+
+                <div id="address-list"></div>
+            </div>
+
+            <div class="rail-footer">
+                <span>Личный ящик · only receive</span>
+                <span>184 КБ / 5 ГБ</span>
+            </div>
+        </aside>
+
+        <div class="splitter" id="splitter-rail" role="separator" aria-orientation="vertical" aria-label="Изменить ширину панели адресов"></div>
+
+        <!-- Pane 2: Message List -->
+        <section class="pane pane-list" aria-label="Список писем">
+            <div class="mobile-search-wrap">
+                <label class="search-box" for="mobile-search-input">
+                    <svg class="icon icon-sm search-icon" aria-hidden="true"><use href="#icon-search"></use></svg>
+                    <input type="search" id="mobile-search-input" class="search-input" placeholder="Поиск писем..." autocomplete="off">
+                </label>
+            </div>
+
+            <div class="list-header">
+                <div class="list-title-row">
+                    <h1 class="list-scope-title" id="list-scope-title">Все входящие</h1>
+                    <div class="list-scope-actions">
+                        <span class="domain-chip" id="list-scope-ttl" hidden></span>
+                        <button type="button" class="btn btn-secondary btn-sm" id="list-copy-scope-btn" hidden>
+                            <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-copy"></use></svg>
+                            <span>Копировать</span>
+                        </button>
+                    </div>
+                </div>
+
+                <div class="filter-strip" aria-label="Фильтры сообщений">
+                    <div class="filter-group">
+                        <button type="button" class="chip is-active" data-filter-cat="all">Все</button>
+                        <button type="button" class="chip" data-filter-cat="otp">Коды</button>
+                        <button type="button" class="chip" data-filter-cat="account">Аккаунт</button>
+                        <button type="button" class="chip" data-filter-cat="orders">Покупки</button>
+                    </div>
+                    <div class="filter-group">
+                        <button type="button" class="chip" id="filter-unread-btn">Непрочитанные</button>
+                        <button type="button" class="chip" id="filter-pinned-btn">
+                            <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-pin"></use></svg>
+                            <span>Закреплённые</span>
+                        </button>
+                        <button type="button" class="chip" id="filter-files-btn">
+                            <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-paperclip"></use></svg>
+                            <span>Файлы</span>
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <div class="otp-strip" id="otp-strip" hidden>
+                <div class="otp-strip-info">
+                    <svg class="icon icon-sm" style="color: var(--accent-ink)" aria-hidden="true"><use href="#icon-key-round"></use></svg>
+                    <span class="otp-code-mono" id="otp-strip-code"></span>
+                    <span class="otp-strip-label" id="otp-strip-label"></span>
+                </div>
+                <div class="otp-strip-actions">
+                    <button type="button" class="btn btn-primary btn-sm" id="otp-strip-copy-btn">Копировать</button>
+                    <button type="button" class="icon-mini-btn" id="otp-strip-dismiss-btn" aria-label="Скрыть подсказку кода">
+                        <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-x"></use></svg>
+                    </button>
+                </div>
+            </div>
+
+            <div class="message-list-scroll" id="message-list"></div>
+
+            <div class="list-pagination">
+                <span id="list-pagination-info">Показано 5 из 5</span>
+                <span>Сортировка: новые сверху</span>
+            </div>
+        </section>
+
+        <div class="splitter" id="splitter-list" role="separator" aria-orientation="vertical" aria-label="Изменить ширину списка писем"></div>
+
+        <!-- Pane 3: Message Reader -->
+        <section class="pane pane-reader" aria-label="Чтение письма">
+            <div class="reader-scroll">
+                <div class="empty-state" id="reader-empty" hidden>
+                    <svg class="icon icon-lg" aria-hidden="true"><use href="#icon-mail"></use></svg>
+                    <p class="empty-state-title">Письмо не выбрано</p>
+                    <p class="empty-state-desc">Выберите письмо в списке слева или используйте стрелки вверх/вниз для навигации.</p>
+                </div>
+
+                <article class="reader-article" id="reader-article">
+                    <div class="reader-toolbar">
+                        <div class="reader-toolbar-group">
+                            <button type="button" class="btn btn-secondary btn-sm" id="reader-pin-btn" title="Закрепить в архиве" aria-label="Закрепить">
+                                <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-pin"></use></svg>
+                                <span class="toolbar-label-primary">Закрепить</span>
+                            </button>
+                            <button type="button" class="btn btn-secondary btn-sm" id="reader-unread-btn" title="Отметить непрочитанным" aria-label="Непрочитанным">
+                                <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-mail-open"></use></svg>
+                                <span class="toolbar-label-desktop">Непрочитанным</span>
+                            </button>
+                            <button type="button" class="btn btn-secondary btn-sm" id="reader-mode-btn" title="Переключить HTML / Текст" aria-label="Текст">
+                                <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-file-code"></use></svg>
+                                <span class="toolbar-label-desktop">Текст</span>
+                            </button>
+                            <button type="button" class="btn btn-secondary btn-sm" id="reader-eml-btn" title="Скачать исходник .eml" aria-label="Скачать .eml">
+                                <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-download"></use></svg>
+                                <span class="toolbar-label-desktop">.eml</span>
+                            </button>
+                        </div>
+                        <div class="reader-toolbar-group">
+                            <button type="button" class="btn btn-danger-ghost btn-sm" id="reader-delete-btn" title="Удалить письмо" aria-label="Удалить письмо">
+                                <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-trash-2"></use></svg>
+                                <span class="toolbar-label-desktop">Удалить</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <header class="reader-header">
+                        <h2 class="reader-subject" id="reader-subject"></h2>
+                        <div class="reader-meta-grid">
+                            <span class="meta-key">Отправитель</span>
+                            <span class="meta-val" id="reader-sender"></span>
+
+                            <span class="meta-key">Получатель (SMTP)</span>
+                            <span class="meta-val meta-mono" id="reader-envelope"></span>
+
+                            <span class="meta-key">Заголовок To</span>
+                            <span class="meta-val meta-mono" id="reader-header-to"></span>
+
+                            <span class="meta-key">Получено</span>
+                            <span class="meta-val">
+                                <span id="reader-date"></span>
+                                <span class="category-tag" id="reader-category"></span>
+                            </span>
+                        </div>
+
+                        <div class="headers-details">
+                            <button type="button" class="headers-toggle" id="headers-toggle-btn">
+                                <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-chevron-down"></use></svg>
+                                <span>Технические заголовки и SMTP envelope</span>
+                            </button>
+                            <pre class="raw-headers-box" id="raw-headers-box" hidden></pre>
+                        </div>
+                    </header>
+
+                    <div class="reader-notice" id="reader-remote-notice" hidden>
+                        <span style="display:flex;align-items:center;gap:8px;">
+                            <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-shield-check"></use></svg>
+                            <span id="reader-remote-notice-text"></span>
+                        </span>
+                    </div>
+
+                    <div class="reader-otp-card" id="reader-otp-card" hidden>
+                        <div class="reader-otp-left">
+                            <svg class="icon" style="color: var(--accent-ink)" aria-hidden="true"><use href="#icon-key-round"></use></svg>
+                            <div>
+                                <div class="reader-otp-value" id="reader-otp-value"></div>
+                                <div class="reader-otp-context" id="reader-otp-context"></div>
+                            </div>
+                        </div>
+                        <button type="button" class="btn btn-primary btn-sm" id="reader-otp-copy-btn">
+                            <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-copy"></use></svg>
+                            <span>Копировать код</span>
+                        </button>
+                    </div>
+
+                    <div class="reader-attachments" id="reader-attachments" hidden></div>
+
+                    <div class="reader-body-wrap">
+                        <iframe id="reader-iframe" class="reader-iframe" sandbox="" referrerpolicy="no-referrer" title="Содержимое письма"></iframe>
+                        <pre id="reader-plain" class="reader-plain" hidden></pre>
+                    </div>
+                </article>
+            </div>
+        </section>
+    </main>
+</div>
+
+<!-- Create Address Modal -->
+<div class="modal-backdrop" id="create-modal" hidden role="dialog" aria-modal="true" aria-labelledby="create-modal-title">
+    <div class="modal-dialog">
+        <div class="modal-head">
+            <h2 class="modal-title" id="create-modal-title">Создать почтовый адрес</h2>
+            <button type="button" class="icon-mini-btn" id="create-modal-close" aria-label="Закрыть">
+                <svg class="icon" aria-hidden="true"><use href="#icon-x"></use></svg>
+            </button>
+        </div>
+        <div class="modal-body">
+            <div class="segmented" role="group" aria-label="Способ создания">
+                <button type="button" class="segmented-btn is-active" data-create-mode="random">Случайный</button>
+                <button type="button" class="segmented-btn" data-create-mode="manual">Вручную</button>
+            </div>
+
+            <div class="form-field" id="manual-field-group" hidden>
+                <label class="form-label" for="manual-local-input">Имя адреса (local-part)</label>
+                <div class="input-row">
+                    <input type="text" id="manual-local-input" class="text-input" placeholder="например, bank-alerts" autocomplete="off">
+                    <span class="input-suffix">@example.test</span>
+                </div>
+                <p class="field-hint">Латиница, цифры, точки, подчёркивания и дефисы; служебные имена защищены.</p>
+            </div>
+
+            <div class="form-field">
+                <label class="form-label" for="site-domain-input">Для сайта (необязательно)</label>
+                <input type="text" id="site-domain-input" class="text-input" placeholder="github.com или ссылка на сервис" autocomplete="off">
+                <p class="field-hint">Нормализуется локально как метка без каких-либо сетевых запросов.</p>
+            </div>
+
+            <div class="form-field">
+                <span class="form-label">Срок жизни (TTL)</span>
+                <div class="ttl-grid">
+                    <button type="button" class="ttl-option" data-ttl-preset="10m">10 минут</button>
+                    <button type="button" class="ttl-option" data-ttl-preset="1h">1 час</button>
+                    <button type="button" class="ttl-option is-active" data-ttl-preset="24h">24 часа</button>
+                    <button type="button" class="ttl-option" data-ttl-preset="7d">7 дней</button>
+                    <button type="button" class="ttl-option" data-ttl-preset="never">Бессрочно</button>
+                </div>
+                <p class="field-hint" id="ttl-preview-hint"></p>
+            </div>
+        </div>
+        <div class="modal-foot">
+            <button type="button" class="btn btn-secondary" id="create-modal-cancel">Отмена</button>
+            <button type="button" class="btn btn-primary" id="create-modal-submit">Создать и скопировать</button>
+        </div>
+    </div>
+</div>
+
+<!-- Command Palette Modal -->
+<div class="modal-backdrop" id="cmd-modal" hidden role="dialog" aria-modal="true" aria-label="Палитра команд">
+    <div class="modal-dialog cmd-dialog">
+        <div class="cmd-search-wrap">
+            <svg class="icon icon-sm" style="color: var(--text-muted)" aria-hidden="true"><use href="#icon-search"></use></svg>
+            <input type="text" id="cmd-input" class="cmd-input" placeholder="Введите команду..." autocomplete="off">
+            <button type="button" class="icon-mini-btn" id="cmd-modal-close" aria-label="Закрыть палитру">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-x"></use></svg>
+            </button>
+        </div>
+        <div class="cmd-list" id="cmd-list"></div>
+    </div>
+</div>
+
+<div class="toast" id="toast" hidden role="status"></div>
+<div class="sr-only" id="aria-live-region" aria-live="polite" aria-atomic="true"></div>
+
+<script type="module" src="prototype.js"></script>
+</body>
+</html>
