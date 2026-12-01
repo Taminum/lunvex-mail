@@ -1,0 +1,107 @@
+/* API Client for Lunvex Mail */
+
+export class ApiError extends Error {
+    constructor(code, message, status, extra = {}) {
+        super(message);
+        this.code = code;
+        this.status = status;
+        this.extra = extra;
+    }
+}
+
+let csrfToken = '';
+let loginCsrfToken = document.querySelector('meta[name="lunvex-login-csrf"]')?.content || '';
+
+export function setCsrfToken(token) {
+    csrfToken = token || '';
+}
+
+export function setLoginCsrfToken(token) {
+    loginCsrfToken = token || '';
+}
+
+async function request(method, path, body = null, useLoginCsrf = false) {
+    const headers = { Accept: 'application/json' };
+    const tokenToSend = useLoginCsrf ? loginCsrfToken : csrfToken;
+    if (['POST', 'PATCH', 'PUT', 'DELETE'].includes(method) && tokenToSend) {
+        headers['X-CSRF-Token'] = tokenToSend;
+    }
+
+    const opts = {
+        method,
+        credentials: 'same-origin',
+        headers,
+    };
+
+    if (body !== null) {
+        headers['Content-Type'] = 'application/json';
+        opts.body = JSON.stringify(body);
+    }
+
+    let response;
+    try {
+        response = await fetch(path, opts);
+    } catch {
+        throw new ApiError('NETWORK_ERROR', 'Network error', 0);
+    }
+
+    let payload = null;
+    try {
+        payload = await response.json();
+    } catch {
+        payload = null;
+    }
+
+    if (!response.ok) {
+        const errCode = payload?.error?.code || 'HTTP_' + response.status;
+        const errMsg = payload?.error?.message || response.statusText || 'Request failed';
+        throw new ApiError(errCode, errMsg, response.status, payload || {});
+    }
+
+    return payload;
+}
+
+export const api = {
+    getSession: () => request('GET', '/api/session'),
+    login: (username, password) => request('POST', '/api/login', { username, password }, true),
+    logout: () => request('POST', '/api/logout', {}),
+    updateSettings: (settings) => request('PATCH', '/api/settings', settings),
+    changePassword: (currentPassword, newPassword) =>
+        request('POST', '/api/password', { currentPassword, newPassword }),
+    getSystemStatus: () => request('GET', '/api/system/status'),
+    listAddresses: () => request('GET', '/api/addresses'),
+    createAddress: (payload) => request('POST', '/api/addresses', payload),
+    updateAddressTtl: (id, ttlPreset) => request('PATCH', `/api/addresses/${id}/ttl`, { ttlPreset }),
+    setAddressPaused: (id, paused) => request('PATCH', `/api/addresses/${id}/pause`, { paused }),
+    deleteAddress: (id) => request('DELETE', `/api/addresses/${id}`),
+    listMessages: (params) => {
+        const qs = new URLSearchParams();
+        if (params.addressId) qs.set('address_id', String(params.addressId));
+        if (params.category && params.category !== 'all') qs.set('category', params.category);
+        if (params.unreadOnly) qs.set('unread', '1');
+        if (params.pinnedOnly) qs.set('pinned', '1');
+        if (params.attachmentsOnly) qs.set('attachments', '1');
+        if (params.search) qs.set('q', params.search);
+        qs.set('page', String(params.page || 1));
+        qs.set('per_page', String(params.perPage || 30));
+        return request('GET', `/api/messages?${qs.toString()}`);
+    },
+    getMessage: (id) => request('GET', `/api/messages/${id}`),
+    setMessageRead: (id, isRead) => request('POST', `/api/messages/${id}/read`, { isRead }),
+    setMessagePinned: (id, isPinned) => request('POST', `/api/messages/${id}/pin`, { isPinned }),
+    deleteMessage: (id) => request('DELETE', `/api/messages/${id}`),
+    fetchInlineCidAsDataUrl: async (attachmentId, mimeType) => {
+        const res = await fetch(`/api/attachments/${attachmentId}?inline=1`, {
+            credentials: 'same-origin',
+        });
+        if (!res.ok) return null;
+        const buf = await res.arrayBuffer();
+        const bytes = new Uint8Array(buf);
+        let bin = '';
+        const chunkSize = 0x8000;
+        for (let i = 0; i < bytes.length; i += chunkSize) {
+            bin += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+        }
+        return `data:${mimeType};base64,${btoa(bin)}`;
+    },
+};

@@ -1,0 +1,1191 @@
+/* Main application controller for Lunvex Mail */
+
+import { api, ApiError, setCsrfToken, setLoginCsrfToken } from '/assets/js/api.js';
+import { getLocale, setLocale, t } from '/assets/js/i18n.js';
+import { copyToClipboard, notifyNewMessages, showToast } from '/assets/js/notifications.js';
+import {
+    clampWidth,
+    createInitialState,
+    PREF_KEYS,
+    resetPrivateSessionState,
+    saveUiPref,
+} from '/assets/js/state.js';
+import {
+    escapeHtml,
+    formatLocalDateTime,
+    iconSvg,
+    renderAddressesPane,
+    renderListPane,
+    renderLoginView,
+    renderReaderPane,
+    renderWorkspaceShell,
+} from '/assets/js/ui.js';
+
+const POLL_INTERVAL_MS = 6000;
+const state = createInitialState();
+const root = document.getElementById('app-root');
+let pollTimer = null;
+let searchDebounce = null;
+let activeReaderMessageFetchId = 0;
+
+function resolveTheme(pref) {
+    if (pref === 'system') {
+        return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    }
+    return pref === 'light' ? 'light' : 'dark';
+}
+
+function applyTheme(pref) {
+    state.settings.theme = pref;
+    saveUiPref(PREF_KEYS.THEME, pref);
+    const resolved = resolveTheme(pref);
+    document.documentElement.setAttribute('data-theme', resolved);
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+        metaTheme.setAttribute('content', resolved === 'dark' ? '#0b0c0e' : '#f7f8fa');
+    }
+    if (state.authenticated && state.selectedMessageDetail) {
+        renderReaderPane(state, resolved, state.selectedMessageDetail._hydratedHtml || null);
+    }
+}
+
+function applyLocale(locale) {
+    setLocale(locale);
+    state.settings.locale = getLocale();
+    saveUiPref(PREF_KEYS.LOCALE, state.settings.locale);
+}
+
+function applySavedPaneWidths() {
+    document.documentElement.style.setProperty('--rail-w', `${state.railWidth}px`);
+    document.documentElement.style.setProperty('--list-w', `${state.listWidth}px`);
+}
+
+function translateApiError(err) {
+    if (err instanceof ApiError) {
+        if (err.code === 'AUTH_RATE_LIMITED') {
+            return t('errors.AUTH_RATE_LIMITED', { seconds: err.extra?.retryAfterSeconds || 60 });
+        }
+        const key = 'errors.' + err.code;
+        const msg = t(key);
+        if (msg !== key) return msg;
+        return err.message || t('common.unknownError');
+    }
+    return t('common.unknownError');
+}
+
+function isMobileViewport() {
+    return window.matchMedia('(max-width: 900px)').matches;
+}
+
+function setMobileView(view, pushHistory = true) {
+    state.mobileView = view;
+    const shell = document.getElementById('app-shell');
+    const backBtn = document.getElementById('mobile-back-btn');
+    const backLabel = document.getElementById('mobile-back-label');
+    if (shell) shell.setAttribute('data-mobile-view', view);
+    if (backBtn) backBtn.hidden = view === 'addresses';
+    if (backLabel) backLabel.textContent = t('common.back');
+    if (pushHistory && isMobileViewport()) {
+        history.pushState({ mobileView: view }, '');
+    }
+}
+
+function setOfflineState(isOffline) {
+    state.offline = isOffline;
+    const banner = document.getElementById('status-banner');
+    const syncEl = document.getElementById('sync-status');
+    const syncText = document.getElementById('sync-status-text');
+    if (banner) banner.hidden = !isOffline;
+    if (syncEl) syncEl.classList.toggle('is-offline', isOffline);
+    if (syncText) syncText.textContent = isOffline ? t('common.offline') : t('common.onlineSync', { sec: 6 });
+}
+
+async function boot() {
+    applyTheme(state.settings.theme);
+    applyLocale(state.settings.locale);
+    applySavedPaneWidths();
+    registerServiceWorker();
+
+    window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+        if (state.settings.theme === 'system') applyTheme('system');
+    });
+
+    window.addEventListener('online', () => {
+        setOfflineState(false);
+        if (state.authenticated) refreshAll({ isPoll: true });
+    });
+    window.addEventListener('offline', () => setOfflineState(true));
+
+    try {
+        const session = await api.getSession();
+        state.primaryDomain = session.primaryDomain || 'example.test';
+        if (session.authenticated) {
+            hydrateAuthenticatedSession(session);
+            await enterAuthenticatedWorkspace();
+        } else {
+            setLoginCsrfToken(session.loginCsrf || '');
+            showLoginScreen();
+        }
+    } catch {
+        showLoginScreen(t('errors.NETWORK_ERROR'));
+    }
+}
+
+function hydrateAuthenticatedSession(session) {
+    state.authenticated = true;
+    state.username = session.username || 'owner';
+    state.primaryDomain = session.primaryDomain || 'example.test';
+    state.allowRandomAddressGeneration = session.allowRandomAddressGeneration !== false;
+    setCsrfToken(session.csrfToken || '');
+
+    if (session.settings) {
+        state.settings = { ...state.settings, ...session.settings };
+        applyLocale(state.settings.locale);
+        applyTheme(state.settings.theme);
+        state.uiRefs.createTtl = state.settings.defaultTtl || '24h';
+    }
+}
+
+function showLoginScreen(errorText = '') {
+    stopPolling();
+    resetPrivateSessionState(state);
+    renderLoginView(root, state, errorText);
+    bindLoginEvents();
+}
+
+function bindLoginEvents() {
+    document.getElementById('login-lang-btn')?.addEventListener('click', () => {
+        applyLocale(state.settings.locale === 'en' ? 'ru' : 'en');
+        showLoginScreen();
+    });
+    document.getElementById('login-theme-btn')?.addEventListener('click', () => {
+        const order = ['dark', 'light', 'system'];
+        const next = order[(order.indexOf(state.settings.theme) + 1) % order.length];
+        applyTheme(next);
+        showLoginScreen();
+    });
+
+    document.getElementById('login-form')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const form = e.currentTarget;
+        const submitBtn = document.getElementById('login-submit-btn');
+        const username = form.username.value.trim();
+        const password = form.password.value;
+        if (submitBtn) {
+            submitBtn.disabled = true;
+            submitBtn.textContent = t('auth.signingIn');
+        }
+        try {
+            const res = await api.login(username, password);
+            hydrateAuthenticatedSession(res);
+            await enterAuthenticatedWorkspace();
+        } catch (err) {
+            showLoginScreen(translateApiError(err));
+        }
+    });
+}
+
+async function enterAuthenticatedWorkspace() {
+    renderWorkspaceShell(root, state);
+    bindWorkspaceEvents();
+    setMobileView(state.mobileView, false);
+    await refreshAll({ isPoll: false });
+    startPolling();
+}
+
+async function refreshAll({ isPoll }) {
+    try {
+        const [addrRes, msgRes, sysRes] = await Promise.all([
+            api.listAddresses(),
+            api.listMessages({
+                addressId: state.selectedScope === 'all' ? null : state.selectedScope,
+                category: state.filters.category,
+                unreadOnly: state.filters.unreadOnly,
+                pinnedOnly: state.filters.pinnedOnly,
+                attachmentsOnly: state.filters.attachmentsOnly,
+                search: state.filters.search,
+                page: state.filters.page,
+                perPage: 30,
+            }),
+            api.getSystemStatus(),
+        ]);
+
+        setOfflineState(false);
+        state.addresses = addrRes.addresses || [];
+        state.primaryDomain = addrRes.primaryDomain || state.primaryDomain;
+        state.messagesResult = msgRes;
+        state.systemStatus = sysRes.status || null;
+
+        // Track newly arrived unread messages without repeating notifications across polls/reloads
+        const currentIds = new Set(msgRes.items.map((m) => m.id));
+        if (state.knownMessageIds === null) {
+            state.knownMessageIds = currentIds;
+        } else {
+            const newlyArrived = msgRes.items.filter(
+                (m) => !state.knownMessageIds.has(m.id) && !m.isRead
+            );
+            for (const id of currentIds) {
+                state.knownMessageIds.add(id);
+            }
+            if (isPoll && newlyArrived.length > 0) {
+                notifyNewMessages(newlyArrived, state.settings);
+            }
+        }
+
+        // Never leave a stale reader/OTP from an emptied or switched mailbox
+        if (state.selectedMessageId !== null && !msgRes.items.some((m) => m.id === state.selectedMessageId)) {
+            if (!isPoll || !state.selectedMessageDetail || (state.selectedScope !== 'all' && state.selectedMessageDetail.addressId !== state.selectedScope)) {
+                state.selectedMessageId = null;
+                state.selectedMessageDetail = null;
+            }
+        }
+
+        if (state.selectedMessageId === null && !isMobileViewport() && msgRes.items.length > 0 && !isPoll) {
+            await openMessage(msgRes.items[0].id, { markRead: false, navigateMobile: false });
+        }
+
+        renderAddressesPane(state);
+        renderListPane(state);
+        renderReaderPane(state, resolveTheme(state.settings.theme), state.selectedMessageDetail?._hydratedHtml || null);
+    } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+            const sess = await api.getSession().catch(() => null);
+            if (sess?.loginCsrf) setLoginCsrfToken(sess.loginCsrf);
+            showLoginScreen(t('errors.AUTH_REQUIRED'));
+            return;
+        }
+        if (err instanceof ApiError && err.code === 'NETWORK_ERROR') {
+            setOfflineState(true);
+            return;
+        }
+        if (!isPoll) {
+            showToast(translateApiError(err));
+        }
+    }
+}
+
+async function openMessage(messageId, { markRead = true, navigateMobile = true } = {}) {
+    const fetchSeq = ++activeReaderMessageFetchId;
+    state.selectedMessageId = messageId;
+    state.showTechDetails = false;
+    state.readerViewMode = 'auto';
+
+    try {
+        const res = await api.getMessage(messageId);
+        if (fetchSeq !== activeReaderMessageFetchId) return;
+
+        const msg = res.message;
+        let hydratedHtml = msg.htmlSanitized;
+        if (hydratedHtml && msg.attachments && msg.attachments.some((a) => a.isSafeInlineImage && a.contentId)) {
+            hydratedHtml = await hydrateSafeInlineCidImages(hydratedHtml, msg.attachments);
+            if (fetchSeq !== activeReaderMessageFetchId) return;
+        }
+        msg._hydratedHtml = hydratedHtml;
+        state.selectedMessageDetail = msg;
+
+        if (markRead && !msg.isRead) {
+            msg.isRead = true;
+            const row = state.messagesResult.items.find((m) => m.id === messageId);
+            if (row) row.isRead = true;
+            api.setMessageRead(messageId, true).then(() => api.listAddresses().then((a) => {
+                state.addresses = a.addresses || [];
+                renderAddressesPane(state);
+            })).catch(() => {});
+        }
+
+        renderListPane(state);
+        renderReaderPane(state, resolveTheme(state.settings.theme), hydratedHtml);
+
+        if (navigateMobile && isMobileViewport()) {
+            setMobileView('reader');
+        }
+    } catch (err) {
+        showToast(translateApiError(err));
+    }
+}
+
+async function hydrateSafeInlineCidImages(html, attachments) {
+    const cidMap = new Map();
+    for (const att of attachments) {
+        if (att.isSafeInlineImage && att.contentId) {
+            cidMap.set(att.contentId.toLowerCase(), att);
+        }
+    }
+    if (cidMap.size === 0) return html;
+
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(html, 'text/html');
+    const imgs = Array.from(doc.querySelectorAll('img[src]'));
+
+    await Promise.all(
+        imgs.map(async (img) => {
+            const src = img.getAttribute('src') || '';
+            if (!src.toLowerCase().startsWith('cid:')) return;
+            const cid = src.slice(4).trim().toLowerCase();
+            const att = cidMap.get(cid);
+            if (!att) {
+                img.removeAttribute('src');
+                return;
+            }
+            const dataUrl = await api.fetchInlineCidAsDataUrl(att.id, att.mimeType);
+            if (dataUrl) {
+                img.setAttribute('src', dataUrl);
+            } else {
+                img.removeAttribute('src');
+            }
+        })
+    );
+
+    return doc.body.innerHTML;
+}
+
+function startPolling() {
+    stopPolling();
+    pollTimer = setInterval(() => {
+        if (!document.hidden && state.authenticated) {
+            refreshAll({ isPoll: true });
+        }
+    }, POLL_INTERVAL_MS);
+}
+
+function stopPolling() {
+    if (pollTimer !== null) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+    }
+}
+
+function closeAllPopovers() {
+    const settingsPop = document.getElementById('settings-popover');
+    const addrMenu = document.getElementById('address-menu-popover');
+    const settingsBtn = document.getElementById('open-settings-btn');
+    if (settingsPop) settingsPop.hidden = true;
+    if (addrMenu) addrMenu.hidden = true;
+    if (settingsBtn) settingsBtn.setAttribute('aria-expanded', 'false');
+}
+
+function openSettingsPopover(anchorEl) {
+    const pop = document.getElementById('settings-popover');
+    if (!pop) return;
+    const wasOpen = !pop.hidden;
+    closeAllPopovers();
+    if (wasOpen) return;
+
+    const rect = anchorEl.getBoundingClientRect();
+    pop.style.top = `${rect.bottom + 8}px`;
+    pop.style.right = `${Math.max(10, window.innerWidth - rect.right)}px`;
+    pop.style.left = 'auto';
+
+    pop.innerHTML = `
+        <div class="popover-head">
+            <span class="popover-user">${escapeHtml(state.username)}</span>
+            <span style="font-size:12px; color:var(--text-muted);">${escapeHtml(t('settings.title'))}</span>
+        </div>
+        <div class="popover-section">
+            <span class="popover-label">${escapeHtml(t('settings.language'))}</span>
+            <div class="segmented-2">
+                <button type="button" class="seg-btn ${state.settings.locale === 'en' ? 'is-active' : ''}" data-set-locale="en">English</button>
+                <button type="button" class="seg-btn ${state.settings.locale === 'ru' ? 'is-active' : ''}" data-set-locale="ru">Русский</button>
+            </div>
+        </div>
+        <div class="popover-section">
+            <span class="popover-label">${escapeHtml(t('settings.theme'))}</span>
+            <div class="segmented-3">
+                <button type="button" class="seg-btn ${state.settings.theme === 'dark' ? 'is-active' : ''}" data-set-theme="dark">${escapeHtml(t('settings.themeDark'))}</button>
+                <button type="button" class="seg-btn ${state.settings.theme === 'light' ? 'is-active' : ''}" data-set-theme="light">${escapeHtml(t('settings.themeLight'))}</button>
+                <button type="button" class="seg-btn ${state.settings.theme === 'system' ? 'is-active' : ''}" data-set-theme="system">${escapeHtml(t('settings.themeSystem'))}</button>
+            </div>
+        </div>
+        <div class="popover-section">
+            <label class="popover-label" for="settings-default-ttl">${escapeHtml(t('settings.defaultTtl'))}</label>
+            <select id="settings-default-ttl" class="select-input">
+                ${['10m', '1h', '24h', '7d', 'never']
+                    .map((p) => `<option value="${p}" ${state.settings.defaultTtl === p ? 'selected' : ''}>${escapeHtml(t('ttl.' + p))}</option>`)
+                    .join('')}
+            </select>
+        </div>
+        <button type="button" class="toggle-row" id="toggle-sound-btn" aria-pressed="${state.settings.soundEnabled ? 'true' : 'false'}">
+            <span>${escapeHtml(t('settings.sound'))}</span>
+            <span class="toggle-pill" aria-hidden="true"></span>
+        </button>
+        <button type="button" class="toggle-row" id="toggle-desktop-btn" aria-pressed="${state.settings.desktopNotifications ? 'true' : 'false'}">
+            <span>${escapeHtml(t('settings.desktopNotify'))}</span>
+            <span class="toggle-pill" aria-hidden="true"></span>
+        </button>
+        <div class="popover-divider"></div>
+        <button type="button" class="menu-action" id="menu-change-pw-btn">${iconSvg('key-round', 'icon-sm')}<span>${escapeHtml(t('auth.changePassword'))}</span></button>
+        <button type="button" class="menu-action is-danger" id="menu-logout-btn">${iconSvg('log-out', 'icon-sm')}<span>${escapeHtml(t('auth.logout'))}</span></button>
+    `;
+
+    pop.hidden = false;
+    anchorEl.setAttribute('aria-expanded', 'true');
+}
+
+function openAddressMenuPopover(anchorEl, addressId) {
+    const pop = document.getElementById('address-menu-popover');
+    const addr = state.addresses.find((a) => a.id === addressId);
+    if (!pop || !addr) return;
+    closeAllPopovers();
+
+    const rect = anchorEl.getBoundingClientRect();
+    pop.style.top = `${Math.min(window.innerHeight - 190, rect.bottom + 4)}px`;
+    pop.style.left = `${Math.min(window.innerWidth - 270, Math.max(10, rect.left - 180))}px`;
+    pop.style.right = 'auto';
+
+    const isPaused = addr.status === 'paused';
+    const isDeleted = addr.status === 'deleted';
+
+    pop.innerHTML = `
+        <button type="button" class="menu-action" data-copy-address="${escapeHtml(addr.fullAddress)}">${iconSvg('copy', 'icon-sm')}<span>${escapeHtml(t('common.copy'))}</span></button>
+        ${
+            !isDeleted
+                ? `<button type="button" class="menu-action" data-open-ttl-modal="${addr.id}">${iconSvg('clock', 'icon-sm')}<span>${escapeHtml(t('addresses.changeTtl'))}</span></button>
+                   <button type="button" class="menu-action" data-toggle-pause="${addr.id}">${iconSvg(isPaused ? 'play' : 'pause', 'icon-sm')}<span>${escapeHtml(t(isPaused ? 'addresses.resume' : 'addresses.pause'))}</span></button>
+                   <div class="popover-divider"></div>
+                   <button type="button" class="menu-action is-danger" data-open-delete-addr="${addr.id}">${iconSvg('trash-2', 'icon-sm')}<span>${escapeHtml(t('addresses.deleteConfirm'))}</span></button>`
+                : ''
+        }
+    `;
+    pop.hidden = false;
+}
+
+function openCreateModal(mode = 'random') {
+    state.uiRefs.createMode = mode;
+    state.uiRefs.createTtl = state.settings.defaultTtl || '24h';
+    if (!state.allowRandomAddressGeneration) state.uiRefs.createMode = 'manual';
+    syncCreateModalUi();
+    document.getElementById('create-modal').hidden = false;
+    if (state.uiRefs.createMode === 'manual') {
+        document.getElementById('manual-local-input')?.focus();
+    } else {
+        document.getElementById('site-domain-input')?.focus();
+    }
+}
+
+function syncCreateModalUi() {
+    document.querySelectorAll('[data-create-mode]').forEach((b) => {
+        b.classList.toggle('is-active', b.dataset.createMode === state.uiRefs.createMode);
+    });
+    const manualGroup = document.getElementById('manual-field-group');
+    if (manualGroup) manualGroup.hidden = state.uiRefs.createMode !== 'manual';
+
+    document.querySelectorAll('[data-create-ttl]').forEach((b) => {
+        b.classList.toggle('is-active', b.dataset.createTtl === state.uiRefs.createTtl);
+    });
+    const hint = document.getElementById('create-ttl-hint');
+    if (hint) hint.textContent = t('ttl.hint_' + state.uiRefs.createTtl);
+}
+
+function openTtlModal(addressId) {
+    const addr = state.addresses.find((a) => a.id === addressId);
+    if (!addr) return;
+    state.uiRefs.ttlTargetAddressId = addressId;
+    state.uiRefs.ttlSelectedPreset = addr.ttlPreset || '24h';
+    document.getElementById('ttl-modal-address').textContent = addr.fullAddress;
+    syncEditTtlUi();
+    document.getElementById('ttl-modal').hidden = false;
+}
+
+function syncEditTtlUi() {
+    document.querySelectorAll('[data-edit-ttl]').forEach((b) => {
+        b.classList.toggle('is-active', b.dataset.editTtl === state.uiRefs.ttlSelectedPreset);
+    });
+    const preset = state.uiRefs.ttlSelectedPreset;
+    const msMap = { '10m': 600e3, '1h': 3600e3, '24h': 86400e3, '7d': 604800e3 };
+    const hintEl = document.getElementById('edit-ttl-hint');
+    if (!hintEl) return;
+    if (preset === 'never') {
+        hintEl.textContent = t('ttl.hint_never');
+    } else {
+        const dt = new Date(Date.now() + (msMap[preset] || 86400e3));
+        hintEl.textContent = t('ttl.expiresExact', { date: formatLocalDateTime(dt.toISOString()) });
+    }
+}
+
+function openCommandPalette() {
+    const modal = document.getElementById('cmd-modal');
+    const input = document.getElementById('cmd-input');
+    if (!modal || !input) return;
+    input.value = '';
+    state.uiRefs.cmdSelectedIndex = 0;
+    renderCommands();
+    modal.hidden = false;
+    input.focus();
+}
+
+function getCommands() {
+    return [
+        {
+            id: 'random',
+            label: t('commands.createRandom'),
+            shortcut: 'N',
+            icon: 'shuffle',
+            run: () => handleQuickRandomCreate(),
+        },
+        {
+            id: 'manual',
+            label: t('commands.createManual'),
+            shortcut: '',
+            icon: 'plus',
+            run: () => openCreateModal('manual'),
+        },
+        {
+            id: 'all',
+            label: t('commands.goAllInbox'),
+            shortcut: '',
+            icon: 'inbox',
+            run: () => selectScope('all'),
+        },
+        {
+            id: 'theme',
+            label: t('commands.toggleTheme'),
+            shortcut: '',
+            icon: 'sun',
+            run: async () => {
+                const order = ['dark', 'light', 'system'];
+                const next = order[(order.indexOf(state.settings.theme) + 1) % order.length];
+                await updateOwnerSetting({ theme: next });
+            },
+        },
+        {
+            id: 'lang',
+            label: t('commands.toggleLanguage'),
+            shortcut: '',
+            icon: 'globe',
+            run: async () => {
+                const next = state.settings.locale === 'en' ? 'ru' : 'en';
+                await updateOwnerSetting({ locale: next });
+            },
+        },
+        {
+            id: 'search',
+            label: t('commands.focusSearch'),
+            shortcut: '/',
+            icon: 'search',
+            run: () => document.getElementById('search-input')?.focus(),
+        },
+        {
+            id: 'settings',
+            label: t('commands.openSettings'),
+            shortcut: '',
+            icon: 'settings',
+            run: () => {
+                const btn = document.getElementById('open-settings-btn');
+                if (btn) openSettingsPopover(btn);
+            },
+        },
+    ];
+}
+
+function renderCommands() {
+    const q = (document.getElementById('cmd-input')?.value || '').trim().toLowerCase();
+    const list = getCommands().filter((c) => !q || c.label.toLowerCase().includes(q));
+    if (state.uiRefs.cmdSelectedIndex >= list.length) state.uiRefs.cmdSelectedIndex = 0;
+    const container = document.getElementById('cmd-list');
+    if (!container) return;
+
+    container.innerHTML = list
+        .map(
+            (c, i) => `
+            <button type="button" class="cmd-item ${i === state.uiRefs.cmdSelectedIndex ? 'is-selected' : ''}" data-run-cmd="${c.id}">
+                <span class="cmd-item-left">${iconSvg(c.icon, 'icon-sm')}<span>${escapeHtml(c.label)}</span></span>
+                ${c.shortcut ? `<span class="cmd-shortcut">${c.shortcut}</span>` : ''}
+            </button>
+        `
+        )
+        .join('');
+}
+
+async function updateOwnerSetting(patch) {
+    if (patch.theme) applyTheme(patch.theme);
+    if (patch.locale) applyLocale(patch.locale);
+    try {
+        const res = await api.updateSettings(patch);
+        state.settings = { ...state.settings, ...res.settings };
+        if (patch.locale) {
+            renderWorkspaceShell(root, state);
+            bindWorkspaceEvents();
+            setMobileView(state.mobileView, false);
+            renderAddressesPane(state);
+            renderListPane(state);
+            renderReaderPane(state, resolveTheme(state.settings.theme), state.selectedMessageDetail?._hydratedHtml || null);
+        }
+        showToast(t('settings.savedToast'));
+    } catch (err) {
+        showToast(translateApiError(err));
+    }
+}
+
+async function handleQuickRandomCreate() {
+    try {
+        const res = await api.createAddress({
+            random: true,
+            ttlPreset: state.settings.defaultTtl || '24h',
+        });
+        const addr = res.address;
+        state.addressTab = 'active';
+        await selectScope(addr.id);
+        await copyToClipboard(addr.fullAddress, t('addresses.createdCopied'));
+    } catch (err) {
+        showToast(translateApiError(err));
+    }
+}
+
+async function selectScope(scope) {
+    state.selectedScope = scope;
+    state.filters.page = 1;
+    state.selectedMessageId = null;
+    state.selectedMessageDetail = null;
+    state.dismissedOtpMessageId = null;
+    await refreshAll({ isPoll: false });
+    if (isMobileViewport()) {
+        setMobileView('inbox');
+    }
+}
+
+function bindWorkspaceEvents() {
+    document.getElementById('all-inbox-btn')?.addEventListener('click', () => selectScope('all'));
+    document.getElementById('offline-retry-btn')?.addEventListener('click', () => refreshAll({ isPoll: false }));
+    document.getElementById('open-create-btn')?.addEventListener('click', () => openCreateModal('random'));
+    document.getElementById('quick-random-btn')?.addEventListener('click', () => handleQuickRandomCreate());
+    document.getElementById('open-cmd-btn')?.addEventListener('click', () => openCommandPalette());
+    document.getElementById('open-settings-btn')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openSettingsPopover(e.currentTarget);
+    });
+
+    document.querySelectorAll('.rail-tab').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            state.addressTab = btn.dataset.railTab;
+            renderAddressesPane(state);
+        });
+    });
+
+    document.querySelectorAll('[data-filter-cat]').forEach((chip) => {
+        chip.addEventListener('click', () => {
+            state.filters.category = chip.dataset.filterCat;
+            state.filters.page = 1;
+            refreshAll({ isPoll: false });
+        });
+    });
+
+    document.getElementById('filter-unread-btn')?.addEventListener('click', () => {
+        state.filters.unreadOnly = !state.filters.unreadOnly;
+        state.filters.page = 1;
+        refreshAll({ isPoll: false });
+    });
+    document.getElementById('filter-pinned-btn')?.addEventListener('click', () => {
+        state.filters.pinnedOnly = !state.filters.pinnedOnly;
+        state.filters.page = 1;
+        refreshAll({ isPoll: false });
+    });
+    document.getElementById('filter-files-btn')?.addEventListener('click', () => {
+        state.filters.attachmentsOnly = !state.filters.attachmentsOnly;
+        state.filters.page = 1;
+        refreshAll({ isPoll: false });
+    });
+
+    const handleSearchInput = (val) => {
+        state.filters.search = val;
+        state.filters.page = 1;
+        clearTimeout(searchDebounce);
+        searchDebounce = setTimeout(() => refreshAll({ isPoll: false }), 220);
+    };
+    document.getElementById('search-input')?.addEventListener('input', (e) => {
+        const mob = document.getElementById('mobile-search-input');
+        if (mob) mob.value = e.target.value;
+        handleSearchInput(e.target.value);
+    });
+    document.getElementById('mobile-search-input')?.addEventListener('input', (e) => {
+        const desk = document.getElementById('search-input');
+        if (desk) desk.value = e.target.value;
+        handleSearchInput(e.target.value);
+    });
+
+    document.getElementById('page-prev-btn')?.addEventListener('click', () => {
+        if (state.filters.page > 1) {
+            state.filters.page--;
+            refreshAll({ isPoll: false });
+        }
+    });
+    document.getElementById('page-next-btn')?.addEventListener('click', () => {
+        if (state.filters.page < state.messagesResult.totalPages) {
+            state.filters.page++;
+            refreshAll({ isPoll: false });
+        }
+    });
+
+    document.getElementById('mobile-back-btn')?.addEventListener('click', () => {
+        if (state.mobileView === 'reader') setMobileView('inbox');
+        else if (state.mobileView === 'inbox') setMobileView('addresses');
+    });
+
+    document.getElementById('create-modal-submit')?.addEventListener('click', async () => {
+        const localPart = document.getElementById('manual-local-input')?.value.trim() || '';
+        const siteDomain = document.getElementById('site-domain-input')?.value.trim() || '';
+        try {
+            const res = await api.createAddress({
+                random: state.uiRefs.createMode === 'random',
+                localPart: state.uiRefs.createMode === 'manual' ? localPart : null,
+                siteDomain: siteDomain || null,
+                ttlPreset: state.uiRefs.createTtl,
+            });
+            document.getElementById('create-modal').hidden = true;
+            document.getElementById('manual-local-input').value = '';
+            document.getElementById('site-domain-input').value = '';
+            state.addressTab = 'active';
+            await selectScope(res.address.id);
+            await copyToClipboard(res.address.fullAddress, t('addresses.createdCopied'));
+        } catch (err) {
+            showToast(translateApiError(err));
+        }
+    });
+
+    document.getElementById('ttl-modal-submit')?.addEventListener('click', async () => {
+        const id = state.uiRefs.ttlTargetAddressId;
+        if (!id) return;
+        try {
+            await api.updateAddressTtl(id, state.uiRefs.ttlSelectedPreset);
+            document.getElementById('ttl-modal').hidden = true;
+            showToast(t('addresses.ttlUpdated'));
+            await refreshAll({ isPoll: false });
+        } catch (err) {
+            showToast(translateApiError(err));
+        }
+    });
+
+    document.getElementById('delete-address-confirm-btn')?.addEventListener('click', async () => {
+        const id = state.uiRefs.deleteTargetAddressId;
+        if (!id) return;
+        try {
+            const res = await api.deleteAddress(id);
+            document.getElementById('delete-address-modal').hidden = true;
+            if (state.selectedScope === id) {
+                state.selectedScope = 'all';
+                state.selectedMessageId = null;
+                state.selectedMessageDetail = null;
+            }
+            showToast(t('addresses.deletedToast', { pinned: res.preservedPinnedMessages }));
+            await refreshAll({ isPoll: false });
+        } catch (err) {
+            showToast(translateApiError(err));
+        }
+    });
+
+    document.getElementById('password-modal-form')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const errBox = document.getElementById('password-modal-error');
+        const currentPw = document.getElementById('pw-current').value;
+        const newPw = document.getElementById('pw-new').value;
+        try {
+            const res = await api.changePassword(currentPw, newPw);
+            setCsrfToken(res.csrfToken);
+            document.getElementById('password-modal').hidden = true;
+            e.target.reset();
+            errBox.hidden = true;
+            showToast(t('auth.passwordUpdated'));
+        } catch (err) {
+            errBox.textContent = translateApiError(err);
+            errBox.hidden = false;
+        }
+    });
+
+    document.getElementById('cmd-input')?.addEventListener('input', () => {
+        state.uiRefs.cmdSelectedIndex = 0;
+        renderCommands();
+    });
+
+    initSplitter('splitter-rail', '--rail-w', 250, 380, () => state.railWidth, (w) => {
+        state.railWidth = w;
+        saveUiPref(PREF_KEYS.RAIL_W, w);
+    });
+    initSplitter('splitter-list', '--list-w', 340, 540, () => state.listWidth, (w) => {
+        state.listWidth = w;
+        saveUiPref(PREF_KEYS.LIST_W, w);
+    });
+}
+
+function initSplitter(splitterId, cssVar, minW, maxW, getStart, onSave) {
+    const splitter = document.getElementById(splitterId);
+    if (!splitter) return;
+    splitter.addEventListener('pointerdown', (e) => {
+        if (window.matchMedia('(max-width: 1180px)').matches) return;
+        e.preventDefault();
+        splitter.classList.add('is-dragging');
+        const startX = e.clientX;
+        const startWidth = getStart();
+        let latest = startWidth;
+
+        const onMove = (ev) => {
+            latest = clampWidth(startWidth + (ev.clientX - startX), minW, maxW, startWidth);
+            document.documentElement.style.setProperty(cssVar, `${latest}px`);
+        };
+        const onUp = () => {
+            splitter.classList.remove('is-dragging');
+            onSave(latest);
+            window.removeEventListener('pointermove', onMove);
+            window.removeEventListener('pointerup', onUp);
+        };
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', onUp);
+    });
+}
+
+// Global delegated click/keyboard handlers bound once on document
+document.addEventListener('click', async (e) => {
+    if (!state.authenticated) return;
+
+    const target = e.target;
+    if (!target.closest('.popover-menu') && !target.closest('#open-settings-btn') && !target.closest('[data-open-addr-menu]')) {
+        closeAllPopovers();
+    }
+
+    const closeModal = target.closest('[data-close-modal]');
+    if (closeModal) {
+        document.getElementById(closeModal.dataset.closeModal).hidden = true;
+        return;
+    }
+    if (target.classList.contains('modal-backdrop')) {
+        target.hidden = true;
+        return;
+    }
+
+    const setLocaleBtn = target.closest('[data-set-locale]');
+    if (setLocaleBtn) {
+        closeAllPopovers();
+        await updateOwnerSetting({ locale: setLocaleBtn.dataset.setLocale });
+        return;
+    }
+    const setThemeBtn = target.closest('[data-set-theme]');
+    if (setThemeBtn) {
+        await updateOwnerSetting({ theme: setThemeBtn.dataset.setTheme });
+        const pop = document.getElementById('settings-popover');
+        if (pop && !pop.hidden) {
+            document.querySelectorAll('[data-set-theme]').forEach((b) => {
+                b.classList.toggle('is-active', b.dataset.setTheme === state.settings.theme);
+            });
+        }
+        return;
+    }
+
+    if (target.closest('#toggle-sound-btn')) {
+        const next = !state.settings.soundEnabled;
+        await updateOwnerSetting({ soundEnabled: next });
+        document.getElementById('toggle-sound-btn')?.setAttribute('aria-pressed', next ? 'true' : 'false');
+        return;
+    }
+
+    if (target.closest('#toggle-desktop-btn')) {
+        let next = !state.settings.desktopNotifications;
+        if (next && typeof Notification !== 'undefined' && Notification.permission === 'default') {
+            const perm = await Notification.requestPermission();
+            if (perm !== 'granted') {
+                next = false;
+                showToast(t('settings.desktopDenied'));
+            }
+        } else if (next && typeof Notification !== 'undefined' && Notification.permission === 'denied') {
+            next = false;
+            showToast(t('settings.desktopDenied'));
+        }
+        await updateOwnerSetting({ desktopNotifications: next });
+        document.getElementById('toggle-desktop-btn')?.setAttribute('aria-pressed', next ? 'true' : 'false');
+        return;
+    }
+
+    if (target.closest('#menu-change-pw-btn')) {
+        closeAllPopovers();
+        document.getElementById('password-modal').hidden = false;
+        document.getElementById('pw-current')?.focus();
+        return;
+    }
+
+    if (target.closest('#menu-logout-btn')) {
+        closeAllPopovers();
+        try {
+            await api.logout();
+        } catch {
+            // Proceed clearing client state even on network drop
+        }
+        const fresh = await api.getSession().catch(() => null);
+        if (fresh?.loginCsrf) setLoginCsrfToken(fresh.loginCsrf);
+        showLoginScreen();
+        showToast(t('auth.loggedOut'));
+        return;
+    }
+
+    const copyAddr = target.closest('[data-copy-address]');
+    if (copyAddr) {
+        e.stopPropagation();
+        closeAllPopovers();
+        await copyToClipboard(copyAddr.dataset.copyAddress, t('addresses.addressCopied'));
+        return;
+    }
+
+    const openAddrMenu = target.closest('[data-open-addr-menu]');
+    if (openAddrMenu) {
+        e.stopPropagation();
+        openAddressMenuPopover(openAddrMenu, Number(openAddrMenu.dataset.openAddrMenu));
+        return;
+    }
+
+    const openTtl = target.closest('[data-open-ttl-modal]');
+    if (openTtl) {
+        closeAllPopovers();
+        openTtlModal(Number(openTtl.dataset.openTtlModal));
+        return;
+    }
+
+    const togglePause = target.closest('[data-toggle-pause]');
+    if (togglePause) {
+        closeAllPopovers();
+        const id = Number(togglePause.dataset.togglePause);
+        const addr = state.addresses.find((a) => a.id === id);
+        if (!addr) return;
+        const nextPaused = addr.status !== 'paused';
+        try {
+            await api.setAddressPaused(id, nextPaused);
+            showToast(t(nextPaused ? 'addresses.pausedToast' : 'addresses.resumedToast'));
+            await refreshAll({ isPoll: false });
+        } catch (err) {
+            showToast(translateApiError(err));
+        }
+        return;
+    }
+
+    const openDelAddr = target.closest('[data-open-delete-addr]');
+    if (openDelAddr) {
+        closeAllPopovers();
+        const id = Number(openDelAddr.dataset.openDeleteAddr);
+        const addr = state.addresses.find((a) => a.id === id);
+        if (!addr) return;
+        state.uiRefs.deleteTargetAddressId = id;
+        document.getElementById('delete-address-warning').textContent = t('addresses.deleteWarning', {
+            address: addr.fullAddress,
+        });
+        document.getElementById('delete-address-modal').hidden = false;
+        return;
+    }
+
+    const selectAddr = target.closest('[data-select-address]');
+    if (selectAddr) {
+        await selectScope(Number(selectAddr.dataset.selectAddress));
+        return;
+    }
+
+    const addrCard = !target.closest('button') ? target.closest('[data-address-id]') : null;
+    if (addrCard) {
+        await selectScope(Number(addrCard.dataset.addressId));
+        return;
+    }
+
+    const inlineOtp = target.closest('[data-inline-otp]');
+    if (inlineOtp) {
+        e.stopPropagation();
+        await copyToClipboard(inlineOtp.dataset.inlineOtp, t('list.otpCopied'));
+        return;
+    }
+
+    if (target.closest('#otp-strip-dismiss-btn')) {
+        state.dismissedOtpMessageId = Number(target.closest('#otp-strip-dismiss-btn').dataset.otpMsgId);
+        renderListPane(state);
+        return;
+    }
+
+    const selectMsg = target.closest('[data-select-message]');
+    if (selectMsg) {
+        await openMessage(Number(selectMsg.dataset.selectMessage), { markRead: true, navigateMobile: true });
+        return;
+    }
+
+    if (target.closest('#reset-filters-btn')) {
+        state.filters = { category: 'all', unreadOnly: false, pinnedOnly: false, attachmentsOnly: false, search: '', page: 1 };
+        const s1 = document.getElementById('search-input');
+        const s2 = document.getElementById('mobile-search-input');
+        if (s1) s1.value = '';
+        if (s2) s2.value = '';
+        await refreshAll({ isPoll: false });
+        return;
+    }
+
+    if (target.closest('#reader-pin-btn') && state.selectedMessageDetail) {
+        const msg = state.selectedMessageDetail;
+        const nextPin = !msg.isPinned;
+        try {
+            const res = await api.setMessagePinned(msg.id, nextPin);
+            res.message._hydratedHtml = msg._hydratedHtml ?? null;
+            state.selectedMessageDetail = res.message;
+            showToast(t(nextPin ? 'reader.pinnedToast' : 'reader.unpinnedToast'));
+            if (res.subjectToCleanupWarning) {
+                setTimeout(() => showToast(t('reader.unpinExpiredWarning')), 1500);
+            }
+            await refreshAll({ isPoll: false });
+        } catch (err) {
+            showToast(translateApiError(err));
+        }
+        return;
+    }
+
+    if (target.closest('#reader-unread-btn') && state.selectedMessageDetail) {
+        const msg = state.selectedMessageDetail;
+        const nextRead = !msg.isRead;
+        try {
+            await api.setMessageRead(msg.id, nextRead);
+            msg.isRead = nextRead;
+            await refreshAll({ isPoll: false });
+        } catch (err) {
+            showToast(translateApiError(err));
+        }
+        return;
+    }
+
+    if (target.closest('#reader-mode-btn')) {
+        state.readerViewMode = state.readerViewMode === 'plain' ? 'auto' : 'plain';
+        const msg = state.selectedMessageDetail;
+        let hydrated = msg?.htmlSanitized || null;
+        if (state.readerViewMode !== 'plain' && hydrated && msg?.attachments?.some((a) => a.isSafeInlineImage && a.contentId)) {
+            hydrated = await hydrateSafeInlineCidImages(hydrated, msg.attachments);
+            msg._hydratedHtml = hydrated;
+        }
+        renderReaderPane(state, resolveTheme(state.settings.theme), hydrated);
+        return;
+    }
+
+    if (target.closest('#headers-toggle-btn')) {
+        state.showTechDetails = !state.showTechDetails;
+        renderReaderPane(state, resolveTheme(state.settings.theme), state.selectedMessageDetail?._hydratedHtml || null);
+        return;
+    }
+
+    if (target.closest('#reader-delete-btn') && state.selectedMessageDetail) {
+        const msgId = state.selectedMessageDetail.id;
+        try {
+            await api.deleteMessage(msgId);
+            state.selectedMessageId = null;
+            state.selectedMessageDetail = null;
+            showToast(t('reader.deletedToast'));
+            if (isMobileViewport()) setMobileView('inbox');
+            await refreshAll({ isPoll: false });
+        } catch (err) {
+            showToast(translateApiError(err));
+        }
+        return;
+    }
+
+    const createModeBtn = target.closest('[data-create-mode]');
+    if (createModeBtn) {
+        state.uiRefs.createMode = createModeBtn.dataset.createMode;
+        syncCreateModalUi();
+        return;
+    }
+    const createTtlBtn = target.closest('[data-create-ttl]');
+    if (createTtlBtn) {
+        state.uiRefs.createTtl = createTtlBtn.dataset.createTtl;
+        syncCreateModalUi();
+        return;
+    }
+    const editTtlBtn = target.closest('[data-edit-ttl]');
+    if (editTtlBtn) {
+        state.uiRefs.ttlSelectedPreset = editTtlBtn.dataset.editTtl;
+        syncEditTtlUi();
+        return;
+    }
+
+    const runCmd = target.closest('[data-run-cmd]');
+    if (runCmd) {
+        document.getElementById('cmd-modal').hidden = true;
+        const cmd = getCommands().find((c) => c.id === runCmd.dataset.runCmd);
+        if (cmd) cmd.run();
+    }
+});
+
+document.addEventListener('change', async (e) => {
+    if (e.target.id === 'settings-default-ttl') {
+        await updateOwnerSetting({ defaultTtl: e.target.value });
+    }
+});
+
+window.addEventListener('popstate', (e) => {
+    if (state.authenticated && isMobileViewport() && e.state?.mobileView) {
+        setMobileView(e.state.mobileView, false);
+    }
+});
+
+document.addEventListener('keydown', (e) => {
+    if (!state.authenticated) return;
+
+    const tag = document.activeElement?.tagName;
+    const isTyping = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        openCommandPalette();
+        return;
+    }
+
+    if (e.key === 'Escape') {
+        closeAllPopovers();
+        for (const id of ['cmd-modal', 'create-modal', 'ttl-modal', 'delete-address-modal', 'password-modal']) {
+            const el = document.getElementById(id);
+            if (el && !el.hidden) {
+                el.hidden = true;
+                return;
+            }
+        }
+        if (isTyping) document.activeElement.blur();
+        return;
+    }
+
+    const cmdModal = document.getElementById('cmd-modal');
+    if (cmdModal && !cmdModal.hidden) {
+        const q = (document.getElementById('cmd-input')?.value || '').trim().toLowerCase();
+        const list = getCommands().filter((c) => !q || c.label.toLowerCase().includes(q));
+        if (e.key === 'ArrowDown' && list.length > 0) {
+            e.preventDefault();
+            state.uiRefs.cmdSelectedIndex = (state.uiRefs.cmdSelectedIndex + 1) % list.length;
+            renderCommands();
+        } else if (e.key === 'ArrowUp' && list.length > 0) {
+            e.preventDefault();
+            state.uiRefs.cmdSelectedIndex = (state.uiRefs.cmdSelectedIndex - 1 + list.length) % list.length;
+            renderCommands();
+        } else if (e.key === 'Enter' && list[state.uiRefs.cmdSelectedIndex]) {
+            e.preventDefault();
+            cmdModal.hidden = true;
+            list[state.uiRefs.cmdSelectedIndex].run();
+        }
+        return;
+    }
+
+    if (isTyping) return;
+
+    if (e.key === '/') {
+        e.preventDefault();
+        document.getElementById('search-input')?.focus();
+    } else if (e.key.toLowerCase() === 'n') {
+        e.preventDefault();
+        openCreateModal('random');
+    } else if (e.key.toLowerCase() === 'c') {
+        const addr = state.addresses.find((a) => a.id === state.selectedScope);
+        if (addr) {
+            e.preventDefault();
+            copyToClipboard(addr.fullAddress, t('addresses.addressCopied'));
+        }
+    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        const items = state.messagesResult.items;
+        if (items.length === 0) return;
+        e.preventDefault();
+        const curIdx = items.findIndex((m) => m.id === state.selectedMessageId);
+        const nextIdx = e.key === 'ArrowDown' ? Math.min(items.length - 1, curIdx + 1) : Math.max(0, curIdx - 1);
+        openMessage(items[nextIdx].id, { markRead: true, navigateMobile: false });
+    } else if (e.key === 'Enter' && document.activeElement?.dataset?.selectMessage) {
+        e.preventDefault();
+        openMessage(Number(document.activeElement.dataset.selectMessage), { markRead: true, navigateMobile: true });
+    }
+});
+
+function registerServiceWorker() {
+    if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
+    }
+}
+
+boot();
