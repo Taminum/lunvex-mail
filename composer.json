@@ -2,6 +2,7 @@
     "name": "lunvex/mail",
     "description": "Self-hosted single-owner receive-only personal email address manager",
     "type": "project",
+    "license": "MIT",
     "require": {
         "php": "^8.3",
         "ext-fileinfo": "*",
