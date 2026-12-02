@@ -401,6 +401,17 @@ export function renderWorkspaceShell(root, state) {
             </div>
         </div>
 
+        <!-- Backup Preview & Reauth Restore Modal -->
+        <div class="modal-backdrop" id="backup-restore-modal" hidden role="dialog" aria-modal="true" aria-labelledby="backup-restore-modal-title">
+            <div class="modal-dialog">
+                <div class="modal-head">
+                    <h2 class="modal-title" id="backup-restore-modal-title">${escapeHtml(t('admin.backups.restoreModalTitle'))}</h2>
+                    <button type="button" class="icon-mini-btn" data-close-modal="backup-restore-modal" aria-label="${escapeHtml(t('common.close'))}">${iconSvg('x')}</button>
+                </div>
+                <div class="modal-body" id="backup-restore-modal-body"></div>
+            </div>
+        </div>
+
         <div class="toast" id="toast" hidden role="status"></div>
         <div class="sr-only" id="aria-live-region" aria-live="polite" aria-atomic="true"></div>
     `;

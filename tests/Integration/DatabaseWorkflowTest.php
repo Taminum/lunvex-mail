@@ -10,7 +10,9 @@ use LunvexMail\Admin\AuditLogService;
 use LunvexMail\Admin\EventLogger;
 use LunvexMail\Admin\PolicyService;
 use LunvexMail\Auth\OwnerAuthService;
+use LunvexMail\Backup\BackupCoordinator;
 use LunvexMail\Backup\BackupService;
+use LunvexMail\Backup\RcloneTransportInterface;
 use LunvexMail\Config\AppConfig;
 use LunvexMail\Database\Connection;
 use LunvexMail\Database\Migrator;
@@ -446,5 +448,125 @@ final class DatabaseWorkflowTest extends TestCase
         $auditRows = $audit->listLogs(1, 10);
         self::assertGreaterThanOrEqual(2, $auditRows['total']);
         self::assertSame('owner', $auditRows['items'][0]['actor']);
+    }
+
+    public function testBackupCoordinatorArchiveUploadFailureIsolationVerifyAndRestore(): void
+    {
+        $pdo = $this->pdo;
+        self::assertNotNull($pdo);
+
+        $auth = new OwnerAuthService($pdo, $this->config);
+        $ownerId = $auth->createOrResetOwner('owner', 'TestOwner#2026!');
+        $addrRepo = new AddressRepository($pdo);
+        $addr = $addrRepo->create($ownerId, 'example.test', false, 'bk-box', TtlPreset::Never, null);
+
+        $storage = new FileStorage($this->config->storagePath, $this->config->maxStorageBytes);
+        $delivery = new DeliveryService(
+            $pdo,
+            $this->config,
+            $storage,
+            new MimeParserAdapter(),
+            new HtmlSanitizerService(),
+            new OtpExtractor(),
+            new MessageClassifier()
+        );
+        $raw = "From: svc@example.org\r\nTo: bk-box@example.test\r\nSubject: Backup Target\r\nMessage-ID: <bk1@example.org>\r\n\r\nYour verification code is 998877\r\n";
+        $del = $delivery->deliver('bk-box@example.test', 'svc@example.org', $raw);
+        $msgRepo = new MessageRepository($pdo);
+        $msgRepo->setPinned($ownerId, (int) $del['messageId'], true);
+
+        $audit = new AuditLogService($pdo);
+        $events = new EventLogger($pdo);
+        $policyService = new PolicyService($pdo, $this->config, $audit, $events);
+        $backupService = new BackupService($pdo, $storage);
+
+        $remoteVaultDir = $this->tmpDir . '/mock-remote';
+        mkdir($remoteVaultDir, 0750, true);
+
+        // Phase 1: Failing remote transport must leave local verified archive intact and queue retry
+        $failingTransport = new class implements RcloneTransportInterface {
+            public function isConfigured(): bool { return true; }
+            public function testDestination(): array
+            {
+                return ['ok' => false, 'status' => 'unavailable', 'remoteName' => 'gdrive-crypt:Lunvex-Mail/backups', 'quotaTotalBytes' => null, 'quotaUsedBytes' => null, 'quotaFreeBytes' => null, 'error' => 'Simulated Drive outage'];
+            }
+            public function uploadVerifiedArchive(string $localArchivePath, string $archiveSha256, string $backupUid, bool $verifyAfterUpload): array
+            {
+                return ['ok' => false, 'remoteObjectName' => null, 'verified' => false, 'error' => 'Simulated upload timeout'];
+            }
+            public function downloadAndVerify(string $remoteObjectName, string $expectedSha256, string $targetLocalPath): array
+            {
+                return ['ok' => false, 'localPath' => null, 'sha256' => null, 'error' => 'Unavailable'];
+            }
+            public function deleteRemoteObject(string $remoteObjectName): bool { return false; }
+        };
+
+        $coordFail = new BackupCoordinator($pdo, $this->config, $storage, $policyService, $backupService, $failingTransport, $events, $audit);
+        $enq1 = $coordFail->enqueueBackup($ownerId, BackupService::MODE_ESSENTIAL, 'manual', 'manual', true);
+        $coordFail->processPendingJobs(1);
+
+        $run1 = $coordFail->findRunById($enq1['backupId']);
+        self::assertNotNull($run1);
+        self::assertSame('verified', $run1['local_status']);
+        self::assertSame('passed', $run1['verify_status']);
+        self::assertSame('failed', $run1['remote_status']);
+        $localArchive = $coordFail->resolveSafeLocalArchive((string) $run1['local_rel_path']);
+        self::assertNotNull($localArchive);
+        self::assertFileExists($localArchive);
+
+        // Phase 2: Recover remote transport, test connection, retry upload, delete local copy & verify remote download/checksum
+        $workingTransport = new class ($remoteVaultDir) implements RcloneTransportInterface {
+            public function __construct(private readonly string $vault) {}
+            public function isConfigured(): bool { return true; }
+            public function testDestination(): array
+            {
+                return ['ok' => true, 'status' => 'connected', 'remoteName' => 'gdrive-crypt:Lunvex-Mail/backups', 'quotaTotalBytes' => 15_000_000_000, 'quotaUsedBytes' => 1_000_000, 'quotaFreeBytes' => 14_999_000_000, 'error' => null];
+            }
+            public function uploadVerifiedArchive(string $localArchivePath, string $archiveSha256, string $backupUid, bool $verifyAfterUpload): array
+            {
+                copy($localArchivePath, $this->vault . '/' . $backupUid . '.tar.gz');
+                return ['ok' => true, 'remoteObjectName' => $backupUid, 'verified' => true, 'error' => null];
+            }
+            public function downloadAndVerify(string $remoteObjectName, string $expectedSha256, string $targetLocalPath): array
+            {
+                $src = $this->vault . '/' . $remoteObjectName . '.tar.gz';
+                if (!is_file($src)) return ['ok' => false, 'localPath' => null, 'sha256' => null, 'error' => 'Missing'];
+                copy($src, $targetLocalPath);
+                return ['ok' => true, 'localPath' => $targetLocalPath, 'sha256' => hash_file('sha256', $targetLocalPath), 'error' => null];
+            }
+            public function deleteRemoteObject(string $remoteObjectName): bool
+            {
+                return @unlink($this->vault . '/' . $remoteObjectName . '.tar.gz');
+            }
+        };
+
+        $coordOk = new BackupCoordinator($pdo, $this->config, $storage, $policyService, $backupService, $workingTransport, $events, $audit);
+        $coordOk->enqueueJob(BackupCoordinator::JOB_TEST_DESTINATION, [], $ownerId, 1);
+        // Set retry job next_attempt_at to UTC_TIMESTAMP() so immediate test run claims it
+        $pdo->exec("UPDATE admin_jobs SET next_attempt_at = UTC_TIMESTAMP() WHERE job_type = 'backup_retry_upload'");
+        $coordOk->processPendingJobs(5);
+
+        $run1After = $coordOk->findRunById($enq1['backupId']);
+        self::assertSame('verified', $run1After['remote_status']);
+        self::assertSame(1, (int) $run1After['is_protected_last_good']);
+
+        $summary = $coordOk->getUiSummary();
+        self::assertSame('connected', $summary['destinations']['gdrive_crypt']['status']);
+
+        // Remote-only verification drill (remove local archive temporarily and verify remote copy decodes/hashes cleanly)
+        $archiveCopy = $this->tmpDir . '/restore-source.tar.gz';
+        copy($localArchive, $archiveCopy);
+        @unlink($localArchive);
+        $coordOk->enqueueJob(BackupCoordinator::JOB_VERIFY_BACKUP, ['backupId' => $enq1['backupId']], $ownerId, 1);
+        $coordOk->processPendingJobs(1);
+        $run1VerifiedRemote = $coordOk->findRunById($enq1['backupId']);
+        self::assertSame('passed', $run1VerifiedRemote['verify_status']);
+
+        // Restore .tar.gz onto wiped database & clean storage, verifying pinned message returns
+        $restoredCounts = $backupService->restoreBackup($archiveCopy, true);
+        self::assertSame(1, $restoredCounts['messages']);
+        $restoredMsg = $msgRepo->getMessage($ownerId, (int) $del['messageId']);
+        self::assertNotNull($restoredMsg);
+        self::assertSame('998877', $restoredMsg['otpCode']);
     }
 }

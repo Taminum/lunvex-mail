@@ -25,4 +25,4 @@ php_admin_value[error_log] = /var/log/lunvex-mail/php-fpm.log
 php_admin_value[upload_max_filesize] = 1M
 php_admin_value[post_max_size] = 1M
 php_admin_value[session.save_path] = /var/lib/lunvex-mail/sessions
-php_admin_value[open_basedir] = /opt/lunvex-mail/app:/etc/lunvex-mail:/var/lib/lunvex-mail:/tmp
+php_admin_value[open_basedir] = /opt/lunvex-mail/app:/etc/lunvex-mail:/var/lib/lunvex-mail:/var/backups/lunvex-mail:/tmp

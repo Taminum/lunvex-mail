@@ -49,6 +49,9 @@ export function createInitialState() {
             overview: null,
             policy: null,
             storage: null,
+            backups: null,
+            backupRestoreModalId: null,
+            backupPreview: null,
         },
         settings: {
             locale: loadUiPref(UI_PREF_LOCALE, 'en'),
@@ -121,6 +124,9 @@ export function resetPrivateSessionState(state) {
         overview: null,
         policy: null,
         storage: null,
+        backups: null,
+        backupRestoreModalId: null,
+        backupPreview: null,
     };
     state.selectedScope = 'all';
     state.selectedMessageId = null;

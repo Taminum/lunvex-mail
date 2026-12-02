@@ -217,13 +217,15 @@ async function loadAdminData() {
     state.adminData = { ...state.adminData, loading: true, error: null };
     applyWorkspaceViewUi();
     try {
-        const [ov, pol] = await Promise.all([api.adminOverview(), api.adminGetPolicy()]);
+        const [ov, pol, bk] = await Promise.all([api.adminOverview(), api.adminGetPolicy(), api.adminGetBackups()]);
         state.adminData = {
+            ...state.adminData,
             loading: false,
             error: null,
             overview: ov,
             policy: pol.policy || ov.policy || null,
             storage: pol.storage || ov.storage || null,
+            backups: bk.backups || null,
         };
     } catch (err) {
         state.adminData = {
@@ -1082,6 +1084,106 @@ document.addEventListener('click', async (e) => {
         return;
     }
 
+    if (target.closest('#admin-backup-test-remote-btn')) {
+        try {
+            await api.adminTestRemoteBackup();
+            showToast(t('admin.backups.queuedToast'));
+            await loadAdminData();
+        } catch (err) {
+            showToast(translateApiError(err));
+        }
+        return;
+    }
+
+    if (target.closest('#admin-backup-run-essential-btn')) {
+        try {
+            await api.adminRunBackup('essential');
+            showToast(t('admin.backups.queuedToast'));
+            await loadAdminData();
+        } catch (err) {
+            showToast(translateApiError(err));
+        }
+        return;
+    }
+
+    if (target.closest('#admin-backup-run-full-btn')) {
+        try {
+            await api.adminRunBackup('full');
+            showToast(t('admin.backups.queuedToast'));
+            await loadAdminData();
+        } catch (err) {
+            showToast(translateApiError(err));
+        }
+        return;
+    }
+
+    const bkVerifyBtn = target.closest('[data-backup-verify]');
+    if (bkVerifyBtn) {
+        try {
+            await api.adminVerifyBackup(Number(bkVerifyBtn.dataset.backupVerify));
+            showToast(t('admin.backups.queuedToast'));
+            await loadAdminData();
+        } catch (err) {
+            showToast(translateApiError(err));
+        }
+        return;
+    }
+
+    const bkRetryBtn = target.closest('[data-backup-retry]');
+    if (bkRetryBtn) {
+        try {
+            await api.adminRetryBackupUpload(Number(bkRetryBtn.dataset.backupRetry));
+            showToast(t('admin.backups.queuedToast'));
+            await loadAdminData();
+        } catch (err) {
+            showToast(translateApiError(err));
+        }
+        return;
+    }
+
+    const bkPreviewBtn = target.closest('[data-backup-preview]');
+    if (bkPreviewBtn) {
+        const id = Number(bkPreviewBtn.dataset.backupPreview);
+        try {
+            const preview = await api.adminPreviewBackup(id);
+            openBackupRestoreModal(id, preview);
+        } catch (err) {
+            showToast(translateApiError(err));
+        }
+        return;
+    }
+
+    if (target.closest('#backup-dry-run-btn')) {
+        const id = state.adminData.backupRestoreModalId;
+        const pw = document.getElementById('backup-restore-pw')?.value || '';
+        if (!id) return;
+        try {
+            await api.adminRestoreBackup(id, { dryRun: true, password: pw });
+            document.getElementById('backup-restore-modal').hidden = true;
+            showToast(t('admin.backups.queuedToast'));
+            await loadAdminData();
+        } catch (err) {
+            showToast(translateApiError(err));
+        }
+        return;
+    }
+
+    if (target.closest('#backup-apply-restore-btn')) {
+        const id = state.adminData.backupRestoreModalId;
+        const pw = document.getElementById('backup-restore-pw')?.value || '';
+        const confirmText = document.getElementById('backup-restore-confirm-text')?.value || '';
+        if (!id) return;
+        try {
+            await api.adminRestoreBackup(id, { dryRun: false, password: pw, confirmText });
+            document.getElementById('backup-restore-modal').hidden = true;
+            showToast(t('admin.backups.queuedToast'));
+            await loadAdminData();
+        } catch (err) {
+            showToast(translateApiError(err));
+        }
+        return;
+    }
+
     if (target.closest('#menu-change-pw-btn')) {
         closeAllPopovers();
         document.getElementById('password-modal').hidden = false;
@@ -1386,7 +1488,70 @@ document.addEventListener('submit', async (e) => {
             showToast(translateApiError(err));
         }
     }
+
+    if (e.target.id === 'admin-backups-form') {
+        e.preventDefault();
+        try {
+            const res = await api.adminUpdateBackupsPolicy({
+                scheduleEnabled: Boolean(document.getElementById('admin-bk-sched-enabled')?.checked),
+                timezone: document.getElementById('admin-bk-tz')?.value.trim() || 'UTC',
+                dailyHour: Number(document.getElementById('admin-bk-daily-hour')?.value || 3),
+                dailyMode: document.getElementById('admin-bk-daily-mode')?.value || 'essential',
+                weeklyDay: Number(document.getElementById('admin-bk-weekly-day')?.value || 0),
+                weeklyMode: document.getElementById('admin-bk-weekly-mode')?.value || 'full',
+                localEnabled: Boolean(document.getElementById('admin-bk-local-enabled')?.checked),
+                localKeepDaily: Number(document.getElementById('admin-bk-local-daily')?.value || 7),
+                localKeepWeekly: Number(document.getElementById('admin-bk-local-weekly')?.value || 4),
+                remoteEnabled: Boolean(document.getElementById('admin-bk-remote-enabled')?.checked),
+                remoteKeepDaily: Number(document.getElementById('admin-bk-remote-daily')?.value || 30),
+                remoteKeepWeekly: Number(document.getElementById('admin-bk-remote-weekly')?.value || 12),
+                uploadRetries: Number(document.getElementById('admin-bk-retries')?.value || 3),
+                verifyAfterUpload: Boolean(document.getElementById('admin-bk-verify-upload')?.checked),
+            });
+            state.adminData = { ...state.adminData, error: null, policy: res.policy, storage: res.storage };
+            showToast(t('admin.saved'));
+            applyWorkspaceViewUi();
+        } catch (err) {
+            state.adminData = { ...state.adminData, error: translateApiError(err) };
+            applyWorkspaceViewUi();
+            showToast(translateApiError(err));
+        }
+    }
 });
+
+function openBackupRestoreModal(backupId, preview) {
+    state.adminData.backupRestoreModalId = backupId;
+    state.adminData.backupPreview = preview;
+    const modal = document.getElementById('backup-restore-modal');
+    const body = document.getElementById('backup-restore-modal-body');
+    if (!modal || !body) return;
+    const c = preview.counts || {};
+    body.innerHTML = `
+        <div class="admin-form">
+            <div class="reader-notice is-warning">${escapeHtml(t('admin.backups.requiresMaintenanceNotice'))}</div>
+            <div class="admin-kv-list">
+                <div class="admin-kv-row"><span>UID</span><strong class="meta-mono">${escapeHtml(preview.backupUid)}</strong></div>
+                <div class="admin-kv-row"><span>Mode</span><strong>${escapeHtml(preview.mode)}</strong></div>
+                <div class="admin-kv-row"><span>SHA-256</span><span class="meta-mono" style="font-size:11px; word-break:break-all;">${escapeHtml(preview.archiveSha256 || '—')}</span></div>
+                <div class="admin-kv-row"><span>Contents</span><span>${Number(c.addresses || 0)} addr · ${Number(c.messages || 0)} msg · ${Number(c.attachments || 0)} att</span></div>
+            </div>
+            <pre class="raw-headers-box" style="margin:0;">${escapeHtml(preview.cliCommand || '')}</pre>
+            <div class="form-field">
+                <label class="form-label" for="backup-restore-pw">${escapeHtml(t('admin.backups.reauthPasswordLabel'))}</label>
+                <input type="password" id="backup-restore-pw" class="text-input" autocomplete="current-password" required>
+            </div>
+            <div class="form-field">
+                <label class="form-label" for="backup-restore-confirm-text">${escapeHtml(t('admin.backups.confirmTextLabel'))}</label>
+                <input type="text" id="backup-restore-confirm-text" class="text-input" placeholder="RESTORE" autocomplete="off">
+            </div>
+            <div class="admin-form-actions">
+                <button type="button" class="btn btn-secondary" id="backup-dry-run-btn">${escapeHtml(t('admin.backups.dryRunBtn'))}</button>
+                <button type="button" class="btn btn-danger" id="backup-apply-restore-btn">${escapeHtml(t('admin.backups.applyRestoreBtn'))}</button>
+            </div>
+        </div>
+    `;
+    modal.hidden = false;
+}
 
 window.addEventListener('hashchange', async () => {
     if (!state.authenticated) return;
@@ -1419,7 +1584,7 @@ document.addEventListener('keydown', (e) => {
 
     if (e.key === 'Escape') {
         closeAllPopovers();
-        for (const id of ['cmd-modal', 'create-modal', 'ttl-modal', 'delete-address-modal', 'password-modal']) {
+        for (const id of ['cmd-modal', 'create-modal', 'ttl-modal', 'delete-address-modal', 'password-modal', 'backup-restore-modal']) {
             const el = document.getElementById(id);
             if (el && !el.hidden) {
                 el.hidden = true;

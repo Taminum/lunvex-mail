@@ -2202,6 +2202,25 @@ button {
     margin-top: 4px;
 }
 
+.admin-run-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+    flex-wrap: wrap;
+}
+
+.admin-run-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+}
+
 @media (max-width: 900px) {
     .admin-workspace {
         padding: 14px 12px 32px;

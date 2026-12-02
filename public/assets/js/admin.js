@@ -75,6 +75,8 @@ function renderActiveAdminTab(tab, state) {
             return renderOverviewTab(state);
         case 'storage':
             return renderStorageTab(state);
+        case 'backups':
+            return renderBackupsTab(state);
         case 'mail':
             return renderMailPolicyTab(state);
         default:
@@ -173,6 +175,7 @@ function renderOverviewTab(state) {
                     <div class="admin-kv-row"><span>${escapeHtml(t('admin.mail.appLimit'))}</span><strong>${escapeHtml(formatBytes(mailPol.maxMessageBytes || 0))}</strong></div>
                     <div class="admin-kv-row"><span>${escapeHtml(t('admin.mail.storeRawEml'))}</span><strong>${mailPol.storeRawEml ? 'ON' : 'OFF'}</strong></div>
                     <div class="admin-kv-row"><span>${escapeHtml(t('admin.overview.lastReceived'))}</span><strong>${ov.system?.lastReceivedAtUtc ? escapeHtml(formatLocalDateTime(ov.system.lastReceivedAtUtc)) : escapeHtml(t('admin.overview.noneYet'))}</strong></div>
+                    <div class="admin-kv-row"><span>${escapeHtml(t('admin.overview.lastBackup'))}</span><strong>${ov.system?.lastBackup ? `${escapeHtml(ov.system.lastBackup.mode)} · ${escapeHtml(ov.system.lastBackup.localStatus)} / ${escapeHtml(ov.system.lastBackup.remoteStatus)}` : escapeHtml(t('admin.overview.noneYet'))}</strong></div>
                 </div>
             </section>
         </div>
@@ -416,6 +419,244 @@ function renderMailPolicyTab(state) {
                     </div>
                 </section>
             </form>
+        </div>
+    `;
+}
+
+function renderBackupsTab(state) {
+    const bk = state.adminData?.backups;
+    const pol = state.adminData?.policy?.backups;
+    if (!bk || !pol) {
+        return `<div class="empty-state"><p class="empty-state-title">${escapeHtml(t('common.loading'))}</p></div>`;
+    }
+
+    const localDest = bk.destinations?.local || {};
+    const gdDest = bk.destinations?.gdrive_crypt || {};
+    const gdBadgeClass = gdDest.status === 'connected'
+        ? 'is-ok'
+        : gdDest.status === 'configured_untested'
+            ? 'is-warning'
+            : gdDest.status === 'not_configured'
+                ? 'is-warning'
+                : 'is-danger';
+
+    const gdStatusLabel = {
+        connected: t('admin.backups.statusConnected'),
+        unavailable: t('admin.backups.statusUnavailable'),
+        not_configured: t('admin.backups.statusNotConfigured'),
+        configured_untested: t('admin.backups.statusConfiguredUntested'),
+    }[gdDest.status] || gdDest.status || t('admin.storage.unknown');
+
+    const runs = bk.runs || [];
+    const jobs = bk.jobs || [];
+
+    return `
+        <div class="admin-stack">
+            <div class="admin-grid">
+                <section class="admin-card">
+                    <div class="admin-card-head">
+                        <h2 class="admin-card-title">${escapeHtml(t('admin.backups.destinationsTitle'))}</h2>
+                    </div>
+                    <div class="admin-kv-list">
+                        <div class="admin-kv-row">
+                            <span>${escapeHtml(t('admin.backups.localDest'))}</span>
+                            <span class="admin-badge ${localDest.status === 'connected' ? 'is-ok' : 'is-danger'}">
+                                ${escapeHtml(localDest.status === 'connected' ? t('admin.backups.statusConnected') : t('admin.backups.statusUnavailable'))}
+                            </span>
+                        </div>
+                        <div class="admin-kv-row">
+                            <span>${escapeHtml(t('admin.storage.hostDiskFree'))}</span>
+                            <span>${localDest.freeBytes !== null && localDest.freeBytes !== undefined ? escapeHtml(formatBytes(localDest.freeBytes)) : escapeHtml(t('admin.storage.unknown'))}</span>
+                        </div>
+                        <div class="admin-kv-row">
+                            <span>${escapeHtml(t('admin.backups.remoteDest'))}</span>
+                            <span class="admin-badge ${gdBadgeClass}">${escapeHtml(gdStatusLabel)}</span>
+                        </div>
+                        ${
+                            gdDest.remoteName
+                                ? `<div class="admin-kv-row"><span>rclone crypt</span><span class="meta-mono">${escapeHtml(gdDest.remoteName)}</span></div>`
+                                : ''
+                        }
+                        ${
+                            gdDest.quotaTotalBytes
+                                ? `<div class="admin-kv-row"><span>${escapeHtml(t('admin.backups.remoteQuota'))}</span><span>${escapeHtml(formatBytes(gdDest.quotaUsedBytes || 0))} / ${escapeHtml(formatBytes(gdDest.quotaTotalBytes))}</span></div>`
+                                : ''
+                        }
+                    </div>
+                    ${gdDest.error ? `<div class="reader-notice is-warning" style="margin-top:10px;">${escapeHtml(gdDest.error)}</div>` : ''}
+                    <p class="field-hint" style="margin-top:10px;">${escapeHtml(t('admin.backups.rcloneSecurityHint'))}</p>
+                    <div class="admin-preset-row" style="margin-top:12px;">
+                        <button type="button" class="btn btn-secondary btn-sm" id="admin-backup-test-remote-btn">
+                            ${iconSvg('refresh-cw', 'icon-sm')}
+                            <span>${escapeHtml(t('admin.backups.testRemoteBtn'))}</span>
+                        </button>
+                    </div>
+                </section>
+
+                <section class="admin-card">
+                    <div class="admin-card-head">
+                        <h2 class="admin-card-title">${escapeHtml(t('admin.backups.runNowTitle'))}</h2>
+                    </div>
+                    <div class="admin-preset-row">
+                        <button type="button" class="btn btn-primary btn-sm" id="admin-backup-run-essential-btn">
+                            ${iconSvg('database', 'icon-sm')}
+                            <span>${escapeHtml(t('admin.backups.runEssentialBtn'))}</span>
+                        </button>
+                        <button type="button" class="btn btn-secondary btn-sm" id="admin-backup-run-full-btn">
+                            ${iconSvg('hard-drive', 'icon-sm')}
+                            <span>${escapeHtml(t('admin.backups.runFullBtn'))}</span>
+                        </button>
+                    </div>
+                    <p class="field-hint" style="margin-top:10px;">${escapeHtml(t('admin.backups.lastGoodProtectedHint'))}</p>
+                    ${
+                        jobs.length > 0
+                            ? `<div style="margin-top:12px;">
+                                   <div class="form-label" style="margin-bottom:6px;">${escapeHtml(t('admin.backups.jobsTitle'))}</div>
+                                   <div class="admin-kv-list">
+                                       ${jobs
+                                           .slice(0, 4)
+                                           .map(
+                                               (j) => `<div class="admin-kv-row"><span class="meta-mono">${escapeHtml(j.jobType)} (#${j.id})</span><span class="admin-badge ${j.status === 'succeeded' ? 'is-ok' : j.status === 'failed' ? 'is-danger' : 'is-warning'}">${escapeHtml(j.status)}</span></div>`
+                                           )
+                                           .join('')}
+                                   </div>
+                               </div>`
+                            : ''
+                    }
+                </section>
+            </div>
+
+            <section class="admin-card">
+                <div class="admin-card-head">
+                    <h2 class="admin-card-title">${escapeHtml(t('admin.backups.policyFormTitle'))}</h2>
+                </div>
+                <form id="admin-backups-form" class="admin-form">
+                    <label class="admin-checkbox-row">
+                        <input type="checkbox" id="admin-bk-sched-enabled" ${pol.scheduleEnabled ? 'checked' : ''}>
+                        <span>${escapeHtml(t('admin.backups.scheduleEnabled'))}</span>
+                    </label>
+                    <div class="admin-form-row">
+                        <div class="form-field">
+                            <label class="form-label" for="admin-bk-tz">${escapeHtml(t('admin.backups.timezoneLabel'))}</label>
+                            <input type="text" id="admin-bk-tz" class="text-input" value="${escapeHtml(pol.timezone || 'UTC')}" required>
+                        </div>
+                        <div class="form-field">
+                            <label class="form-label" for="admin-bk-daily-hour">${escapeHtml(t('admin.backups.dailyHourLabel'))}</label>
+                            <input type="number" id="admin-bk-daily-hour" class="text-input" min="0" max="23" value="${Number(pol.dailyHour ?? 3)}" required>
+                        </div>
+                    </div>
+                    <div class="admin-form-row">
+                        <div class="form-field">
+                            <label class="form-label" for="admin-bk-daily-mode">${escapeHtml(t('admin.backups.dailyModeLabel'))}</label>
+                            <select id="admin-bk-daily-mode" class="select-input">
+                                <option value="essential" ${pol.dailyMode === 'essential' ? 'selected' : ''}>${escapeHtml(t('admin.backups.modeEssential'))}</option>
+                                <option value="full" ${pol.dailyMode === 'full' ? 'selected' : ''}>${escapeHtml(t('admin.backups.modeFull'))}</option>
+                            </select>
+                        </div>
+                        <div class="form-field">
+                            <label class="form-label" for="admin-bk-weekly-day">${escapeHtml(t('admin.backups.weeklyDayLabel'))}</label>
+                            <input type="number" id="admin-bk-weekly-day" class="text-input" min="0" max="6" value="${Number(pol.weeklyDay ?? 0)}" required>
+                        </div>
+                    </div>
+                    <div class="admin-form-row">
+                        <div class="form-field">
+                            <label class="form-label" for="admin-bk-weekly-mode">${escapeHtml(t('admin.backups.weeklyModeLabel'))}</label>
+                            <select id="admin-bk-weekly-mode" class="select-input">
+                                <option value="essential" ${pol.weeklyMode === 'essential' ? 'selected' : ''}>${escapeHtml(t('admin.backups.modeEssential'))}</option>
+                                <option value="full" ${pol.weeklyMode === 'full' ? 'selected' : ''}>${escapeHtml(t('admin.backups.modeFull'))}</option>
+                            </select>
+                        </div>
+                        <div class="form-field">
+                            <label class="form-label" for="admin-bk-retries">${escapeHtml(t('admin.backups.uploadRetries'))}</label>
+                            <input type="number" id="admin-bk-retries" class="text-input" min="0" max="10" value="${Number(pol.uploadRetries ?? 3)}" required>
+                        </div>
+                    </div>
+                    <label class="admin-checkbox-row">
+                        <input type="checkbox" id="admin-bk-local-enabled" ${pol.localEnabled ? 'checked' : ''}>
+                        <span>${escapeHtml(t('admin.backups.localEnabled'))}</span>
+                    </label>
+                    <div class="admin-form-row">
+                        <div class="form-field">
+                            <label class="form-label" for="admin-bk-local-daily">${escapeHtml(t('admin.backups.localKeepDaily'))}</label>
+                            <input type="number" id="admin-bk-local-daily" class="text-input" min="1" max="365" value="${Number(pol.localKeepDaily ?? 7)}" required>
+                        </div>
+                        <div class="form-field">
+                            <label class="form-label" for="admin-bk-local-weekly">${escapeHtml(t('admin.backups.localKeepWeekly'))}</label>
+                            <input type="number" id="admin-bk-local-weekly" class="text-input" min="0" max="104" value="${Number(pol.localKeepWeekly ?? 4)}" required>
+                        </div>
+                    </div>
+                    <label class="admin-checkbox-row">
+                        <input type="checkbox" id="admin-bk-remote-enabled" ${pol.remoteEnabled ? 'checked' : ''}>
+                        <span>${escapeHtml(t('admin.backups.remoteEnabled'))}</span>
+                    </label>
+                    <div class="admin-form-row">
+                        <div class="form-field">
+                            <label class="form-label" for="admin-bk-remote-daily">${escapeHtml(t('admin.backups.remoteKeepDaily'))}</label>
+                            <input type="number" id="admin-bk-remote-daily" class="text-input" min="1" max="365" value="${Number(pol.remoteKeepDaily ?? 30)}" required>
+                        </div>
+                        <div class="form-field">
+                            <label class="form-label" for="admin-bk-remote-weekly">${escapeHtml(t('admin.backups.remoteKeepWeekly'))}</label>
+                            <input type="number" id="admin-bk-remote-weekly" class="text-input" min="0" max="104" value="${Number(pol.remoteKeepWeekly ?? 12)}" required>
+                        </div>
+                    </div>
+                    <label class="admin-checkbox-row">
+                        <input type="checkbox" id="admin-bk-verify-upload" ${pol.verifyAfterUpload ? 'checked' : ''}>
+                        <span>${escapeHtml(t('admin.backups.verifyAfterUpload'))}</span>
+                    </label>
+                    <div class="admin-form-actions">
+                        <button type="submit" class="btn btn-primary">${escapeHtml(t('admin.backups.saveBtn'))}</button>
+                    </div>
+                </form>
+            </section>
+
+            <section class="admin-card">
+                <div class="admin-card-head">
+                    <h2 class="admin-card-title">${escapeHtml(t('admin.backups.historyTitle'))}</h2>
+                </div>
+                ${
+                    runs.length === 0
+                        ? `<p class="field-hint" style="margin:0;">${escapeHtml(t('admin.backups.noRunsYet'))}</p>`
+                        : `<div class="admin-stack">
+                               ${runs
+                                   .map(
+                                       (run) => `
+                                   <div class="admin-run-row">
+                                       <div class="admin-run-meta">
+                                           <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                                               <strong class="meta-mono">${escapeHtml(run.backupUid)}</strong>
+                                               <span class="domain-chip">${escapeHtml(run.mode)}</span>
+                                               <span class="domain-chip">${escapeHtml(run.triggerType)}</span>
+                                               ${run.isProtectedLastGood ? `<span class="admin-badge is-ok">${escapeHtml(t('admin.backups.lastGoodBadge'))}</span>` : ''}
+                                           </div>
+                                           <div class="field-hint">
+                                               ${escapeHtml(formatLocalDateTime(run.createdAtUtc))} · ${escapeHtml(formatBytes(run.archiveBytes))}
+                                               · local: <strong>${escapeHtml(run.localStatus)}</strong>
+                                               · drive: <strong>${escapeHtml(run.remoteStatus)}</strong>
+                                               · verify: <strong>${escapeHtml(run.verifyStatus)}</strong>
+                                               ${run.lastError ? ` · <span style="color:var(--status-danger);">${escapeHtml(run.lastError)}</span>` : ''}
+                                           </div>
+                                       </div>
+                                       <div class="admin-preset-row">
+                                           ${
+                                               run.downloadAvailable
+                                                   ? `<a class="btn btn-secondary btn-sm" href="/api/admin/backups/${run.id}/download" download style="text-decoration:none;">${escapeHtml(t('admin.backups.downloadBtn'))}</a>`
+                                                   : ''
+                                           }
+                                           <button type="button" class="btn btn-secondary btn-sm" data-backup-verify="${run.id}">${escapeHtml(t('admin.backups.verifyBtn'))}</button>
+                                           ${
+                                               run.downloadAvailable && (run.remoteStatus === 'failed' || run.remoteStatus === 'none')
+                                                   ? `<button type="button" class="btn btn-secondary btn-sm" data-backup-retry="${run.id}">${escapeHtml(t('admin.backups.retryUploadBtn'))}</button>`
+                                                   : ''
+                                           }
+                                           <button type="button" class="btn btn-secondary btn-sm" data-backup-preview="${run.id}">${escapeHtml(t('admin.backups.previewBtn'))}</button>
+                                       </div>
+                                   </div>
+                               `
+                                   )
+                                   .join('')}
+                           </div>`
+                }
+            </section>
         </div>
     `;
 }

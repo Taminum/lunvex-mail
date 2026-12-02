@@ -9,6 +9,8 @@ use LunvexMail\Admin\AuditLogService;
 use LunvexMail\Admin\EventLogger;
 use LunvexMail\Admin\PolicyService;
 use LunvexMail\Auth\OwnerAuthService;
+use LunvexMail\Backup\BackupCoordinator;
+use LunvexMail\Backup\BackupService;
 use LunvexMail\Bootstrap;
 use LunvexMail\Http\ApiRouter;
 use LunvexMail\Http\JsonResponse;
@@ -24,6 +26,8 @@ try {
     $events = new EventLogger($pdo);
     $policyService = new PolicyService($pdo, $config, $audit, $events);
     $metricsService = new StorageMetricsService($config);
+    $backupService = new BackupService($pdo, $storage);
+    $backupCoordinator = new BackupCoordinator($pdo, $config, $storage, $policyService, $backupService, null, $events, $audit);
     $router = new ApiRouter(
         $config,
         $auth,
@@ -35,6 +39,8 @@ try {
         $audit,
         $events,
         $pdo,
+        $backupCoordinator,
+        $backupService,
     );
 
     $method = (string) ($_SERVER['REQUEST_METHOD'] ?? 'GET');

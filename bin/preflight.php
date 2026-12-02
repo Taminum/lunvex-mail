@@ -105,6 +105,8 @@ if ($config !== null && ($checkDb || $checkIngest)) {
             'admin_audit_logs' => 'BASE TABLE',
             'system_events' => 'BASE TABLE',
             'collector_snapshots' => 'BASE TABLE',
+            'backup_runs' => 'BASE TABLE',
+            'admin_jobs' => 'BASE TABLE',
             'v_active_postfix_recipients' => 'VIEW',
         ];
         $missingObjects = [];

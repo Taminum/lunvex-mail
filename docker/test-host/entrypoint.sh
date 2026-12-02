@@ -99,7 +99,7 @@ php_admin_flag[display_errors] = off
 php_admin_flag[log_errors] = on
 php_admin_value[error_log] = /var/log/lunvex-mail/php-fpm.log
 php_admin_value[session.save_path] = /var/lib/lunvex-mail/sessions
-php_admin_value[open_basedir] = /app:/etc/lunvex-mail:/var/lib/lunvex-mail:/tmp
+php_admin_value[open_basedir] = /app:/etc/lunvex-mail:/var/lib/lunvex-mail:/var/backups/lunvex-mail:/tmp
 EOF
 
 # Configure Nginx (HTTP test server + second vhost check + strict internal block)

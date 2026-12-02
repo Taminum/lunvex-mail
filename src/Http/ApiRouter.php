@@ -11,6 +11,8 @@ use LunvexMail\Admin\AuditLogService;
 use LunvexMail\Admin\EventLogger;
 use LunvexMail\Admin\PolicyService;
 use LunvexMail\Auth\OwnerAuthService;
+use LunvexMail\Backup\BackupCoordinator;
+use LunvexMail\Backup\BackupService;
 use LunvexMail\Config\AppConfig;
 use LunvexMail\Config\AppVersion;
 use LunvexMail\Mail\MessageRepository;
@@ -35,6 +37,8 @@ final class ApiRouter
         private readonly ?AuditLogService $auditService = null,
         private readonly ?EventLogger $eventLogger = null,
         private readonly ?PDO $pdo = null,
+        private readonly ?BackupCoordinator $backupCoordinator = null,
+        private readonly ?BackupService $backupService = null,
     ) {
     }
 
@@ -285,8 +289,9 @@ final class ApiRouter
         $path = '/' . trim($path, '/');
         $isAttachment = preg_match('#^/api/attachments/(\d+)$#', $path, $attMatch) === 1;
         $isEml = !$isAttachment && preg_match('#^/api/messages/(\d+)/eml$#', $path, $emlMatch) === 1;
+        $isBackupDownload = !$isAttachment && !$isEml && preg_match('#^/api/admin/backups/(\d+)/download$#', $path, $bkMatch) === 1;
 
-        if (!$isAttachment && !$isEml) {
+        if (!$isAttachment && !$isEml && !$isBackupDownload) {
             return false;
         }
 
@@ -297,6 +302,34 @@ final class ApiRouter
         }
 
         $ownerId = $session['ownerId'];
+
+        if ($isBackupDownload) {
+            if ($this->backupCoordinator === null) {
+                JsonResponse::error('ADMIN_UNAVAILABLE', 'Backup service is unavailable.', 503)->emit();
+                return true;
+            }
+            $run = $this->backupCoordinator->findRunById((int) $bkMatch[1]);
+            $localPath = $run !== null && $run['local_rel_path'] !== null
+                ? $this->backupCoordinator->resolveSafeLocalArchive((string) $run['local_rel_path'])
+                : null;
+            if ($localPath === null || !is_file($localPath) || !is_readable($localPath)) {
+                JsonResponse::error('NOT_FOUND', 'Backup archive file not found on disk.', 404)->emit();
+                return true;
+            }
+            $safeName = preg_replace('/[^a-zA-Z0-9._-]+/', '-', basename($localPath)) ?: 'lunvex-backup.tar.gz';
+            $size = filesize($localPath);
+            http_response_code(200);
+            header('Content-Type: application/gzip');
+            if ($size !== false) {
+                header('Content-Length: ' . $size);
+            }
+            header(sprintf('Content-Disposition: attachment; filename="%s"', $safeName));
+            header('X-Content-Type-Options: nosniff');
+            header('Cache-Control: no-store, no-cache, must-revalidate, private');
+            header('Referrer-Policy: no-referrer');
+            readfile($localPath);
+            return true;
+        }
 
         if ($isAttachment) {
             $att = $this->messages->getOwnedAttachment($ownerId, (int) $attMatch[1]);
@@ -486,6 +519,12 @@ final class ApiRouter
             $msgRow->execute(['owner_id' => $ownerId]);
             $m = $msgRow->fetch() ?: [];
 
+            $lastBackup = null;
+            if ($this->backupCoordinator !== null) {
+                $summary = $this->backupCoordinator->getUiSummary(1);
+                $lastBackup = $summary['runs'][0] ?? null;
+            }
+
             return JsonResponse::ok([
                 'version' => AppVersion::VERSION,
                 'counts' => [
@@ -504,6 +543,7 @@ final class ApiRouter
                 'system' => [
                     'phpVersion' => PHP_VERSION,
                     'lastReceivedAtUtc' => $m['last_received_at'] !== null ? str_replace(' ', 'T', explode('.', (string) $m['last_received_at'])[0]) . 'Z' : null,
+                    'lastBackup' => $lastBackup,
                 ],
             ]);
         }
@@ -549,7 +589,7 @@ final class ApiRouter
             ]);
         }
 
-        if ($method === 'PATCH' && preg_match('#^/api/admin/policy/(storage|mail)$#', $path, $m) === 1) {
+        if ($method === 'PATCH' && preg_match('#^/api/admin/policy/(storage|mail|backups)$#', $path, $m) === 1) {
             $section = $m[1];
             try {
                 $updatedPolicy = $this->policyService->updateSection(
@@ -589,6 +629,153 @@ final class ApiRouter
             }
         }
 
+        if (str_starts_with($path, '/api/admin/backups')) {
+            return $this->handleAdminBackupRoute($method, $path, $ownerId, $body, $clientIp);
+        }
+
         return JsonResponse::error('ROUTE_NOT_FOUND', 'Endpoint not found.', 404);
+    }
+
+    /**
+     * @param array<string, mixed> $body
+     */
+    private function handleAdminBackupRoute(
+        string $method,
+        string $path,
+        int $ownerId,
+        array $body,
+        string $clientIp,
+    ): JsonResponse {
+        if ($this->backupCoordinator === null || $this->policyService === null) {
+            return JsonResponse::error('ADMIN_UNAVAILABLE', 'Backup services are not initialized.', 503);
+        }
+
+        if ($method === 'GET' && $path === '/api/admin/backups') {
+            return JsonResponse::ok([
+                'policy' => $this->policyService->getEffectivePolicy(),
+                'backups' => $this->backupCoordinator->getUiSummary(30),
+            ]);
+        }
+
+        if ($method === 'POST' && $path === '/api/admin/backups/test-remote') {
+            $jobId = $this->backupCoordinator->enqueueJob(BackupCoordinator::JOB_TEST_DESTINATION, [], $ownerId, 1);
+            $this->auditService?->record($ownerId, 'backup.test_remote', 'backup_destination', 'gdrive_crypt', null, ['jobId' => $jobId], $clientIp);
+            return JsonResponse::ok(['queued' => true, 'jobId' => $jobId]);
+        }
+
+        if ($method === 'POST' && $path === '/api/admin/backups/run') {
+            $mode = isset($body['mode']) ? (string) $body['mode'] : BackupService::MODE_ESSENTIAL;
+            $uploadRemote = array_key_exists('uploadRemote', $body) ? (bool) $body['uploadRemote'] : null;
+            try {
+                $res = $this->backupCoordinator->enqueueBackup($ownerId, $mode, 'manual', 'manual', $uploadRemote, $clientIp);
+                return JsonResponse::ok(['queued' => true] + $res, 202);
+            } catch (RuntimeException $e) {
+                return JsonResponse::error('INVALID_INPUT', $e->getMessage(), 422);
+            }
+        }
+
+        if ($method === 'POST' && preg_match('#^/api/admin/backups/(\d+)/retry-upload$#', $path, $m) === 1) {
+            $backupId = (int) $m[1];
+            $run = $this->backupCoordinator->findRunById($backupId);
+            if ($run === null) {
+                return JsonResponse::error('NOT_FOUND', 'Backup run not found.', 404);
+            }
+            $jobId = $this->backupCoordinator->enqueueJob(BackupCoordinator::JOB_RETRY_UPLOAD, ['backupId' => $backupId], $ownerId, 3);
+            $this->auditService?->record($ownerId, 'backup.retry_upload', 'backup_run', (string) $run['backup_uid'], null, ['jobId' => $jobId], $clientIp);
+            return JsonResponse::ok(['queued' => true, 'jobId' => $jobId]);
+        }
+
+        if ($method === 'POST' && preg_match('#^/api/admin/backups/(\d+)/verify$#', $path, $m) === 1) {
+            $backupId = (int) $m[1];
+            $run = $this->backupCoordinator->findRunById($backupId);
+            if ($run === null) {
+                return JsonResponse::error('NOT_FOUND', 'Backup run not found.', 404);
+            }
+            $jobId = $this->backupCoordinator->enqueueJob(BackupCoordinator::JOB_VERIFY_BACKUP, ['backupId' => $backupId], $ownerId, 1);
+            $this->auditService?->record($ownerId, 'backup.verify', 'backup_run', (string) $run['backup_uid'], null, ['jobId' => $jobId], $clientIp);
+            return JsonResponse::ok(['queued' => true, 'jobId' => $jobId]);
+        }
+
+        if ($method === 'GET' && preg_match('#^/api/admin/backups/(\d+)/preview$#', $path, $m) === 1) {
+            $backupId = (int) $m[1];
+            $run = $this->backupCoordinator->findRunById($backupId);
+            if ($run === null) {
+                return JsonResponse::error('NOT_FOUND', 'Backup run not found.', 404);
+            }
+            $localPath = $run['local_rel_path'] !== null
+                ? $this->backupCoordinator->resolveSafeLocalArchive((string) $run['local_rel_path'])
+                : null;
+            $counts = is_string($run['counts_json']) ? json_decode($run['counts_json'], true) : null;
+            $inspected = null;
+            if ($localPath !== null && is_file($localPath) && $this->backupService !== null) {
+                try {
+                    $inspected = $this->backupService->inspectArchive($localPath, false);
+                } catch (\Throwable $e) {
+                    return JsonResponse::error('BACKUP_CORRUPT', $e->getMessage(), 422);
+                }
+            }
+            return JsonResponse::ok([
+                'backupUid' => (string) $run['backup_uid'],
+                'mode' => (string) $run['mode'],
+                'archiveBytes' => (int) $run['archive_bytes'],
+                'archiveSha256' => $run['archive_sha256'],
+                'localAvailable' => $localPath !== null && is_file($localPath),
+                'remoteAvailable' => in_array((string) $run['remote_status'], ['uploaded', 'verified'], true),
+                'requiresMaintenanceForLiveWipe' => true,
+                'counts' => $inspected['counts'] ?? (is_array($counts) ? $counts : null),
+                'inspected' => $inspected,
+                'cliCommand' => sprintf('php bin/restore.php --from=%s/local/%s.tar.gz --wipe', $this->config->backupsPath, $run['backup_uid']),
+            ]);
+        }
+
+        if ($method === 'POST' && preg_match('#^/api/admin/backups/(\d+)/restore$#', $path, $m) === 1) {
+            $backupId = (int) $m[1];
+            $run = $this->backupCoordinator->findRunById($backupId);
+            if ($run === null) {
+                return JsonResponse::error('NOT_FOUND', 'Backup run not found.', 404);
+            }
+            if (!$this->hasRecentReauthOrPassword($ownerId, $body)) {
+                return JsonResponse::error('REAUTH_REQUIRED', 'Owner password confirmation is required before restore actions.', 403);
+            }
+
+            $dryRun = array_key_exists('dryRun', $body) ? (bool) $body['dryRun'] : true;
+            if ($dryRun) {
+                $jobId = $this->backupCoordinator->enqueueJob(BackupCoordinator::JOB_RESTORE_DRY_RUN, ['backupId' => $backupId], $ownerId, 1);
+                $this->auditService?->record($ownerId, 'backup.restore_dry_run', 'backup_run', (string) $run['backup_uid'], null, ['jobId' => $jobId], $clientIp);
+                return JsonResponse::ok(['queued' => true, 'dryRun' => true, 'jobId' => $jobId]);
+            }
+
+            if (strtoupper(trim((string) ($body['confirmText'] ?? ''))) !== 'RESTORE') {
+                return JsonResponse::error('CONFIRMATION_REQUIRED', 'Type RESTORE to confirm full database & storage restoration.', 422);
+            }
+
+            $jobId = $this->backupCoordinator->enqueueJob(BackupCoordinator::JOB_RESTORE_APPLY, ['backupId' => $backupId, 'wipe' => true], $ownerId, 1);
+            $this->auditService?->record($ownerId, 'backup.restore_apply', 'backup_run', (string) $run['backup_uid'], null, ['jobId' => $jobId], $clientIp);
+            return JsonResponse::ok([
+                'queued' => true,
+                'dryRun' => false,
+                'requiresMaintenance' => true,
+                'jobId' => $jobId,
+            ]);
+        }
+
+        return JsonResponse::error('ROUTE_NOT_FOUND', 'Endpoint not found.', 404);
+    }
+
+    /**
+     * @param array<string, mixed> $body
+     */
+    private function hasRecentReauthOrPassword(int $ownerId, array $body): bool
+    {
+        $pw = isset($body['password']) ? (string) $body['password'] : '';
+        if ($pw !== '') {
+            if ($this->auth->verifyPasswordForOwner($ownerId, $pw)) {
+                $_SESSION['admin_reauth_at'] = time();
+                return true;
+            }
+            return false;
+        }
+        $ts = isset($_SESSION['admin_reauth_at']) ? (int) $_SESSION['admin_reauth_at'] : 0;
+        return $ts > 0 && (time() - $ts) <= 300;
     }
 }

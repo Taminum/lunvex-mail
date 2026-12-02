@@ -1,0 +1,11 @@
+[Unit]
+Description=Run Lunvex Mail backup worker and scheduler every minute
+
+[Timer]
+OnBootSec=60s
+OnUnitActiveSec=60s
+AccuracySec=10s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -95,6 +95,14 @@ export const api = {
     adminUpdateStoragePolicy: (payload) => request('PATCH', '/api/admin/policy/storage', payload),
     adminRecalculateStorage: () => request('POST', '/api/admin/storage/recalculate', {}),
     adminUpdateMailPolicy: (payload) => request('PATCH', '/api/admin/policy/mail', payload),
+    adminGetBackups: () => request('GET', '/api/admin/backups'),
+    adminUpdateBackupsPolicy: (payload) => request('PATCH', '/api/admin/policy/backups', payload),
+    adminTestRemoteBackup: () => request('POST', '/api/admin/backups/test-remote', {}),
+    adminRunBackup: (mode, uploadRemote = null) => request('POST', '/api/admin/backups/run', { mode, uploadRemote }),
+    adminRetryBackupUpload: (id) => request('POST', `/api/admin/backups/${id}/retry-upload`, {}),
+    adminVerifyBackup: (id) => request('POST', `/api/admin/backups/${id}/verify`, {}),
+    adminPreviewBackup: (id) => request('GET', `/api/admin/backups/${id}/preview`),
+    adminRestoreBackup: (id, payload) => request('POST', `/api/admin/backups/${id}/restore`, payload),
     adminReauth: (password) => request('POST', '/api/admin/reauth', { password }),
     fetchInlineCidAsDataUrl: async (attachmentId, mimeType) => {
         const res = await fetch(`/api/attachments/${attachmentId}?inline=1`, {
