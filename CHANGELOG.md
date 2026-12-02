@@ -7,9 +7,21 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ## [Unreleased]
 
+## [1.0.0-rc.2] - 2026-12-02
+
+### Added
+- **Reading Pane Layout (`Compact` / `Full width`):** Added desktop toolbar toggle with Lucide `Maximize2` / `Minimize2` icons in `public/assets/icons/icons-sprite.svg` and command palette action, expanding the entire message card (toolbar, header, technical SMTP details, notices, OTP card, attachments, body) across the right pane while respecting side-pane splitter widths and defaulting mobile viewports (`<= 900px`) to full width.
+- **Per-Message `Original look` Toggle:** Added toolbar button (`eye` icon) on HTML emails to toggle sender styling on a clean paper canvas on demand without relaxing server sanitization, opaque `<iframe sandbox="">`, restrictive CSP, or remote tracker blocking.
+- **Persistent Settings & i18n:** Persisted `readerWidth` (`compact` / `full`) per owner in `app_settings` (`OwnerAuthService`, backward-compatible default `'compact'` when absent in `rc.1`) and `localStorage` across messages, page reloads, and re-logins, with full EN/RU translations.
+- **Upgrade Handoff & Roadmap Alignment:** Merged complete multi-milestone `ROADMAP.md` (`v1.0.0` through `v1.5.0`) removing draft `Lunvex_Mail_ROADMAP.md`, and added `UPDATE_HANDOFF.md` for routine `rc.1 -> rc.2` server upgrades.
+
 ### Changed
-- Hardened `.gitignore` rules for `.env.*` variants, private keys/certificates, archives, and database/log artifacts.
-- Updated `DEPLOY_HANDOFF.md` for a clean VPS installation workflow (legacy migration skipped by owner decision).
+- **Dark-Adapted Email Body:** Updated `buildSandboxedSrcdoc()` and `adaptHtmlForDarkTheme()` in `public/assets/js/ui.js` so dark theme renders HTML emails seamlessly on `#14161a` with contrast-adapted dark inline text and light containers instead of `#e5e8ee` white glare, without inverting images or modifying stored HTML.
+- **Hardened `.gitignore` & VPS Handoff:** Extended `.gitignore` for `.env.*` variants, private keys/certificates, archives, and database/log artifacts, updated `DEPLOY_HANDOFF.md` for clean VPS installation, and bumped `SHELL_CACHE` in `public/sw.js` to `lunvex-shell-v1.0.0-rc.2` to cleanly evict cached `rc.1` assets.
+
+### Fixed
+- Removed artificial `420px` / `280px` minimum `iframe` height rectangle on short HTML emails using compact inert DOM height estimation (`estimateHtmlFrameHeight`) paired with vertical container resizing (`resize: vertical`).
+- Eliminated background 6-second polling `iframe` recreation and scroll jumps when the displayed message has not changed, preserved scroll position during width toggling, and serialized concurrent `PATCH /api/settings` calls in `app.js` to prevent rapid-toggle races.
 
 ## [1.0.0-rc.1] - 2026-12-02
 

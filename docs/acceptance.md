@@ -12,10 +12,11 @@ This report records the verification results for **Lunvex Mail** against the ind
 
 | Suite / Check | Environment | Result |
 | --- | --- | --- |
-| Full PHPUnit (`Unit` + `Integration`) | PHP 8.3.6 + MariaDB 10.11 | `OK (24 tests, 132 assertions)` |
-| Unit PHPUnit (`--testsuite Unit`) | PHP 8.5.13 | `OK (23 tests, 91 assertions)` |
+| Full PHPUnit (`Unit` + `Integration`) | PHP 8.3.6 + MariaDB 10.11 | `OK (25 tests, 147 assertions)` |
+| Unit PHPUnit (`--testsuite Unit`) | PHP 8.5.13 | `OK (24 tests, 100 assertions)` |
 | Postfix transient failure queue retry (`EX_TEMPFAIL` -> `postqueue -f`) | Ubuntu 24.04 + Postfix + MariaDB 10.11 | Deferred in mail queue, then delivered cleanly (`messages=1`) once DB permission was restored |
-| Nginx, Postfix SMTP & Playwright Firefox E2E (`run_acceptance.py`) | Docker test host + Firefox headless | Passed cleanly (Nginx isolation, SMTP rejections, live BCC/CID/XSS/Cyrillic mail, UI/UX, PWA cache, responsive screenshots, lifecycle & negative UI checks) |
+| Live Preflight (`bin/preflight.php --verify-db --verify-ingest`) | Ubuntu 24.04 + MariaDB 10.11 (`lunvex` user) | `ok: true`, `errors: []`, `neverWithoutNullExpiresAt: 0`, `visibleDomains: 1` |
+| Nginx, Postfix SMTP & Playwright Firefox E2E (`run_acceptance.py`) | Docker test host + Firefox headless | Passed cleanly (Nginx isolation, SMTP rejections, live BCC/CID/XSS/Cyrillic mail, dark-adapted HTML reader, `Original look` toggle, compact short-message sizing, full-card `Compact`/`Full width` toggle & re-login persistence, PWA cache, i18n, responsive screenshots, lifecycle & negative UI checks) |
 
 ## Verification Matrix (TZ Section 10)
 
@@ -44,8 +45,10 @@ This report records the verification results for **Lunvex Mail** against the ind
 
 ### 5. UX, Localization, Theme & Responsiveness
 - First load defaults to neutral dark graphite theme (`data-theme="dark"`) and English (`lang="en"`).
+- Default dark reader renders HTML bodies seamlessly on neutral `#14161a` (zero `#e5e8ee` glare) with compact short-message height (`< 150px` for short OTP emails, no artificial `280px`/`420px` floor); `Original look` per-message toggle restores sender colors on a `#ffffff` sheet while keeping `sandbox=""`, `<script>` stripping, and zero external requests verified intact.
+- Reading Pane Layout toggle (`Maximize2` / `Minimize2`) switches the entire message card (header, toolbar, technical details, notices, OTP card, attachments, body) between `Compact` and `Full width`, preserves selection and scroll position, and persists across messages, page reloads, and fresh-context re-logins (`app_settings.reader_width`, defaulting safely to `'compact'` for `rc.1` upgrades).
 - Switching to Russian (`ru`), persistence across full page reload, all 5 categories + `all`, command palette (`Ctrl+K` / `Esc`), persisted desktop splitter widths (`localStorage`), collapsed/expanded technical SMTP details, explicit OTP-to-recipient/message binding, Light theme switching, and clean logout verified in Firefox.
-- Visual screenshots inspected on `1920x1080` (EN and RU dark), `1440x900` dark, and `390x844` dark mobile (Addresses, Inbox, Reader) with zero horizontal overflow at `1920x1080`, `1440x900`, `1024x768`, and `390x844`. Verified screenshots are stored under [screenshots/](screenshots/).
+- Visual screenshots inspected on `1920x1080` (EN Compact, EN Full width, RU Full width dark), `1440x900` dark, and `390x844` dark mobile (Addresses, Inbox, full-width Reader) with zero horizontal overflow at `1920x1080`, `1440x900`, `1024x768`, and `390x844`. Verified screenshots are stored under [screenshots/](screenshots/).
 
 ### 6. PWA & Offline Behavior
 - `navigator.onLine` / `offline` simulation in Firefox shows the status banner (`#status-banner`) while offline and restores online status cleanly upon reconnection.
