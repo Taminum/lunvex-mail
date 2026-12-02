@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace LunvexMail\Mail;
 
 use LunvexMail\Storage\FileStorage;
+use LunvexMail\Storage\StorageQuotaService;
 use PDO;
 
 /**
@@ -30,6 +31,8 @@ final class RetentionService
         $purgedOrphans = $this->storage->purgeOrphans($referencedKeys);
 
         $this->pdo->exec('DELETE FROM auth_rate_limits WHERE first_attempt_at < DATE_SUB(UTC_TIMESTAMP(), INTERVAL 24 HOUR)');
+        $this->pdo->exec('DELETE FROM storage_reservations WHERE expires_at <= UTC_TIMESTAMP()');
+        (new StorageQuotaService($this->pdo, ''))->reconcileCommittedBytes($this->storage->getUsedBytes());
 
         return [
             'expiredTombstones' => $expiredTombstones,

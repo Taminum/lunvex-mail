@@ -5,12 +5,15 @@ declare(strict_types=1);
 
 require_once dirname(__DIR__) . '/vendor/autoload.php';
 
+use LunvexMail\Admin\EventLogger;
+use LunvexMail\Admin\PolicyService;
 use LunvexMail\Bootstrap;
 use LunvexMail\Mail\DeliveryService;
 use LunvexMail\Mail\HtmlSanitizerService;
 use LunvexMail\Mail\MessageClassifier;
 use LunvexMail\Mail\MimeParserAdapter;
 use LunvexMail\Mail\OtpExtractor;
+use LunvexMail\Storage\StorageQuotaService;
 
 // Standard sysexits.h codes expected by Postfix pipe(8)
 const EX_OK = 0;
@@ -29,12 +32,20 @@ if ($recipient === '') {
 
 try {
     $config = Bootstrap::loadConfig();
+    $pdo = Bootstrap::createIngestPdo($config);
+    $storage = Bootstrap::createStorage($config);
+    $eventLogger = new EventLogger($pdo);
+    $policyService = new PolicyService($pdo, $config, null, $eventLogger);
+    $effectivePolicy = $policyService->getEffectivePolicy();
+    $mailPolicy = $effectivePolicy['mail'];
+    $quotaService = new StorageQuotaService($pdo, $config->storagePath);
 } catch (Throwable $e) {
-    fwrite(STDERR, 'Config initialization failed: ' . $e->getMessage() . PHP_EOL);
+    fwrite(STDERR, 'Ingest initialization failed: ' . $e->getMessage() . PHP_EOL);
     exit(EX_TEMPFAIL);
 }
 
-$maxRead = $config->maxMessageBytes + 1;
+$effectiveMaxMessageBytes = (int) $mailPolicy['maxMessageBytes'];
+$maxRead = $effectiveMaxMessageBytes + 1;
 $rawEml = '';
 while (!feof(STDIN) && strlen($rawEml) < $maxRead) {
     $chunk = fread(STDIN, min(65536, $maxRead - strlen($rawEml)));
@@ -53,33 +64,40 @@ if ($rawEml === '') {
     exit(EX_DATAERR);
 }
 
-if (strlen($rawEml) > $config->maxMessageBytes) {
-    fwrite(STDERR, sprintf("Message exceeds limit of %d bytes.\n", $config->maxMessageBytes));
+if (strlen($rawEml) > $effectiveMaxMessageBytes) {
+    $msg = sprintf('Message exceeds effective policy limit of %d bytes.', $effectiveMaxMessageBytes);
+    $eventLogger->log(EventLogger::CHANNEL_INGEST, EventLogger::SEVERITY_WARNING, 'INGEST_SIZE_REJECTED', $msg, ['recipient' => strtolower($recipient), 'limitBytes' => $effectiveMaxMessageBytes]);
+    fwrite(STDERR, $msg . PHP_EOL);
     exit(EX_DATAERR);
 }
 
 try {
-    $pdo = Bootstrap::createIngestPdo($config);
-    $storage = Bootstrap::createStorage($config);
     $delivery = new DeliveryService(
         $pdo,
         $config,
         $storage,
         new MimeParserAdapter(
-            $config->maxMessageBytes,
-            $config->maxAttachmentBytes,
-            $config->maxAttachmentsPerMessage,
-            $config->maxMimeParts,
-            $config->maxMimeDepth,
+            $effectiveMaxMessageBytes,
+            (int) $mailPolicy['maxAttachmentBytes'],
+            (int) $mailPolicy['maxAttachmentsPerMessage'],
+            (int) $mailPolicy['maxMimeParts'],
+            (int) $mailPolicy['maxMimeDepth'],
+            (string) $mailPolicy['attachmentMode'],
+            $mailPolicy['allowedExtensions'],
+            $mailPolicy['deniedExtensions'],
         ),
         new HtmlSanitizerService(),
         new OtpExtractor(),
         new MessageClassifier(),
+        $policyService,
+        $quotaService,
+        $eventLogger,
     );
 
     $result = $delivery->deliver($recipient, $sender, $rawEml);
 } catch (Throwable $e) {
     // Log technical failure metadata only (never log message body or OTP)
+    $eventLogger->log(EventLogger::CHANNEL_INGEST, EventLogger::SEVERITY_ERROR, 'INGEST_TEMPFAIL', $e->getMessage(), ['recipient' => strtolower($recipient)]);
     error_log(sprintf('[lunvex-ingest] TEMPFAIL recipient=%s err=%s', strtolower($recipient), $e->getMessage()));
     fwrite(STDERR, "Temporary delivery failure; deferred for retry.\n");
     exit(EX_TEMPFAIL);

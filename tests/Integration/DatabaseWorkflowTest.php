@@ -6,6 +6,9 @@ namespace LunvexMail\Tests\Integration;
 
 use LunvexMail\Address\AddressRepository;
 use LunvexMail\Address\TtlPreset;
+use LunvexMail\Admin\AuditLogService;
+use LunvexMail\Admin\EventLogger;
+use LunvexMail\Admin\PolicyService;
 use LunvexMail\Auth\OwnerAuthService;
 use LunvexMail\Backup\BackupService;
 use LunvexMail\Config\AppConfig;
@@ -21,8 +24,12 @@ use LunvexMail\Mail\OtpExtractor;
 use LunvexMail\Mail\RetentionService;
 use LunvexMail\Migration\ImportService;
 use LunvexMail\Storage\FileStorage;
+use LunvexMail\Storage\FilesystemProbeInterface;
+use LunvexMail\Storage\StorageMetricsService;
+use LunvexMail\Storage\StorageQuotaService;
 use PDO;
 use PHPUnit\Framework\TestCase;
+use RuntimeException;
 
 final class DatabaseWorkflowTest extends TestCase
 {
@@ -44,12 +51,17 @@ final class DatabaseWorkflowTest extends TestCase
 
         $this->pdo = Connection::connect($host, $port, $dbName, $user, $pass);
 
-        // Clean schema for deterministic test run
+        // Clean schema dynamically for deterministic test run across migrations
         $this->pdo->exec('SET FOREIGN_KEY_CHECKS = 0');
-        foreach (['message_attachments', 'messages', 'app_settings', 'address_tombstones', 'mail_addresses', 'mail_domains', 'auth_rate_limits', 'owners', 'schema_migrations'] as $tbl) {
-            $this->pdo->exec("DROP TABLE IF EXISTS {$tbl}");
+        foreach ($this->pdo->query('SHOW FULL TABLES')->fetchAll(PDO::FETCH_NUM) as $tblRow) {
+            $name = str_replace('`', '', (string) $tblRow[0]);
+            $kind = (string) $tblRow[1];
+            if ($kind === 'VIEW') {
+                $this->pdo->exec("DROP VIEW IF EXISTS `{$name}`");
+            } else {
+                $this->pdo->exec("DROP TABLE IF EXISTS `{$name}`");
+            }
         }
-        $this->pdo->exec('DROP VIEW IF EXISTS v_active_postfix_recipients');
         $this->pdo->exec('SET FOREIGN_KEY_CHECKS = 1');
 
         $this->tmpDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'lunvex_it_' . bin2hex(random_bytes(5));
@@ -72,6 +84,8 @@ final class DatabaseWorkflowTest extends TestCase
             'LOGIN_MAX_ATTEMPTS' => '3',
             'LOGIN_LOCKOUT_SECONDS' => '60',
             'MAX_STORAGE_BYTES' => '10485760',
+            'DISK_RESERVE_BYTES' => '0',
+            'DISK_RESERVE_MIN_BYTES' => '0',
         ]);
 
         $migrator = new Migrator($this->pdo, dirname(__DIR__, 2) . '/migrations');
@@ -298,5 +312,139 @@ final class DatabaseWorkflowTest extends TestCase
         $router = new ApiRouter($this->config, $auth, $addrRepo, $msgRepo, $storage);
         $unauthResp = $router->handle('GET', '/api/addresses', [], [], null, '127.0.0.1');
         self::assertSame(401, $unauthResp->statusCode);
+    }
+
+    public function testPolicyQuotaReservationAndStoreRawEmlToggle(): void
+    {
+        $pdo = $this->pdo;
+        self::assertNotNull($pdo);
+
+        $constrainedConfig = AppConfig::fromArray([
+            'APP_ENV' => 'testing',
+            'APP_DEBUG' => 'false',
+            'APP_URL' => 'https://temp.example.test',
+            'APP_SECRET' => str_repeat('q', 64),
+            'MAIL_PRIMARY_DOMAIN' => 'example.test',
+            'MAIL_HOST' => 'mail.example.test',
+            'DB_HOST' => $this->config->dbHost,
+            'DB_PORT' => (string) $this->config->dbPort,
+            'DB_NAME' => $this->config->dbName,
+            'DB_USER' => $this->config->dbUser,
+            'DB_PASSWORD' => $this->config->dbPassword,
+            'STORAGE_PATH' => $this->tmpDir . '/storage',
+            'BACKUPS_PATH' => $this->tmpDir . '/backups',
+            'MAX_STORAGE_BYTES' => '20971520',
+            'STORAGE_QUOTA_CEILING_BYTES' => '52428800',
+            'DISK_RESERVE_BYTES' => '1048576',
+            'DISK_RESERVE_MIN_BYTES' => '1048576',
+        ]);
+
+        $storage = new FileStorage($constrainedConfig->storagePath, $constrainedConfig->maxStorageBytes);
+        $audit = new AuditLogService($pdo);
+        $events = new EventLogger($pdo);
+        $policyService = new PolicyService($pdo, $constrainedConfig, $audit, $events);
+        $auth = new OwnerAuthService($pdo, $constrainedConfig);
+        $ownerId = $auth->createOrResetOwner('owner', 'TestOwner#2026!');
+
+        $addrRepo = new AddressRepository($pdo);
+        $addr = $addrRepo->create($ownerId, 'example.test', false, 'quota-box', TtlPreset::Never, null);
+
+        $lowDiskProbe = new class implements FilesystemProbeInterface {
+            public function getTotalSpace(string $path): ?int
+            {
+                return 60_000_000;
+            }
+
+            public function getFreeSpace(string $path): ?int
+            {
+                return 40_000_000; // minus 1 MiB reserve (~38.9 MiB free)
+            }
+
+            public function getDeviceId(string $path): int|string|null
+            {
+                return 1;
+            }
+
+            public function getDirectorySizeBytes(string $path): int
+            {
+                return 0;
+            }
+        };
+
+        $metrics = new StorageMetricsService($constrainedConfig, $lowDiskProbe);
+        $quotaService = new StorageQuotaService($pdo, $constrainedConfig->storagePath, $lowDiskProbe);
+
+        $delivery = new DeliveryService(
+            $pdo,
+            $constrainedConfig,
+            $storage,
+            new MimeParserAdapter(),
+            new HtmlSanitizerService(),
+            new OtpExtractor(),
+            new MessageClassifier(),
+            $policyService,
+            $quotaService,
+            $events,
+        );
+
+        // Deliver first email WITH storeRawEml=true
+        $raw1 = "From: a@example.org\r\nTo: quota-box@example.test\r\nSubject: First Raw\r\nMessage-ID: <q1@example.org>\r\n\r\nCode 112233\r\n";
+        $res1 = $delivery->deliver('quota-box@example.test', 'a@example.org', $raw1);
+        self::assertSame(DeliveryService::STATUS_DELIVERED, $res1['status']);
+
+        // Disable storeRawEml via PolicyService and confirm audit log created and second email omits raw_eml_key while keeping first EML intact
+        $policyService->updateSection($ownerId, PolicyService::SECTION_MAIL, ['storeRawEml' => false], '127.0.0.1', $metrics, $storage);
+        $raw2 = "From: b@example.org\r\nTo: quota-box@example.test\r\nSubject: Second NoRaw\r\nMessage-ID: <q2@example.org>\r\n\r\nBody only\r\n";
+        $res2 = $delivery->deliver('quota-box@example.test', 'b@example.org', $raw2);
+        self::assertSame(DeliveryService::STATUS_DELIVERED, $res2['status']);
+
+        $msgRepo = new MessageRepository($pdo);
+        $msg1 = $msgRepo->getMessage($ownerId, (int) $res1['messageId']);
+        $msg2 = $msgRepo->getMessage($ownerId, (int) $res2['messageId']);
+        self::assertTrue($msg1['hasRawEml']);
+        self::assertFalse($msg2['hasRawEml']);
+
+        // Ceiling enforcement (> STORAGE_QUOTA_CEILING_BYTES 50 MiB)
+        try {
+            $policyService->updateSection($ownerId, PolicyService::SECTION_STORAGE, ['quotaBytes' => 60_000_000], '127.0.0.1', $metrics, $storage);
+            self::fail('Expected QUOTA_ABOVE_CEILING');
+        } catch (RuntimeException $e) {
+            self::assertSame('QUOTA_ABOVE_CEILING', $e->getMessage());
+        }
+
+        // Disk reserve enforcement (> free - reserve ~ 38.95 MiB)
+        try {
+            $policyService->updateSection($ownerId, PolicyService::SECTION_STORAGE, ['quotaBytes' => 45_000_000], '127.0.0.1', $metrics, $storage);
+            self::fail('Expected QUOTA_EXCEEDS_DISK');
+        } catch (RuntimeException $e) {
+            self::assertSame('QUOTA_EXCEEDS_DISK', $e->getMessage());
+        }
+
+        // Valid update to 15 MiB and verify concurrent reservation blocking
+        $updatedPolicy = $policyService->updateSection($ownerId, PolicyService::SECTION_STORAGE, ['quotaBytes' => 15_728_640, 'warningThresholdPercent' => 75, 'criticalThresholdPercent' => 90], '127.0.0.1', $metrics, $storage);
+        self::assertSame(15_728_640, $updatedPolicy['storage']['quotaBytes']);
+
+        // First reservation grabs almost entire remaining 15 MiB quota
+        $r1 = $quotaService->reserveForIngest(15_700_000, 15_728_640, 1_048_576);
+        self::assertTrue($r1['ok']);
+        // Overlapping concurrent reservation must fail cleanly
+        $r2 = $quotaService->reserveForIngest(100_000, 15_728_640, 1_048_576);
+        self::assertFalse($r2['ok']);
+        // Releasing reservation allows next attempt
+        $quotaService->releaseReservation($r1['token']);
+        $r3 = $quotaService->reserveForIngest(100_000, 15_728_640, 1_048_576);
+        self::assertTrue($r3['ok']);
+        $quotaService->releaseReservation($r3['token']);
+
+        // System status uses dynamic updated quota & warning threshold
+        $sys = $msgRepo->getSystemStatus($ownerId, $storage, $policyService, $metrics);
+        self::assertSame(15_728_640, $sys['storageLimitBytes']);
+        self::assertSame(75, $sys['storageWarningThresholdPercent']);
+        self::assertSame(90, $sys['storageCriticalThresholdPercent']);
+
+        // Verify audit logs recorded changes without leaking secrets
+        $auditRows = $audit->listLogs(1, 10);
+        self::assertGreaterThanOrEqual(2, $auditRows['total']);
+        self::assertSame('owner', $auditRows['items'][0]['actor']);
     }
 }

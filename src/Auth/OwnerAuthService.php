@@ -119,6 +119,18 @@ final class OwnerAuthService
         ];
     }
 
+    public function verifyPasswordForOwner(int $ownerId, string $password): bool
+    {
+        if ($password === '') {
+            return false;
+        }
+        $stmt = $this->pdo->prepare('SELECT password_hash FROM owners WHERE id = :id LIMIT 1');
+        $stmt->execute(['id' => $ownerId]);
+        $hash = $stmt->fetchColumn();
+
+        return is_string($hash) && password_verify($password, $hash);
+    }
+
     public function changePassword(int $ownerId, string $currentPassword, string $newPassword): void
     {
         if (strlen($newPassword) < 10) {

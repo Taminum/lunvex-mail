@@ -4,7 +4,10 @@ declare(strict_types=1);
 
 namespace LunvexMail\Mail;
 
+use LunvexMail\Admin\PolicyService;
 use LunvexMail\Storage\FileStorage;
+use LunvexMail\Storage\StorageMetricsService;
+use LunvexMail\Storage\StorageQuotaService;
 use PDO;
 
 /**
@@ -257,7 +260,7 @@ final class MessageRepository
     {
         $this->pdo->beginTransaction();
         try {
-            $msgStmt = $this->pdo->prepare('SELECT raw_eml_key FROM messages WHERE id = :id AND owner_id = :owner_id LIMIT 1 FOR UPDATE');
+            $msgStmt = $this->pdo->prepare('SELECT raw_eml_key, raw_eml_size FROM messages WHERE id = :id AND owner_id = :owner_id LIMIT 1 FOR UPDATE');
             $msgStmt->execute(['id' => $messageId, 'owner_id' => $ownerId]);
             $msg = $msgStmt->fetch();
             if (!is_array($msg)) {
@@ -266,18 +269,23 @@ final class MessageRepository
             }
 
             $keys = [];
+            $freedBytes = 0;
             if ($msg['raw_eml_key'] !== null) {
                 $keys[] = (string) $msg['raw_eml_key'];
+                $freedBytes += max(0, (int) $msg['raw_eml_size']);
             }
 
-            $attStmt = $this->pdo->prepare('SELECT storage_key FROM message_attachments WHERE message_id = :id');
+            $attStmt = $this->pdo->prepare('SELECT storage_key, size_bytes FROM message_attachments WHERE message_id = :id');
             $attStmt->execute(['id' => $messageId]);
-            foreach ($attStmt->fetchAll(PDO::FETCH_COLUMN) as $k) {
-                $keys[] = (string) $k;
+            foreach ($attStmt->fetchAll() as $attRow) {
+                $keys[] = (string) $attRow['storage_key'];
+                $freedBytes += max(0, (int) $attRow['size_bytes']);
             }
 
             $del = $this->pdo->prepare('DELETE FROM messages WHERE id = :id AND owner_id = :owner_id');
             $del->execute(['id' => $messageId, 'owner_id' => $ownerId]);
+
+            (new StorageQuotaService($this->pdo, ''))->subtractCommittedBytes($freedBytes);
 
             $this->pdo->commit();
             return $keys;
@@ -327,10 +335,42 @@ final class MessageRepository
     /**
      * @return array<string, mixed>
      */
-    public function getSystemStatus(int $ownerId, FileStorage $storage): array
-    {
-        $usedBytes = $storage->getUsedBytes();
+    public function getSystemStatus(
+        int $ownerId,
+        FileStorage $storage,
+        ?PolicyService $policyService = null,
+        ?StorageMetricsService $metricsService = null,
+    ): array {
+        $usedBytes = $metricsService !== null
+            ? $metricsService->getFastUsedBytes($this->pdo, $storage)
+            : $storage->getUsedBytes();
+
+        $warningPct = 80;
+        $criticalPct = 95;
         $maxBytes = $storage->getMaxStorageBytes();
+        if ($policyService !== null) {
+            $policy = $policyService->getEffectivePolicy();
+            $storagePol = is_array($policy['storage'] ?? null) ? $policy['storage'] : [];
+            if (isset($storagePol['quotaBytes']) && is_int($storagePol['quotaBytes']) && $storagePol['quotaBytes'] > 0) {
+                $maxBytes = $storagePol['quotaBytes'];
+            }
+            if (isset($storagePol['warningThresholdPercent']) && is_int($storagePol['warningThresholdPercent'])) {
+                $warningPct = $storagePol['warningThresholdPercent'];
+            }
+            if (isset($storagePol['criticalThresholdPercent']) && is_int($storagePol['criticalThresholdPercent'])) {
+                $criticalPct = $storagePol['criticalThresholdPercent'];
+            }
+        }
+
+        $usagePct = $maxBytes > 0 ? round(($usedBytes / $maxBytes) * 100, 2) : 0.0;
+        $quotaStatus = 'ok';
+        if ($maxBytes > 0 && $usedBytes >= $maxBytes) {
+            $quotaStatus = 'exceeded';
+        } elseif ($usagePct >= $criticalPct) {
+            $quotaStatus = 'critical';
+        } elseif ($usagePct >= $warningPct) {
+            $quotaStatus = 'warning';
+        }
 
         $addrStats = $this->pdo->prepare(
             'SELECT
@@ -353,8 +393,12 @@ final class MessageRepository
         return [
             'storageUsedBytes' => $usedBytes,
             'storageLimitBytes' => $maxBytes,
-            'storageQuotaNearLimit' => $maxBytes > 0 ? ($usedBytes / $maxBytes) >= 0.9 : false,
-            'storageQuotaExceeded' => $usedBytes >= $maxBytes,
+            'storageWarningThresholdPercent' => $warningPct,
+            'storageCriticalThresholdPercent' => $criticalPct,
+            'storageUsagePercent' => $usagePct,
+            'storageQuotaStatus' => $quotaStatus,
+            'storageQuotaNearLimit' => $usagePct >= $warningPct,
+            'storageQuotaExceeded' => $maxBytes > 0 ? $usedBytes >= $maxBytes : false,
             'totalAddresses' => (int) ($a['total_addresses'] ?? 0),
             'activeAddresses' => (int) ($a['active_addresses'] ?? 0),
             'totalMessages' => (int) ($m['total_messages'] ?? 0),

@@ -26,12 +26,29 @@ final class MimeParserAdapter
         'image/webp',
     ];
 
+    private const DANGEROUS_MIMES = [
+        'application/x-dosexec',
+        'application/x-msdownload',
+        'application/x-executable',
+        'application/x-sh',
+        'application/javascript',
+        'text/javascript',
+        'application/vnd.microsoft.portable-executable',
+    ];
+
+    /**
+     * @param list<string> $allowedExtensions
+     * @param list<string> $deniedExtensions
+     */
     public function __construct(
         private readonly int $maxMessageBytes = 10_485_760,
         private readonly int $maxAttachmentBytes = 2_097_152,
         private readonly int $maxAttachmentsPerMessage = 20,
         private readonly int $maxMimeParts = 100,
         private readonly int $maxMimeDepth = 12,
+        private readonly string $attachmentMode = 'allow_safe',
+        private readonly array $allowedExtensions = [],
+        private readonly array $deniedExtensions = [],
     ) {
     }
 
@@ -134,6 +151,12 @@ final class MimeParserAdapter
                 }
             }
 
+            $policyReason = $this->checkAttachmentPolicy($filename, $detectedMime);
+            if ($policyReason !== null) {
+                $warnings[] = $policyReason;
+                continue;
+            }
+
             $contentId = $part->getContentId();
             if ($contentId !== null) {
                 $contentId = trim($contentId, "<> \t\r\n");
@@ -205,6 +228,35 @@ final class MimeParserAdapter
         }
 
         return implode($plain ? "\n\n" : "\n", $chunks);
+    }
+
+    private function checkAttachmentPolicy(string $filename, string $detectedMime): ?string
+    {
+        $ext = strtolower(pathinfo($filename, PATHINFO_EXTENSION));
+        if ($this->attachmentMode === 'block_all') {
+            return sprintf('Blocked attachment "%s" by mail policy (attachments disabled).', $filename);
+        }
+
+        if ($this->attachmentMode === 'allowlist') {
+            if ($ext === '' || !in_array($ext, $this->allowedExtensions, true)) {
+                return sprintf('Blocked attachment "%s" because extension ".%s" is not in the mail allowlist.', $filename, $ext !== '' ? $ext : 'none');
+            }
+            if (in_array($detectedMime, self::DANGEROUS_MIMES, true)) {
+                return sprintf('Blocked attachment "%s" due to dangerous executable content type (%s).', $filename, $detectedMime);
+            }
+            return null;
+        }
+
+        if ($this->attachmentMode === 'denylist' || $this->attachmentMode === 'allow_safe') {
+            if ($ext !== '' && in_array($ext, $this->deniedExtensions, true)) {
+                return sprintf('Blocked attachment "%s" by mail policy (denied extension ".%s").', $filename, $ext);
+            }
+            if (in_array($detectedMime, self::DANGEROUS_MIMES, true)) {
+                return sprintf('Blocked attachment "%s" due to dangerous executable content type (%s).', $filename, $detectedMime);
+            }
+        }
+
+        return null;
     }
 
     /**

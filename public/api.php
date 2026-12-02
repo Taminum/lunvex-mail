@@ -5,23 +5,36 @@ declare(strict_types=1);
 require_once dirname(__DIR__) . '/vendor/autoload.php';
 
 use LunvexMail\Address\AddressRepository;
+use LunvexMail\Admin\AuditLogService;
+use LunvexMail\Admin\EventLogger;
+use LunvexMail\Admin\PolicyService;
 use LunvexMail\Auth\OwnerAuthService;
 use LunvexMail\Bootstrap;
 use LunvexMail\Http\ApiRouter;
 use LunvexMail\Http\JsonResponse;
 use LunvexMail\Mail\MessageRepository;
+use LunvexMail\Storage\StorageMetricsService;
 
 try {
     $config = Bootstrap::loadConfig();
     $pdo = Bootstrap::createAppPdo($config);
     $storage = Bootstrap::createStorage($config);
     $auth = new OwnerAuthService($pdo, $config);
+    $audit = new AuditLogService($pdo);
+    $events = new EventLogger($pdo);
+    $policyService = new PolicyService($pdo, $config, $audit, $events);
+    $metricsService = new StorageMetricsService($config);
     $router = new ApiRouter(
         $config,
         $auth,
         new AddressRepository($pdo),
         new MessageRepository($pdo),
         $storage,
+        $policyService,
+        $metricsService,
+        $audit,
+        $events,
+        $pdo,
     );
 
     $method = (string) ($_SERVER['REQUEST_METHOD'] ?? 'GET');

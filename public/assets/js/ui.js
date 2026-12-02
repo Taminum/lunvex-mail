@@ -270,6 +270,8 @@ export function renderWorkspaceShell(root, state) {
                     </div>
                 </section>
             </main>
+
+            <main class="admin-workspace" id="admin-workspace" hidden></main>
         </div>
 
         <!-- Settings & Account Popover -->
@@ -498,11 +500,16 @@ export function renderAddressesPane(state) {
             used: formatBytes(s.storageUsedBytes),
             limit: formatBytes(s.storageLimitBytes),
         });
-        footerEl.classList.toggle('is-warning', Boolean(s.storageQuotaNearLimit || s.storageQuotaExceeded));
+        const isDanger = s.storageQuotaStatus === 'critical' || s.storageQuotaStatus === 'exceeded' || Boolean(s.storageQuotaExceeded);
+        const isWarn = !isDanger && (s.storageQuotaStatus === 'warning' || Boolean(s.storageQuotaNearLimit));
+        footerEl.classList.toggle('is-danger', isDanger);
+        footerEl.classList.toggle('is-warning', isWarn);
         if (s.storageQuotaExceeded) {
             footerEl.title = t('rail.storageExceeded');
-        } else if (s.storageQuotaNearLimit) {
+        } else if (isWarn || isDanger) {
             footerEl.title = t('rail.storageNearLimit');
+        } else {
+            footerEl.title = '';
         }
     }
 

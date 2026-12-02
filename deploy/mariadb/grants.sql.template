@@ -17,6 +17,10 @@ GRANT SELECT ON lunvex_mail.mail_domains TO 'lunvex_ingest'@'127.0.0.1';
 GRANT SELECT ON lunvex_mail.mail_addresses TO 'lunvex_ingest'@'127.0.0.1';
 GRANT SELECT, INSERT ON lunvex_mail.messages TO 'lunvex_ingest'@'127.0.0.1';
 GRANT INSERT ON lunvex_mail.message_attachments TO 'lunvex_ingest'@'127.0.0.1';
+GRANT SELECT ON lunvex_mail.system_policies TO 'lunvex_ingest'@'127.0.0.1';
+GRANT SELECT, INSERT, UPDATE, DELETE ON lunvex_mail.storage_usage_counters TO 'lunvex_ingest'@'127.0.0.1';
+GRANT SELECT, INSERT, UPDATE, DELETE ON lunvex_mail.storage_reservations TO 'lunvex_ingest'@'127.0.0.1';
+GRANT INSERT ON lunvex_mail.system_events TO 'lunvex_ingest'@'127.0.0.1';
 
 -- 3. Postfix RCPT TO verification user (read-only on active recipient view only;
 -- apply after running bin/migrate.php or migrations/001_initial_schema.sql so the view exists)

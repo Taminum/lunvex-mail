@@ -5,8 +5,11 @@ declare(strict_types=1);
 namespace LunvexMail\Mail;
 
 use LunvexMail\Address\AddressValidator;
+use LunvexMail\Admin\EventLogger;
+use LunvexMail\Admin\PolicyService;
 use LunvexMail\Config\AppConfig;
 use LunvexMail\Storage\FileStorage;
+use LunvexMail\Storage\StorageQuotaService;
 use PDO;
 use Throwable;
 
@@ -29,6 +32,9 @@ final class DeliveryService
         private readonly HtmlSanitizerService $htmlSanitizer,
         private readonly OtpExtractor $otpExtractor,
         private readonly MessageClassifier $classifier,
+        private readonly ?PolicyService $policyService = null,
+        private readonly ?StorageQuotaService $quotaService = null,
+        private readonly ?EventLogger $eventLogger = null,
     ) {
     }
 
@@ -46,6 +52,42 @@ final class DeliveryService
         $preCheck = $this->findActiveRecipient($recipient, false);
         if ($preCheck === null) {
             return ['status' => self::STATUS_REJECTED_RECIPIENT, 'messageId' => null, 'reason' => 'Unknown, paused, or expired recipient'];
+        }
+
+        $policy = $this->policyService?->getEffectivePolicy();
+        $mailPolicy = is_array($policy['mail'] ?? null) ? $policy['mail'] : [];
+        $storagePolicy = is_array($policy['storage'] ?? null) ? $policy['storage'] : [];
+
+        $effectiveStoreRawEml = array_key_exists('storeRawEml', $mailPolicy)
+            ? (bool) $mailPolicy['storeRawEml']
+            : $this->config->storeRawEml;
+        $effectiveQuotaBytes = isset($storagePolicy['quotaBytes']) && is_int($storagePolicy['quotaBytes'])
+            ? $storagePolicy['quotaBytes']
+            : $this->config->maxStorageBytes;
+        $effectiveReserveBytes = isset($storagePolicy['diskReserveBytes']) && is_int($storagePolicy['diskReserveBytes'])
+            ? $storagePolicy['diskReserveBytes']
+            : $this->config->diskReserveBytes;
+
+        $normalizedEnvSender = mb_substr(strtolower(trim($envelopeSender)), 0, 320);
+        $rateLimitExceeded = $this->checkHourlyInboundRateLimits(
+            $preCheck['owner_id'],
+            $recipient,
+            $normalizedEnvSender,
+            (int) ($mailPolicy['maxMessagesPerHourPerRecipient'] ?? 0),
+            (int) ($mailPolicy['maxMessagesPerHourPerSender'] ?? 0)
+        );
+        $rateAction = (string) ($mailPolicy['rateLimitAction'] ?? 'quarantine');
+        if ($rateLimitExceeded !== null) {
+            $this->eventLogger?->log(
+                EventLogger::CHANNEL_INGEST,
+                EventLogger::SEVERITY_WARNING,
+                'INGEST_RATE_LIMIT',
+                $rateLimitExceeded,
+                ['recipient' => $recipient, 'envelopeSender' => $normalizedEnvSender, 'action' => $rateAction]
+            );
+            if ($rateAction === 'tempfail') {
+                return ['status' => self::STATUS_QUOTA_EXCEEDED, 'messageId' => null, 'reason' => $rateLimitExceeded];
+            }
         }
 
         $parsed = $this->mimeParser->parse($rawEml);
@@ -67,12 +109,27 @@ final class DeliveryService
         // Compute storage bytes required
         $rawEmlSize = strlen($rawEml);
         $rawEmlSha256 = hash('sha256', $rawEml);
-        $neededBytes = $this->config->storeRawEml ? $rawEmlSize : 0;
+        $neededBytes = $effectiveStoreRawEml ? $rawEmlSize : 0;
         foreach ($parsed->attachments as $att) {
             $neededBytes += $att->sizeBytes;
         }
 
-        if (!$this->storage->hasCapacityFor($neededBytes)) {
+        $reservationToken = null;
+        if ($this->quotaService !== null) {
+            $res = $this->quotaService->reserveForIngest($neededBytes, $effectiveQuotaBytes, $effectiveReserveBytes);
+            if (!$res['ok']) {
+                $reason = (string) ($res['reason'] ?? 'Storage quota exceeded');
+                $this->eventLogger?->log(
+                    EventLogger::CHANNEL_INGEST,
+                    EventLogger::SEVERITY_WARNING,
+                    'INGEST_QUOTA_TEMPFAIL',
+                    $reason,
+                    ['recipient' => $recipient, 'neededBytes' => $neededBytes, 'quotaBytes' => $effectiveQuotaBytes]
+                );
+                return ['status' => self::STATUS_QUOTA_EXCEEDED, 'messageId' => null, 'reason' => $reason];
+            }
+            $reservationToken = $res['token'];
+        } elseif (!$this->storage->hasCapacityFor($neededBytes)) {
             return ['status' => self::STATUS_QUOTA_EXCEEDED, 'messageId' => null, 'reason' => 'Storage quota exceeded'];
         }
 
@@ -84,7 +141,7 @@ final class DeliveryService
 
         try {
             $rawEmlKey = null;
-            if ($this->config->storeRawEml) {
+            if ($effectiveStoreRawEml) {
                 $stagedEml = $this->storage->stageBytes('eml', 'eml', $rawEml);
                 $stagedFiles[] = $stagedEml;
                 $rawEmlKey = $stagedEml['targetKey'];
@@ -114,6 +171,7 @@ final class DeliveryService
             if ($lockedTarget === null) {
                 $this->pdo->rollBack();
                 $this->cleanupStaged($stagedFiles);
+                $this->quotaService?->releaseReservation($reservationToken);
                 return ['status' => self::STATUS_REJECTED_RECIPIENT, 'messageId' => null, 'reason' => 'Recipient became inactive before commit'];
             }
 
@@ -128,6 +186,7 @@ final class DeliveryService
             if ($existingId !== false) {
                 $this->pdo->rollBack();
                 $this->cleanupStaged($stagedFiles);
+                $this->quotaService?->releaseReservation($reservationToken);
                 return ['status' => self::STATUS_DUPLICATE, 'messageId' => (int) $existingId, 'reason' => 'Duplicate delivery'];
             }
 
@@ -137,8 +196,12 @@ final class DeliveryService
                 $promotedKeys[] = $staged['targetKey'];
             }
 
-            $warningsJson = $parsed->attachmentWarnings !== []
-                ? json_encode($parsed->attachmentWarnings, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)
+            $warnings = $parsed->attachmentWarnings;
+            if ($rateLimitExceeded !== null && $rateAction === 'quarantine') {
+                $warnings[] = $rateLimitExceeded;
+            }
+            $warningsJson = $warnings !== []
+                ? json_encode(array_values(array_unique($warnings)), JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)
                 : null;
 
             $insertMsg = $this->pdo->prepare(
@@ -215,19 +278,63 @@ final class DeliveryService
                 }
             }
 
+            $this->quotaService?->commitReservation($reservationToken, $neededBytes);
             $this->pdo->commit();
+
+            if ($parsed->attachmentWarnings !== []) {
+                $this->eventLogger?->log(
+                    EventLogger::CHANNEL_INGEST,
+                    EventLogger::SEVERITY_WARNING,
+                    'INGEST_ATTACHMENT_WARNINGS',
+                    implode('; ', array_slice($parsed->attachmentWarnings, 0, 3)),
+                    ['recipient' => $recipient, 'messageId' => $messageId]
+                );
+            }
 
             return ['status' => self::STATUS_DELIVERED, 'messageId' => $messageId, 'reason' => 'Delivered'];
         } catch (Throwable $e) {
             if ($this->pdo->inTransaction()) {
                 $this->pdo->rollBack();
             }
+            $this->quotaService?->releaseReservation($reservationToken);
             $this->cleanupStaged($stagedFiles);
             foreach ($promotedKeys as $key) {
                 $this->storage->deleteByKey($key);
             }
             throw $e;
         }
+    }
+
+    private function checkHourlyInboundRateLimits(
+        int $ownerId,
+        string $recipient,
+        string $envelopeSender,
+        int $maxPerRecipient,
+        int $maxPerSender,
+    ): ?string {
+        if ($maxPerRecipient > 0) {
+            $stmt = $this->pdo->prepare(
+                'SELECT COUNT(*) FROM messages
+                 WHERE owner_id = :owner_id AND envelope_recipient = :rcpt AND received_at >= DATE_SUB(UTC_TIMESTAMP(6), INTERVAL 1 HOUR)'
+            );
+            $stmt->execute(['owner_id' => $ownerId, 'rcpt' => $recipient]);
+            if ((int) $stmt->fetchColumn() >= $maxPerRecipient) {
+                return sprintf('Recipient hourly rate limit (%d/hr) exceeded for %s.', $maxPerRecipient, $recipient);
+            }
+        }
+
+        if ($maxPerSender > 0 && $envelopeSender !== '') {
+            $stmt = $this->pdo->prepare(
+                'SELECT COUNT(*) FROM messages
+                 WHERE owner_id = :owner_id AND envelope_sender = :sender AND received_at >= DATE_SUB(UTC_TIMESTAMP(6), INTERVAL 1 HOUR)'
+            );
+            $stmt->execute(['owner_id' => $ownerId, 'sender' => $envelopeSender]);
+            if ((int) $stmt->fetchColumn() >= $maxPerSender) {
+                return sprintf('Sender hourly rate limit (%d/hr) exceeded for %s.', $maxPerSender, $envelopeSender);
+            }
+        }
+
+        return null;
     }
 
     /**

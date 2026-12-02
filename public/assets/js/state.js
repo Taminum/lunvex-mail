@@ -37,8 +37,19 @@ export function createInitialState() {
     return {
         authenticated: false,
         username: '',
+        appVersion: '',
         primaryDomain: 'example.test',
         allowRandomAddressGeneration: true,
+        enabledTtlPresets: ['10m', '1h', '24h', '7d', 'never'],
+        view: 'inbox', // 'inbox' | 'admin'
+        adminTab: 'overview',
+        adminData: {
+            loading: false,
+            error: null,
+            overview: null,
+            policy: null,
+            storage: null,
+        },
         settings: {
             locale: loadUiPref(UI_PREF_LOCALE, 'en'),
             theme: loadUiPref(UI_PREF_THEME, 'dark'),
@@ -102,6 +113,15 @@ export const PREF_KEYS = {
 export function resetPrivateSessionState(state) {
     state.authenticated = false;
     state.username = '';
+    state.view = 'inbox';
+    state.adminTab = 'overview';
+    state.adminData = {
+        loading: false,
+        error: null,
+        overview: null,
+        policy: null,
+        storage: null,
+    };
     state.selectedScope = 'all';
     state.selectedMessageId = null;
     state.selectedMessageDetail = null;

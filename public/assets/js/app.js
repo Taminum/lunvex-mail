@@ -1,6 +1,7 @@
 /* Main application controller for Lunvex Mail */
 
 import { api, ApiError, setCsrfToken, setLoginCsrfToken } from '/assets/js/api.js';
+import { ADMIN_TABS, renderAdminWorkspace } from '/assets/js/admin.js';
 import { getLocale, setLocale, t } from '/assets/js/i18n.js';
 import { copyToClipboard, notifyNewMessages, showToast } from '/assets/js/notifications.js';
 import {
@@ -176,11 +177,73 @@ async function boot() {
     }
 }
 
+function applyWorkspaceViewUi() {
+    const ws = document.getElementById('workspace');
+    const adminWs = document.getElementById('admin-workspace');
+    const isAdmin = state.view === 'admin';
+    if (ws) ws.hidden = isAdmin;
+    if (adminWs) adminWs.hidden = !isAdmin;
+    if (isAdmin) {
+        renderAdminWorkspace(adminWs, state);
+    }
+}
+
+async function openAdminView(tab = null, updateHash = true) {
+    state.view = 'admin';
+    if (tab && ADMIN_TABS.some((x) => x.id === tab)) {
+        state.adminTab = tab;
+    }
+    if (updateHash) {
+        const desiredHash = `#admin/${state.adminTab}`;
+        if (window.location.hash !== desiredHash) {
+            window.location.hash = desiredHash;
+        }
+    }
+    applyWorkspaceViewUi();
+    await loadAdminData();
+}
+
+async function returnToInboxView(updateHash = true) {
+    state.view = 'inbox';
+    if (updateHash && window.location.hash.startsWith('#admin')) {
+        history.replaceState(null, '', window.location.pathname + window.location.search);
+    }
+    applyWorkspaceViewUi();
+    await refreshAll({ isPoll: false });
+}
+
+async function loadAdminData() {
+    if (!state.authenticated) return;
+    state.adminData = { ...state.adminData, loading: true, error: null };
+    applyWorkspaceViewUi();
+    try {
+        const [ov, pol] = await Promise.all([api.adminOverview(), api.adminGetPolicy()]);
+        state.adminData = {
+            loading: false,
+            error: null,
+            overview: ov,
+            policy: pol.policy || ov.policy || null,
+            storage: pol.storage || ov.storage || null,
+        };
+    } catch (err) {
+        state.adminData = {
+            ...state.adminData,
+            loading: false,
+            error: translateApiError(err),
+        };
+    }
+    applyWorkspaceViewUi();
+}
+
 function hydrateAuthenticatedSession(session) {
     state.authenticated = true;
     state.username = session.username || 'owner';
+    state.appVersion = session.appVersion || '';
     state.primaryDomain = session.primaryDomain || 'example.test';
     state.allowRandomAddressGeneration = session.allowRandomAddressGeneration !== false;
+    if (Array.isArray(session.enabledTtlPresets) && session.enabledTtlPresets.length > 0) {
+        state.enabledTtlPresets = session.enabledTtlPresets;
+    }
     setCsrfToken(session.csrfToken || '');
 
     if (session.settings) {
@@ -188,7 +251,7 @@ function hydrateAuthenticatedSession(session) {
         applyLocale(state.settings.locale);
         applyTheme(state.settings.theme);
         applyReaderWidth(state.settings.readerWidth);
-        state.uiRefs.createTtl = state.settings.defaultTtl || '24h';
+        state.uiRefs.createTtl = session.defaultTtlPreset || state.settings.defaultTtl || '24h';
     }
 }
 
@@ -235,7 +298,15 @@ async function enterAuthenticatedWorkspace() {
     renderWorkspaceShell(root, state);
     bindWorkspaceEvents();
     setMobileView(state.mobileView, false);
-    await refreshAll({ isPoll: false });
+    const hash = window.location.hash || '';
+    if (hash.startsWith('#admin')) {
+        const seg = hash.replace(/^#admin\/?/, '').split('/')[0] || 'overview';
+        await openAdminView(ADMIN_TABS.some((x) => x.id === seg) ? seg : 'overview', false);
+        await refreshAll({ isPoll: true });
+    } else {
+        applyWorkspaceViewUi();
+        await refreshAll({ isPoll: false });
+    }
     startPolling();
 }
 
@@ -463,6 +534,7 @@ function openSettingsPopover(anchorEl) {
             <span class="toggle-pill" aria-hidden="true"></span>
         </button>
         <div class="popover-divider"></div>
+        <button type="button" class="menu-action" id="menu-admin-btn">${iconSvg('sliders-horizontal', 'icon-sm')}<span>${escapeHtml(t('admin.menuLabel'))}</span></button>
         <button type="button" class="menu-action" id="menu-change-pw-btn">${iconSvg('key-round', 'icon-sm')}<span>${escapeHtml(t('auth.changePassword'))}</span></button>
         <button type="button" class="menu-action is-danger" id="menu-logout-btn">${iconSvg('log-out', 'icon-sm')}<span>${escapeHtml(t('auth.logout'))}</span></button>
     `;
@@ -631,6 +703,13 @@ function getCommands() {
                 if (btn) openSettingsPopover(btn);
             },
         },
+        {
+            id: 'admin',
+            label: t('commands.openAdmin'),
+            shortcut: '',
+            icon: 'sliders-horizontal',
+            run: () => openAdminView('overview'),
+        },
     ];
 }
 
@@ -666,6 +745,7 @@ async function updateOwnerSetting(patch) {
             renderAddressesPane(state);
             renderListPane(state);
             renderReaderPane(state, resolveTheme(state.settings.theme), state.selectedMessageDetail?._hydratedHtml || null);
+            applyWorkspaceViewUi();
         }
         showToast(t('settings.savedToast'));
     } catch (err) {
@@ -689,6 +769,11 @@ async function handleQuickRandomCreate() {
 }
 
 async function selectScope(scope) {
+    if (state.view === 'admin') {
+        state.view = 'inbox';
+        history.replaceState(null, '', window.location.pathname + window.location.search);
+        applyWorkspaceViewUi();
+    }
     state.selectedScope = scope;
     state.filters.page = 1;
     state.selectedMessageId = null;
@@ -950,6 +1035,53 @@ document.addEventListener('click', async (e) => {
         return;
     }
 
+    if (target.closest('#menu-admin-btn')) {
+        closeAllPopovers();
+        await openAdminView(state.adminTab || 'overview');
+        return;
+    }
+
+    if (target.closest('#admin-back-btn')) {
+        await returnToInboxView();
+        return;
+    }
+
+    if (target.closest('#admin-refresh-btn')) {
+        await loadAdminData();
+        return;
+    }
+
+    const adminTabBtn = target.closest('[data-admin-tab]');
+    if (adminTabBtn) {
+        await openAdminView(adminTabBtn.dataset.adminTab);
+        return;
+    }
+
+    const quotaPresetBtn = target.closest('[data-quota-preset-gib]');
+    if (quotaPresetBtn) {
+        const valInput = document.getElementById('admin-quota-val');
+        const unitSelect = document.getElementById('admin-quota-unit');
+        if (valInput) valInput.value = quotaPresetBtn.dataset.quotaPresetGib;
+        if (unitSelect) unitSelect.value = 'gib';
+        document.querySelectorAll('[data-quota-preset-gib]').forEach((b) => {
+            b.classList.toggle('is-active', b === quotaPresetBtn);
+        });
+        return;
+    }
+
+    if (target.closest('#admin-recalc-storage-btn')) {
+        try {
+            const res = await api.adminRecalculateStorage();
+            state.adminData = { ...state.adminData, storage: res.storage, policy: res.policy || state.adminData.policy, error: null };
+            showToast(t('admin.storage.recalculatedToast'));
+            applyWorkspaceViewUi();
+            await refreshAll({ isPoll: true });
+        } catch (err) {
+            showToast(translateApiError(err));
+        }
+        return;
+    }
+
     if (target.closest('#menu-change-pw-btn')) {
         closeAllPopovers();
         document.getElementById('password-modal').hidden = false;
@@ -1170,6 +1302,100 @@ document.addEventListener('click', async (e) => {
 document.addEventListener('change', async (e) => {
     if (e.target.id === 'settings-default-ttl') {
         await updateOwnerSetting({ defaultTtl: e.target.value });
+    }
+});
+
+document.addEventListener('submit', async (e) => {
+    if (e.target.id === 'admin-storage-form') {
+        e.preventDefault();
+        const rawVal = Number(document.getElementById('admin-quota-val')?.value || 0);
+        const unit = document.getElementById('admin-quota-unit')?.value || 'gib';
+        const multiplier = unit === 'gib' ? 1024 * 1024 * 1024 : 1024 * 1024;
+        const quotaBytes = Math.round(rawVal * multiplier);
+        const warningThresholdPercent = Number(document.getElementById('admin-warn-pct')?.value || 80);
+        const criticalThresholdPercent = Number(document.getElementById('admin-crit-pct')?.value || 95);
+        const diskReserveBytes = Math.round(Number(document.getElementById('admin-disk-reserve')?.value || 0) * 1024 * 1024);
+
+        try {
+            const res = await api.adminUpdateStoragePolicy({
+                quotaBytes,
+                warningThresholdPercent,
+                criticalThresholdPercent,
+                diskReserveBytes,
+            });
+            state.adminData = {
+                ...state.adminData,
+                error: null,
+                policy: res.policy,
+                storage: res.storage,
+                overview: state.adminData.overview ? { ...state.adminData.overview, policy: res.policy, storage: res.storage } : null,
+            };
+            showToast(t('admin.saved'));
+            applyWorkspaceViewUi();
+            await refreshAll({ isPoll: true });
+        } catch (err) {
+            state.adminData = { ...state.adminData, error: translateApiError(err) };
+            applyWorkspaceViewUi();
+            showToast(translateApiError(err));
+        }
+        return;
+    }
+
+    if (e.target.id === 'admin-mail-form') {
+        e.preventDefault();
+        const maxMessageBytes = Math.round(Number(document.getElementById('admin-mail-max-msg')?.value || 10240) * 1024);
+        const maxAttachmentBytes = Math.round(Number(document.getElementById('admin-mail-max-att')?.value || 2048) * 1024);
+        const maxAttachmentsPerMessage = Number(document.getElementById('admin-mail-max-count')?.value || 20);
+        const maxMimeParts = Number(document.getElementById('admin-mail-max-parts')?.value || 100);
+        const maxMimeDepth = Number(document.getElementById('admin-mail-max-depth')?.value || 12);
+        const storeRawEml = Boolean(document.getElementById('admin-mail-store-eml')?.checked);
+        const attachmentMode = document.getElementById('admin-mail-att-mode')?.value || 'allow_safe';
+        const allowedExtensions = document.getElementById('admin-mail-allowed-ext')?.value || '';
+        const deniedExtensions = document.getElementById('admin-mail-denied-ext')?.value || '';
+        const maxMessagesPerHourPerRecipient = Number(document.getElementById('admin-mail-rate-rcpt')?.value || 0);
+        const maxMessagesPerHourPerSender = Number(document.getElementById('admin-mail-rate-sender')?.value || 0);
+        const rateLimitAction = document.getElementById('admin-mail-rate-action')?.value || 'quarantine';
+
+        try {
+            const res = await api.adminUpdateMailPolicy({
+                maxMessageBytes,
+                maxAttachmentBytes,
+                maxAttachmentsPerMessage,
+                maxMimeParts,
+                maxMimeDepth,
+                storeRawEml,
+                attachmentMode,
+                allowedExtensions,
+                deniedExtensions,
+                maxMessagesPerHourPerRecipient,
+                maxMessagesPerHourPerSender,
+                rateLimitAction,
+            });
+            state.adminData = {
+                ...state.adminData,
+                error: null,
+                policy: res.policy,
+                storage: res.storage,
+                overview: state.adminData.overview ? { ...state.adminData.overview, policy: res.policy } : null,
+            };
+            showToast(t('admin.saved'));
+            applyWorkspaceViewUi();
+        } catch (err) {
+            state.adminData = { ...state.adminData, error: translateApiError(err) };
+            applyWorkspaceViewUi();
+            showToast(translateApiError(err));
+        }
+    }
+});
+
+window.addEventListener('hashchange', async () => {
+    if (!state.authenticated) return;
+    const h = window.location.hash || '';
+    if (h.startsWith('#admin')) {
+        const seg = h.replace(/^#admin\/?/, '').split('/')[0] || 'overview';
+        await openAdminView(ADMIN_TABS.some((x) => x.id === seg) ? seg : 'overview', false);
+    } else if (state.view === 'admin') {
+        await returnToInboxView(false);
     }
 });
 

@@ -38,6 +38,8 @@ MAX_ATTACHMENTS_PER_MESSAGE=20
 MAX_MIME_PARTS=100
 MAX_MIME_DEPTH=12
 MAX_STORAGE_BYTES=536870912
+DISK_RESERVE_BYTES=67108864
+DISK_RESERVE_MIN_BYTES=16777216
 STORE_RAW_EML=true
 DEFAULT_TTL_PRESET=24h
 ALLOW_RANDOM_ADDRESS_GENERATION=true
@@ -63,6 +65,10 @@ GRANT SELECT ON ${DB_NAME:-lunvex_mail}.mail_domains TO '${INGEST_DB_USER:-lunve
 GRANT SELECT ON ${DB_NAME:-lunvex_mail}.mail_addresses TO '${INGEST_DB_USER:-lunvex_ingest}'@'%';
 GRANT SELECT, INSERT ON ${DB_NAME:-lunvex_mail}.messages TO '${INGEST_DB_USER:-lunvex_ingest}'@'%';
 GRANT INSERT ON ${DB_NAME:-lunvex_mail}.message_attachments TO '${INGEST_DB_USER:-lunvex_ingest}'@'%';
+GRANT SELECT ON ${DB_NAME:-lunvex_mail}.system_policies TO '${INGEST_DB_USER:-lunvex_ingest}'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON ${DB_NAME:-lunvex_mail}.storage_usage_counters TO '${INGEST_DB_USER:-lunvex_ingest}'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON ${DB_NAME:-lunvex_mail}.storage_reservations TO '${INGEST_DB_USER:-lunvex_ingest}'@'%';
+GRANT INSERT ON ${DB_NAME:-lunvex_mail}.system_events TO '${INGEST_DB_USER:-lunvex_ingest}'@'%';
 CREATE USER IF NOT EXISTS '${POSTFIX_DB_USER:-lunvex_postfix}'@'%' IDENTIFIED BY '${POSTFIX_DB_PASSWORD:-test-postfix-password}';
 GRANT SELECT ON ${DB_NAME:-lunvex_mail}.v_active_postfix_recipients TO '${POSTFIX_DB_USER:-lunvex_postfix}'@'%';
 FLUSH PRIVILEGES;

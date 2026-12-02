@@ -99,6 +99,12 @@ if ($config !== null && ($checkDb || $checkIngest)) {
             'messages' => 'BASE TABLE',
             'message_attachments' => 'BASE TABLE',
             'app_settings' => 'BASE TABLE',
+            'system_policies' => 'BASE TABLE',
+            'storage_usage_counters' => 'BASE TABLE',
+            'storage_reservations' => 'BASE TABLE',
+            'admin_audit_logs' => 'BASE TABLE',
+            'system_events' => 'BASE TABLE',
+            'collector_snapshots' => 'BASE TABLE',
             'v_active_postfix_recipients' => 'VIEW',
         ];
         $missingObjects = [];
@@ -151,10 +157,13 @@ if ($config !== null && $checkIngest) {
     try {
         $ingestPdo = Bootstrap::createIngestPdo($config);
         $ingestCount = (int) $ingestPdo->query('SELECT COUNT(*) FROM mail_domains')->fetchColumn();
+        $ingestPdo->query('SELECT COUNT(*) FROM system_policies')->fetchColumn();
+        $ingestPdo->query('SELECT committed_bytes FROM storage_usage_counters WHERE id = 1')->fetchColumn();
+        $ingestPdo->query('SELECT COUNT(*) FROM storage_reservations')->fetchColumn();
         $checks['ingestDb'] = ['ok' => true, 'visibleDomains' => $ingestCount];
     } catch (Throwable $e) {
         $checks['ingestDb'] = ['ok' => false, 'error' => $e->getMessage()];
-        $errors[] = 'Ingest DB connection failed: ' . $e->getMessage();
+        $errors[] = 'Ingest DB connection or privileges failed: ' . $e->getMessage();
     }
 }
 

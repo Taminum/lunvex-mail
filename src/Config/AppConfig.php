@@ -46,6 +46,14 @@ final readonly class AppConfig
         public int $sessionTtlSeconds,
         public bool $sessionCookieSecure,
         public string $sessionCookieSameSite,
+        public int $storageQuotaCeilingBytes = 0,
+        public int $diskReserveBytes = 134_217_728,
+        public int $diskReserveMinBytes = 0,
+        public int $mailMaxMessageCeilingBytes = 104_857_600,
+        public ?int $postfixMessageSizeLimitBytes = null,
+        public ?string $rcloneRemote = null,
+        public ?string $rcloneConfigPath = null,
+        public ?string $rspamdUrl = null,
     ) {
     }
 
@@ -73,6 +81,21 @@ final readonly class AppConfig
                 throw new RuntimeException(sprintf('Configuration key "%s" must be a positive integer.', $key));
             }
             return (int) $raw;
+        };
+
+        $toNonNegativeInt = static function (string $key, string $raw): int {
+            if (!ctype_digit($raw)) {
+                throw new RuntimeException(sprintf('Configuration key "%s" must be a non-negative integer.', $key));
+            }
+            return (int) $raw;
+        };
+
+        $optionalStr = static function (string $key) use ($envMap): ?string {
+            if (!array_key_exists($key, $envMap)) {
+                return null;
+            }
+            $val = trim($envMap[$key]);
+            return $val !== '' ? $val : null;
         };
 
         $sameSite = ucfirst(strtolower($get('SESSION_COOKIE_SAMESITE', 'Lax')));
@@ -118,6 +141,16 @@ final readonly class AppConfig
             sessionTtlSeconds: $toPositiveInt('SESSION_TTL_SECONDS', $get('SESSION_TTL_SECONDS', '86400')),
             sessionCookieSecure: $toBool($get('SESSION_COOKIE_SECURE', 'true')),
             sessionCookieSameSite: $sameSite,
+            storageQuotaCeilingBytes: $toNonNegativeInt('STORAGE_QUOTA_CEILING_BYTES', $get('STORAGE_QUOTA_CEILING_BYTES', '0')),
+            diskReserveBytes: $toNonNegativeInt('DISK_RESERVE_BYTES', $get('DISK_RESERVE_BYTES', '134217728')),
+            diskReserveMinBytes: $toNonNegativeInt('DISK_RESERVE_MIN_BYTES', $get('DISK_RESERVE_MIN_BYTES', '0')),
+            mailMaxMessageCeilingBytes: $toPositiveInt('MAIL_MAX_MESSAGE_CEILING_BYTES', $get('MAIL_MAX_MESSAGE_CEILING_BYTES', '104857600')),
+            postfixMessageSizeLimitBytes: ($rawPostfix = $optionalStr('POSTFIX_MESSAGE_SIZE_LIMIT')) !== null
+                ? $toPositiveInt('POSTFIX_MESSAGE_SIZE_LIMIT', $rawPostfix)
+                : null,
+            rcloneRemote: $optionalStr('RCLONE_REMOTE'),
+            rcloneConfigPath: $optionalStr('RCLONE_CONFIG'),
+            rspamdUrl: $optionalStr('RSPAMD_URL'),
         );
     }
 

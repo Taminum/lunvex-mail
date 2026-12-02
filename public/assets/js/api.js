@@ -90,6 +90,12 @@ export const api = {
     setMessageRead: (id, isRead) => request('POST', `/api/messages/${id}/read`, { isRead }),
     setMessagePinned: (id, isPinned) => request('POST', `/api/messages/${id}/pin`, { isPinned }),
     deleteMessage: (id) => request('DELETE', `/api/messages/${id}`),
+    adminOverview: () => request('GET', '/api/admin/overview'),
+    adminGetPolicy: () => request('GET', '/api/admin/policy'),
+    adminUpdateStoragePolicy: (payload) => request('PATCH', '/api/admin/policy/storage', payload),
+    adminRecalculateStorage: () => request('POST', '/api/admin/storage/recalculate', {}),
+    adminUpdateMailPolicy: (payload) => request('PATCH', '/api/admin/policy/mail', payload),
+    adminReauth: (password) => request('POST', '/api/admin/reauth', { password }),
     fetchInlineCidAsDataUrl: async (attachmentId, mimeType) => {
         const res = await fetch(`/api/attachments/${attachmentId}?inline=1`, {
             credentials: 'same-origin',

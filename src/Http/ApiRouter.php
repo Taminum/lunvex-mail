@@ -7,10 +7,16 @@ namespace LunvexMail\Http;
 use InvalidArgumentException;
 use LunvexMail\Address\AddressRepository;
 use LunvexMail\Address\TtlPreset;
+use LunvexMail\Admin\AuditLogService;
+use LunvexMail\Admin\EventLogger;
+use LunvexMail\Admin\PolicyService;
 use LunvexMail\Auth\OwnerAuthService;
 use LunvexMail\Config\AppConfig;
+use LunvexMail\Config\AppVersion;
 use LunvexMail\Mail\MessageRepository;
 use LunvexMail\Storage\FileStorage;
+use LunvexMail\Storage\StorageMetricsService;
+use PDO;
 use RuntimeException;
 
 /**
@@ -24,6 +30,11 @@ final class ApiRouter
         private readonly AddressRepository $addresses,
         private readonly MessageRepository $messages,
         private readonly FileStorage $storage,
+        private readonly ?PolicyService $policyService = null,
+        private readonly ?StorageMetricsService $metricsService = null,
+        private readonly ?AuditLogService $auditService = null,
+        private readonly ?EventLogger $eventLogger = null,
+        private readonly ?PDO $pdo = null,
     ) {
     }
 
@@ -100,8 +111,12 @@ final class ApiRouter
 
         if ($method === 'GET' && $path === '/api/system/status') {
             return JsonResponse::ok([
-                'status' => $this->messages->getSystemStatus($ownerId, $this->storage),
+                'status' => $this->messages->getSystemStatus($ownerId, $this->storage, $this->policyService, $this->metricsService),
             ]);
+        }
+
+        if (str_starts_with($path, '/api/admin/')) {
+            return $this->handleAdminRoute($method, $path, $ownerId, $query, $body, $clientIp);
         }
 
         if ($method === 'GET' && $path === '/api/addresses') {
@@ -112,12 +127,19 @@ final class ApiRouter
         }
 
         if ($method === 'POST' && $path === '/api/addresses') {
+            $effectivePolicy = $this->policyService?->getEffectivePolicy();
+            $retentionPolicy = is_array($effectivePolicy['retention'] ?? null) ? $effectivePolicy['retention'] : [];
+            $defaultTtl = (string) ($retentionPolicy['defaultTtlPreset'] ?? $this->config->defaultTtlPreset->value);
+            $allowRandom = array_key_exists('allowRandomAddresses', $retentionPolicy)
+                ? (bool) $retentionPolicy['allowRandomAddresses']
+                : $this->config->allowRandomAddressGeneration;
+
             $random = (bool) ($body['random'] ?? true);
             $localPart = isset($body['localPart']) ? (string) $body['localPart'] : null;
             $siteDomain = isset($body['siteDomain']) ? (string) $body['siteDomain'] : null;
-            $ttlRaw = (string) ($body['ttlPreset'] ?? $this->config->defaultTtlPreset->value);
+            $ttlRaw = (string) ($body['ttlPreset'] ?? $defaultTtl);
 
-            if ($random && !$this->config->allowRandomAddressGeneration) {
+            if ($random && !$allowRandom) {
                 return JsonResponse::error('RANDOM_DISABLED', 'Random address generation is disabled.', 403);
             }
 
@@ -341,12 +363,16 @@ final class ApiRouter
             ]);
         }
 
+        $effRet = $this->policyService?->getEffectivePolicy()['retention'] ?? [];
         return JsonResponse::ok([
             'authenticated' => true,
             'username' => $session['username'],
             'csrfToken' => $session['csrfToken'],
             'primaryDomain' => $this->config->primaryDomain,
-            'allowRandomAddressGeneration' => $this->config->allowRandomAddressGeneration,
+            'allowRandomAddressGeneration' => (bool) ($effRet['allowRandomAddresses'] ?? $this->config->allowRandomAddressGeneration),
+            'defaultTtlPreset' => (string) ($effRet['defaultTtlPreset'] ?? $this->config->defaultTtlPreset->value),
+            'enabledTtlPresets' => $effRet['enabledTtlPresets'] ?? ['10m', '1h', '24h', '7d', 'never'],
+            'appVersion' => AppVersion::VERSION,
             'settings' => $this->auth->getSettings($session['ownerId']),
         ]);
     }
@@ -384,13 +410,185 @@ final class ApiRouter
         $csrfToken = $this->auth->loginSession((int) $res['ownerId'], (string) $res['username']);
         unset($_SESSION['login_csrf']);
 
+        $effRet = $this->policyService?->getEffectivePolicy()['retention'] ?? [];
         return JsonResponse::ok([
             'authenticated' => true,
             'username' => $res['username'],
             'csrfToken' => $csrfToken,
             'primaryDomain' => $this->config->primaryDomain,
-            'allowRandomAddressGeneration' => $this->config->allowRandomAddressGeneration,
+            'allowRandomAddressGeneration' => (bool) ($effRet['allowRandomAddresses'] ?? $this->config->allowRandomAddressGeneration),
+            'defaultTtlPreset' => (string) ($effRet['defaultTtlPreset'] ?? $this->config->defaultTtlPreset->value),
+            'enabledTtlPresets' => $effRet['enabledTtlPresets'] ?? ['10m', '1h', '24h', '7d', 'never'],
+            'appVersion' => AppVersion::VERSION,
             'settings' => $this->auth->getSettings((int) $res['ownerId']),
         ]);
+    }
+
+    /**
+     * @param array<string, mixed> $query
+     * @param array<string, mixed> $body
+     */
+    private function handleAdminRoute(
+        string $method,
+        string $path,
+        int $ownerId,
+        array $query,
+        array $body,
+        string $clientIp,
+    ): JsonResponse {
+        if ($this->pdo === null || $this->policyService === null || $this->metricsService === null) {
+            return JsonResponse::error('ADMIN_UNAVAILABLE', 'Administration services are not initialized.', 503);
+        }
+
+        if ($method === 'POST' && $path === '/api/admin/reauth') {
+            $pw = (string) ($body['password'] ?? '');
+            if (!$this->auth->verifyPasswordForOwner($ownerId, $pw)) {
+                $this->eventLogger?->log(EventLogger::CHANNEL_AUTH, EventLogger::SEVERITY_WARNING, 'ADMIN_REAUTH_FAILED', 'Owner reauthentication failed.', ['clientIp' => $clientIp]);
+                return JsonResponse::error('REAUTH_FAILED', 'Password confirmation is incorrect.', 403);
+            }
+            $_SESSION['admin_reauth_at'] = time();
+            return JsonResponse::ok(['ok' => true, 'reauthExpiresInSeconds' => 300]);
+        }
+
+        if ($method === 'GET' && $path === '/api/admin/overview') {
+            $policy = $this->policyService->getEffectivePolicy();
+            $stPol = $policy['storage'];
+            $storageMetrics = $this->metricsService->measure(
+                $this->pdo,
+                $this->storage,
+                (int) $stPol['quotaBytes'],
+                (int) $stPol['warningThresholdPercent'],
+                (int) $stPol['criticalThresholdPercent'],
+                (int) $stPol['diskReserveBytes'],
+                false
+            );
+
+            $addrRow = $this->pdo->prepare(
+                'SELECT
+                    COUNT(*) AS total_addresses,
+                    SUM(CASE WHEN status = \'active\' AND (expires_at IS NULL OR expires_at > UTC_TIMESTAMP()) THEN 1 ELSE 0 END) AS active_addresses,
+                    SUM(CASE WHEN status = \'active\' AND expires_at IS NULL THEN 1 ELSE 0 END) AS permanent_addresses,
+                    SUM(CASE WHEN status = \'paused\' THEN 1 ELSE 0 END) AS paused_addresses,
+                    SUM(CASE WHEN status = \'active\' AND expires_at IS NOT NULL AND expires_at <= UTC_TIMESTAMP() THEN 1 ELSE 0 END) AS expired_addresses
+                 FROM mail_addresses WHERE owner_id = :owner_id AND status <> \'deleted\''
+            );
+            $addrRow->execute(['owner_id' => $ownerId]);
+            $a = $addrRow->fetch() ?: [];
+
+            $msgRow = $this->pdo->prepare(
+                'SELECT
+                    COUNT(*) AS total_messages,
+                    SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END) AS unread_messages,
+                    SUM(CASE WHEN is_pinned = 1 THEN 1 ELSE 0 END) AS pinned_messages,
+                    MAX(received_at) AS last_received_at
+                 FROM messages WHERE owner_id = :owner_id'
+            );
+            $msgRow->execute(['owner_id' => $ownerId]);
+            $m = $msgRow->fetch() ?: [];
+
+            return JsonResponse::ok([
+                'version' => AppVersion::VERSION,
+                'counts' => [
+                    'totalAddresses' => (int) ($a['total_addresses'] ?? 0),
+                    'activeAddresses' => (int) ($a['active_addresses'] ?? 0),
+                    'permanentAddresses' => (int) ($a['permanent_addresses'] ?? 0),
+                    'pausedAddresses' => (int) ($a['paused_addresses'] ?? 0),
+                    'expiredAddresses' => (int) ($a['expired_addresses'] ?? 0),
+                    'totalMessages' => (int) ($m['total_messages'] ?? 0),
+                    'unreadMessages' => (int) ($m['unread_messages'] ?? 0),
+                    'pinnedMessages' => (int) ($m['pinned_messages'] ?? 0),
+                    'spamMessages' => 0,
+                ],
+                'storage' => $storageMetrics,
+                'policy' => $policy,
+                'system' => [
+                    'phpVersion' => PHP_VERSION,
+                    'lastReceivedAtUtc' => $m['last_received_at'] !== null ? str_replace(' ', 'T', explode('.', (string) $m['last_received_at'])[0]) . 'Z' : null,
+                ],
+            ]);
+        }
+
+        if ($method === 'GET' && $path === '/api/admin/policy') {
+            $policy = $this->policyService->getEffectivePolicy();
+            $stPol = $policy['storage'];
+            $storageMetrics = $this->metricsService->measure(
+                $this->pdo,
+                $this->storage,
+                (int) $stPol['quotaBytes'],
+                (int) $stPol['warningThresholdPercent'],
+                (int) $stPol['criticalThresholdPercent'],
+                (int) $stPol['diskReserveBytes'],
+                false
+            );
+            return JsonResponse::ok([
+                'policy' => $policy,
+                'storage' => $storageMetrics,
+            ]);
+        }
+
+        if ($method === 'POST' && $path === '/api/admin/storage/recalculate') {
+            $policy = $this->policyService->getEffectivePolicy();
+            $stPol = $policy['storage'];
+            $storageMetrics = $this->metricsService->measure(
+                $this->pdo,
+                $this->storage,
+                (int) $stPol['quotaBytes'],
+                (int) $stPol['warningThresholdPercent'],
+                (int) $stPol['criticalThresholdPercent'],
+                (int) $stPol['diskReserveBytes'],
+                true
+            );
+            $this->auditService?->record($ownerId, 'storage.recalculate', 'storage', 'disk_scan', null, [
+                'usedBytes' => $storageMetrics['usedBytes'],
+                'diskUsedBytes' => $storageMetrics['diskUsedBytes'],
+                'localBackupsBytes' => $storageMetrics['localBackupsBytes'],
+            ], $clientIp);
+            return JsonResponse::ok([
+                'storage' => $storageMetrics,
+                'policy' => $policy,
+            ]);
+        }
+
+        if ($method === 'PATCH' && preg_match('#^/api/admin/policy/(storage|mail)$#', $path, $m) === 1) {
+            $section = $m[1];
+            try {
+                $updatedPolicy = $this->policyService->updateSection(
+                    $ownerId,
+                    $section,
+                    $body,
+                    $clientIp,
+                    $this->metricsService,
+                    $this->storage
+                );
+                $stPol = $updatedPolicy['storage'];
+                $storageMetrics = $this->metricsService->measure(
+                    $this->pdo,
+                    $this->storage,
+                    (int) $stPol['quotaBytes'],
+                    (int) $stPol['warningThresholdPercent'],
+                    (int) $stPol['criticalThresholdPercent'],
+                    (int) $stPol['diskReserveBytes'],
+                    false
+                );
+                return JsonResponse::ok([
+                    'policy' => $updatedPolicy,
+                    'storage' => $storageMetrics,
+                ]);
+            } catch (\InvalidArgumentException $e) {
+                return JsonResponse::error('INVALID_INPUT', $e->getMessage(), 422);
+            } catch (RuntimeException $e) {
+                if (in_array($e->getMessage(), ['QUOTA_BELOW_USED', 'QUOTA_ABOVE_CEILING', 'QUOTA_EXCEEDS_DISK'], true)) {
+                    $human = match ($e->getMessage()) {
+                        'QUOTA_BELOW_USED' => 'Storage quota cannot be set below currently used mail storage.',
+                        'QUOTA_ABOVE_CEILING' => 'Storage quota exceeds the immutable host ceiling configured in .env.',
+                        'QUOTA_EXCEEDS_DISK' => 'Storage quota exceeds available filesystem free space after preserving the OS reserve.',
+                    };
+                    return JsonResponse::error($e->getMessage(), $human, 422);
+                }
+                throw $e;
+            }
+        }
+
+        return JsonResponse::error('ROUTE_NOT_FOUND', 'Endpoint not found.', 404);
     }
 }

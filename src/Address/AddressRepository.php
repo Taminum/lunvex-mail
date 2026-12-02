@@ -6,6 +6,7 @@ namespace LunvexMail\Address;
 
 use DateTimeImmutable;
 use DateTimeZone;
+use LunvexMail\Storage\StorageQuotaService;
 use PDO;
 use RuntimeException;
 
@@ -244,12 +245,14 @@ final class AddressRepository
             );
             $tomb->execute(['addr' => $existing['fullAddress']]);
 
-            // Collect file keys for unpinned messages before deleting DB rows
-            $keys = $this->collectUnpinnedStorageKeys($addressId);
+            // Collect file keys and byte sizes for unpinned messages before deleting DB rows
+            [$keys, $freedBytes] = $this->collectUnpinnedStorageData($addressId);
 
             $delMsg = $this->pdo->prepare('DELETE FROM messages WHERE address_id = :id AND owner_id = :owner_id AND is_pinned = 0');
             $delMsg->execute(['id' => $addressId, 'owner_id' => $ownerId]);
             $deletedUnpinned = $delMsg->rowCount();
+
+            (new StorageQuotaService($this->pdo, ''))->subtractCommittedBytes($freedBytes);
 
             $pinnedStmt = $this->pdo->prepare('SELECT COUNT(*) FROM messages WHERE address_id = :id AND owner_id = :owner_id AND is_pinned = 1');
             $pinnedStmt->execute(['id' => $addressId, 'owner_id' => $ownerId]);
@@ -271,29 +274,32 @@ final class AddressRepository
     }
 
     /**
-     * @return list<string>
+     * @return array{0: list<string>, 1: int}
      */
-    private function collectUnpinnedStorageKeys(int $addressId): array
+    private function collectUnpinnedStorageData(int $addressId): array
     {
         $keys = [];
-        $emlStmt = $this->pdo->prepare('SELECT raw_eml_key FROM messages WHERE address_id = :id AND is_pinned = 0 AND raw_eml_key IS NOT NULL');
+        $freedBytes = 0;
+        $emlStmt = $this->pdo->prepare('SELECT raw_eml_key, raw_eml_size FROM messages WHERE address_id = :id AND is_pinned = 0 AND raw_eml_key IS NOT NULL');
         $emlStmt->execute(['id' => $addressId]);
-        foreach ($emlStmt->fetchAll(PDO::FETCH_COLUMN) as $k) {
-            $keys[] = (string) $k;
+        foreach ($emlStmt->fetchAll() as $row) {
+            $keys[] = (string) $row['raw_eml_key'];
+            $freedBytes += max(0, (int) $row['raw_eml_size']);
         }
 
         $attStmt = $this->pdo->prepare(
-            'SELECT ma.storage_key
+            'SELECT ma.storage_key, ma.size_bytes
              FROM message_attachments ma
              INNER JOIN messages m ON m.id = ma.message_id
              WHERE m.address_id = :id AND m.is_pinned = 0'
         );
         $attStmt->execute(['id' => $addressId]);
-        foreach ($attStmt->fetchAll(PDO::FETCH_COLUMN) as $k) {
-            $keys[] = (string) $k;
+        foreach ($attStmt->fetchAll() as $row) {
+            $keys[] = (string) $row['storage_key'];
+            $freedBytes += max(0, (int) $row['size_bytes']);
         }
 
-        return $keys;
+        return [$keys, $freedBytes];
     }
 
     private function pickUnusedRandomLocalPart(string $domain): string
