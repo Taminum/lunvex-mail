@@ -8,6 +8,7 @@ use LunvexMail\Address\AddressRepository;
 use LunvexMail\Admin\AuditLogService;
 use LunvexMail\Admin\EventLogger;
 use LunvexMail\Admin\PolicyService;
+use LunvexMail\Admin\SystemCollectorService;
 use LunvexMail\Auth\OwnerAuthService;
 use LunvexMail\Backup\BackupCoordinator;
 use LunvexMail\Backup\BackupService;
@@ -34,6 +35,7 @@ try {
     $rspamd = new RspamdAdapter($config);
     $spamFilter = new SpamFilterService($pdo, $rspamd);
     $retentionService = new RetentionService($pdo, $storage, $policyService, $events);
+    $collector = new SystemCollectorService($pdo, $config, Bootstrap::projectRoot(), $rspamd);
     $router = new ApiRouter(
         $config,
         $auth,
@@ -50,6 +52,7 @@ try {
         $spamFilter,
         $rspamd,
         $retentionService,
+        $collector,
     );
 
     $method = (string) ($_SERVER['REQUEST_METHOD'] ?? 'GET');

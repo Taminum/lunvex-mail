@@ -217,12 +217,15 @@ async function loadAdminData() {
     state.adminData = { ...state.adminData, loading: true, error: null };
     applyWorkspaceViewUi();
     try {
-        const [ov, pol, bk, antispam, retention] = await Promise.all([
+        const logsFilter = state.adminData?.logsFilter || {};
+        const [ov, pol, bk, antispam, retention, systemRes, logsRes] = await Promise.all([
             api.adminOverview(),
             api.adminGetPolicy(),
             api.adminGetBackups(),
             api.adminGetAntispam(),
             api.adminGetRetention(),
+            api.adminGetSystem(),
+            api.adminGetLogs(logsFilter),
         ]);
         state.adminData = {
             ...state.adminData,
@@ -234,6 +237,8 @@ async function loadAdminData() {
             backups: bk.backups || null,
             antispam: antispam || null,
             retention: retention || null,
+            system: systemRes?.system || null,
+            logs: logsRes || null,
         };
     } catch (err) {
         state.adminData = {
@@ -243,6 +248,20 @@ async function loadAdminData() {
         };
     }
     applyWorkspaceViewUi();
+}
+
+async function refreshAdminLogs() {
+    if (!state.authenticated) return;
+    try {
+        const logsRes = await api.adminGetLogs(state.adminData?.logsFilter || {});
+        state.adminData = {
+            ...state.adminData,
+            logs: logsRes || null,
+        };
+        applyWorkspaceViewUi();
+    } catch (err) {
+        showToast(translateApiError(err));
+    }
 }
 
 function hydrateAuthenticatedSession(session) {
@@ -1070,6 +1089,37 @@ document.addEventListener('click', async (e) => {
         return;
     }
 
+    if (target.closest('#admin-logs-reset-btn')) {
+        state.adminData = {
+            ...state.adminData,
+            logsFilter: { channel: 'all', severity: 'all', q: '', page: 1, auditPage: 1 },
+        };
+        await refreshAdminLogs();
+        return;
+    }
+
+    const logsPageBtn = target.closest('[data-logs-page]');
+    if (logsPageBtn) {
+        const nextPage = Math.max(1, Number(logsPageBtn.dataset.logsPage || 1));
+        state.adminData = {
+            ...state.adminData,
+            logsFilter: { ...(state.adminData?.logsFilter || {}), page: nextPage },
+        };
+        await refreshAdminLogs();
+        return;
+    }
+
+    const auditPageBtn = target.closest('[data-audit-page]');
+    if (auditPageBtn) {
+        const nextAuditPage = Math.max(1, Number(auditPageBtn.dataset.auditPage || 1));
+        state.adminData = {
+            ...state.adminData,
+            logsFilter: { ...(state.adminData?.logsFilter || {}), auditPage: nextAuditPage },
+        };
+        await refreshAdminLogs();
+        return;
+    }
+
     const quotaPresetBtn = target.closest('[data-quota-preset-gib]');
     if (quotaPresetBtn) {
         const valInput = document.getElementById('admin-quota-val');
@@ -1703,6 +1753,40 @@ document.addEventListener('submit', async (e) => {
             }));
             await loadAdminData();
             await refreshAll({ isPoll: true });
+        } catch (err) {
+            showToast(translateApiError(err));
+        }
+        return;
+    }
+
+    if (e.target.id === 'admin-logs-filter-form') {
+        e.preventDefault();
+        state.adminData = {
+            ...state.adminData,
+            logsFilter: {
+                ...(state.adminData?.logsFilter || {}),
+                channel: document.getElementById('logs-channel')?.value || 'all',
+                severity: document.getElementById('logs-severity')?.value || 'all',
+                q: (document.getElementById('logs-search')?.value || '').trim(),
+                page: 1,
+            },
+        };
+        await refreshAdminLogs();
+        return;
+    }
+
+    if (e.target.id === 'admin-revoke-sessions-form') {
+        e.preventDefault();
+        const pwInput = document.getElementById('admin-revoke-sessions-pw');
+        const pw = pwInput?.value || '';
+        try {
+            const res = await api.adminRevokeOtherSessions(pw);
+            if (res.csrfToken) {
+                setCsrfToken(res.csrfToken);
+            }
+            if (pwInput) pwInput.value = '';
+            showToast(t('admin.logs.revokedToast'));
+            await refreshAdminLogs();
         } catch (err) {
             showToast(translateApiError(err));
         }

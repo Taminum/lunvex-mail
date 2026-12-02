@@ -9,6 +9,7 @@ use LunvexMail\Address\TtlPreset;
 use LunvexMail\Admin\AuditLogService;
 use LunvexMail\Admin\EventLogger;
 use LunvexMail\Admin\PolicyService;
+use LunvexMail\Admin\SystemCollectorService;
 use LunvexMail\Auth\OwnerAuthService;
 use LunvexMail\Backup\BackupCoordinator;
 use LunvexMail\Backup\BackupService;
@@ -718,5 +719,65 @@ final class DatabaseWorkflowTest extends TestCase
         $cleanReport = $retService->runCleanup();
         self::assertSame(1, $cleanReport['deletedSpamMessages']);
         self::assertNotNull($msgRepo->getMessage($ownerId, (int) $delSpam['messageId']));
+    }
+
+    public function testSystemCollectorTelemetryEventFilteringAndSessionRevocation(): void
+    {
+        $pdo = $this->pdo;
+        self::assertNotNull($pdo);
+
+        $auth = new OwnerAuthService($pdo, $this->config);
+        $ownerId = $auth->createOrResetOwner('owner', 'TestOwner#2026!');
+
+        $events = new EventLogger($pdo);
+        $audit = new AuditLogService($pdo);
+
+        // Secret keys must never leak in audit/event context JSON
+        $events->log(EventLogger::CHANNEL_AUTH, EventLogger::SEVERITY_WARNING, 'AUTH_LOGIN_FAILED', 'Wrong password attempt', [
+            'clientIp' => '198.51.100.7',
+            'password' => 'SuperSecretPassword!',
+            'token' => 'tok-123456',
+        ]);
+        $events->log(EventLogger::CHANNEL_BACKUP, EventLogger::SEVERITY_INFO, 'BACKUP_OK', 'Backup finished cleanly', [
+            'mode' => 'essential',
+        ]);
+        $audit->record($ownerId, 'policy.mail.update', 'policy', 'mail', ['maxMessageBytes' => 1000], ['maxMessageBytes' => 2000], '198.51.100.7');
+
+        $filteredEvents = $events->listEvents(1, 20, 'auth', 'warning', 'Wrong');
+        self::assertSame(1, $filteredEvents['total']);
+        self::assertSame('AUTH_LOGIN_FAILED', $filteredEvents['items'][0]['eventCode']);
+        self::assertSame('[REDACTED]', $filteredEvents['items'][0]['context']['password'] ?? null);
+        self::assertSame('[REDACTED]', $filteredEvents['items'][0]['context']['token'] ?? null);
+
+        $auditList = $audit->listLogs(1, 20, 'policy.mail');
+        self::assertSame(1, $auditList['total']);
+        self::assertSame('policy.mail.update', $auditList['items'][0]['action']);
+
+        // Retention pruning cleans events older than threshold while keeping recent ones
+        $pdo->exec('UPDATE system_events SET created_at = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 120 DAY) WHERE event_code = \'BACKUP_OK\'');
+        $pruned = $events->pruneOlderThanDays(90);
+        self::assertSame(1, $pruned);
+        self::assertSame(1, $events->listEvents(1, 20)['total']);
+
+        // Collector safely saves snapshot and reports 'unknown' honestly for unobservable services
+        $collector = new SystemCollectorService($pdo, $this->config, dirname(__DIR__, 2), null);
+        $beforeCollect = $collector->getSystemSummary();
+        self::assertFalse($beforeCollect['collectorAvailable']);
+        self::assertSame('unknown', $beforeCollect['postfixQueue']['status']);
+        self::assertSame('active', $beforeCollect['services']['mariadb']);
+
+        $collected = $collector->collectAndSave();
+        self::assertArrayHasKey('services', $collected);
+        $afterCollect = $collector->getSystemSummary();
+        self::assertTrue($afterCollect['collectorAvailable']);
+        self::assertNotNull($afterCollect['collectedAtUtc']);
+        self::assertIsInt($afterCollect['dbSizeBytes']);
+        self::assertGreaterThan(0, $afterCollect['dbSizeBytes']);
+
+        // Owner auth epoch bumps cleanly
+        self::assertSame(1, $auth->getOwnerAuthEpoch($ownerId));
+        $newEpoch = $auth->revokeOtherSessions($ownerId);
+        self::assertSame(2, $newEpoch);
+        self::assertSame(2, $auth->getOwnerAuthEpoch($ownerId));
     }
 }

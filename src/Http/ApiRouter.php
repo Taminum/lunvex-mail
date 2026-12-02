@@ -10,6 +10,7 @@ use LunvexMail\Address\TtlPreset;
 use LunvexMail\Admin\AuditLogService;
 use LunvexMail\Admin\EventLogger;
 use LunvexMail\Admin\PolicyService;
+use LunvexMail\Admin\SystemCollectorService;
 use LunvexMail\Auth\OwnerAuthService;
 use LunvexMail\Backup\BackupCoordinator;
 use LunvexMail\Backup\BackupService;
@@ -46,6 +47,7 @@ final class ApiRouter
         private readonly ?SpamFilterService $spamFilter = null,
         private readonly ?RspamdAdapterInterface $rspamd = null,
         private readonly ?RetentionService $retentionService = null,
+        private readonly ?SystemCollectorService $collector = null,
     ) {
     }
 
@@ -108,6 +110,8 @@ final class ApiRouter
             try {
                 $this->auth->changePassword($ownerId, $current, $next);
                 $newCsrf = $this->auth->loginSession($ownerId, $session['username']);
+                $this->eventLogger?->log(EventLogger::CHANNEL_AUTH, EventLogger::SEVERITY_INFO, 'AUTH_PASSWORD_CHANGED', 'Owner updated account password.', ['clientIp' => $clientIp]);
+                $this->auditService?->record($ownerId, 'auth.change_password', 'owner', (string) $ownerId, null, ['status' => 'updated'], $clientIp);
                 return JsonResponse::ok(['ok' => true, 'csrfToken' => $newCsrf]);
             } catch (RuntimeException $e) {
                 if ($e->getMessage() === 'CURRENT_PASSWORD_INVALID') {
@@ -471,6 +475,7 @@ final class ApiRouter
         $res = $this->auth->authenticate($username, $password, $clientIp);
         if (!$res['ok']) {
             if ($res['errorCode'] === 'AUTH_RATE_LIMITED') {
+                $this->eventLogger?->log(EventLogger::CHANNEL_AUTH, EventLogger::SEVERITY_WARNING, 'AUTH_RATE_LIMITED', 'Login rate limit triggered.', ['clientIp' => $clientIp, 'retryAfterSeconds' => $res['retryAfterSeconds']]);
                 return JsonResponse::error(
                     'AUTH_RATE_LIMITED',
                     'Too many failed login attempts. Please wait before trying again.',
@@ -478,11 +483,13 @@ final class ApiRouter
                     ['retryAfterSeconds' => $res['retryAfterSeconds']]
                 );
             }
+            $this->eventLogger?->log(EventLogger::CHANNEL_AUTH, EventLogger::SEVERITY_WARNING, 'AUTH_LOGIN_FAILED', 'Invalid owner login attempt.', ['clientIp' => $clientIp]);
             return JsonResponse::error('AUTH_INVALID_CREDENTIALS', 'Invalid username or password.', 401);
         }
 
         $csrfToken = $this->auth->loginSession((int) $res['ownerId'], (string) $res['username']);
         unset($_SESSION['login_csrf']);
+        $this->eventLogger?->log(EventLogger::CHANNEL_AUTH, EventLogger::SEVERITY_INFO, 'AUTH_LOGIN_SUCCESS', 'Owner signed in cleanly.', ['clientIp' => $clientIp]);
 
         $effRet = $this->policyService?->getEffectivePolicy()['retention'] ?? [];
         return JsonResponse::ok([
@@ -567,6 +574,20 @@ final class ApiRouter
                 $lastBackup = $summary['runs'][0] ?? null;
             }
             $lastCleanup = $this->readSnapshot('last_cleanup');
+            $sysSummary = $this->getCollectorService()->getSystemSummary();
+
+            $warnings = [];
+            if ($storageMetrics['quotaStatus'] === 'exceeded') {
+                $warnings[] = 'Storage quota exceeded: new incoming mail is deferred via EX_TEMPFAIL.';
+            } elseif (in_array($storageMetrics['quotaStatus'], ['warning', 'critical'], true)) {
+                $warnings[] = sprintf('Storage usage at %.1f%% of effective quota.', $storageMetrics['usagePercent']);
+            }
+            if (!empty($policy['constraints']['requiresServerConfiguration'])) {
+                $warnings[] = 'App max message size exceeds host Postfix message_size_limit (Requires server configuration).';
+            }
+            if ($lastBackup !== null && $lastBackup['remoteStatus'] === 'failed') {
+                $warnings[] = 'Last backup remote upload failed (local verified copy remains intact).';
+            }
 
             return JsonResponse::ok([
                 'version' => AppVersion::VERSION,
@@ -583,8 +604,12 @@ final class ApiRouter
                 ],
                 'storage' => $storageMetrics,
                 'policy' => $policy,
+                'warnings' => $warnings,
                 'system' => [
                     'phpVersion' => PHP_VERSION,
+                    'dbVersion' => $sysSummary['dbVersion'],
+                    'postfixQueue' => $sysSummary['postfixQueue'],
+                    'services' => $sysSummary['services'],
                     'lastReceivedAtUtc' => $m['last_received_at'] !== null ? str_replace(' ', 'T', explode('.', (string) $m['last_received_at'])[0]) . 'Z' : null,
                     'lastBackup' => $lastBackup,
                     'lastCleanup' => $lastCleanup,
@@ -685,7 +710,61 @@ final class ApiRouter
             return $this->handleAdminRetentionRoute($method, $path, $ownerId, $body, $clientIp);
         }
 
+        if ($method === 'GET' && $path === '/api/admin/system') {
+            return JsonResponse::ok([
+                'system' => $this->getCollectorService()->getSystemSummary(),
+            ]);
+        }
+
+        if ($method === 'GET' && $path === '/api/admin/logs') {
+            $page = isset($query['page']) && ctype_digit((string) $query['page']) ? (int) $query['page'] : 1;
+            $auditPage = isset($query['audit_page']) && ctype_digit((string) $query['audit_page']) ? (int) $query['audit_page'] : 1;
+            $channel = isset($query['channel']) ? (string) $query['channel'] : null;
+            $severity = isset($query['severity']) ? (string) $query['severity'] : null;
+            $search = isset($query['q']) ? (string) $query['q'] : null;
+
+            $eventsLogger = $this->eventLogger ?? new EventLogger($this->pdo);
+            $auditLogger = $this->auditService ?? new AuditLogService($this->pdo);
+            return JsonResponse::ok([
+                'events' => $eventsLogger->listEvents($page, 25, $channel, $severity, $search),
+                'auditLogs' => $auditLogger->listLogs($auditPage, 20, $search),
+                'security' => [
+                    'authEpoch' => $this->auth->getOwnerAuthEpoch($ownerId),
+                    'sessionTtlSeconds' => $this->config->sessionTtlSeconds,
+                    'loginMaxAttempts' => $this->config->loginMaxAttempts,
+                    'loginLockoutSeconds' => $this->config->loginLockoutSeconds,
+                ],
+            ]);
+        }
+
+        if ($method === 'POST' && $path === '/api/admin/security/revoke-sessions') {
+            if (!$this->hasRecentReauthOrPassword($ownerId, $body)) {
+                return JsonResponse::error('REAUTH_REQUIRED', 'Owner password confirmation is required to revoke other sessions.', 403);
+            }
+            $newEpoch = $this->auth->revokeOtherSessions($ownerId);
+            $this->auditService?->record($ownerId, 'security.revoke_sessions', 'owner', (string) $ownerId, null, ['newEpoch' => $newEpoch], $clientIp);
+            $this->eventLogger?->log(EventLogger::CHANNEL_AUTH, EventLogger::SEVERITY_WARNING, 'SESSIONS_REVOKED', 'Owner invalidated all other active sessions.', ['clientIp' => $clientIp, 'newEpoch' => $newEpoch]);
+            return JsonResponse::ok([
+                'ok' => true,
+                'authEpoch' => $newEpoch,
+                'csrfToken' => isset($_SESSION['csrf_token']) ? (string) $_SESSION['csrf_token'] : null,
+            ]);
+        }
+
         return JsonResponse::error('ROUTE_NOT_FOUND', 'Endpoint not found.', 404);
+    }
+
+    private function getCollectorService(): SystemCollectorService
+    {
+        if ($this->collector !== null) {
+            return $this->collector;
+        }
+        return new SystemCollectorService(
+            $this->pdo ?? throw new RuntimeException('PDO missing'),
+            $this->config,
+            dirname(__DIR__, 2),
+            $this->rspamd ?? new RspamdAdapter($this->config)
+        );
     }
 
     /**

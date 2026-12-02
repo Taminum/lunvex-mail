@@ -8,10 +8,12 @@ require_once dirname(__DIR__) . '/vendor/autoload.php';
 use LunvexMail\Admin\AuditLogService;
 use LunvexMail\Admin\EventLogger;
 use LunvexMail\Admin\PolicyService;
+use LunvexMail\Admin\SystemCollectorService;
 use LunvexMail\Backup\BackupCoordinator;
 use LunvexMail\Backup\BackupService;
 use LunvexMail\Backup\RcloneTransport;
 use LunvexMail\Bootstrap;
+use LunvexMail\Mail\RspamdAdapter;
 
 /**
  * Dedicated least-privilege background worker for scheduled/triggered backups,
@@ -49,6 +51,12 @@ if (array_key_exists('run-now', $options)) {
 }
 
 if (array_key_exists('tick', $options) || !array_key_exists('once', $options)) {
+    try {
+        $collector = new SystemCollectorService($pdo, $config, Bootstrap::projectRoot(), new RspamdAdapter($config));
+        $output['telemetry'] = $collector->collectAndSave();
+    } catch (Throwable $e) {
+        $output['telemetryError'] = $e->getMessage();
+    }
     $output['schedule'] = $coordinator->scheduleTick();
 }
 

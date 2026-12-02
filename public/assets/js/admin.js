@@ -83,8 +83,12 @@ function renderActiveAdminTab(tab, state) {
             return renderAntispamTab(state);
         case 'retention':
             return renderRetentionTab(state);
+        case 'system':
+            return renderSystemTab(state);
+        case 'logs':
+            return renderLogsSecurityTab(state);
         default:
-            return renderPendingTab(tab);
+            return renderOverviewTab(state);
     }
 }
 
@@ -180,7 +184,30 @@ function renderOverviewTab(state) {
                     <div class="admin-kv-row"><span>${escapeHtml(t('admin.mail.storeRawEml'))}</span><strong>${mailPol.storeRawEml ? 'ON' : 'OFF'}</strong></div>
                     <div class="admin-kv-row"><span>${escapeHtml(t('admin.overview.lastReceived'))}</span><strong>${ov.system?.lastReceivedAtUtc ? escapeHtml(formatLocalDateTime(ov.system.lastReceivedAtUtc)) : escapeHtml(t('admin.overview.noneYet'))}</strong></div>
                     <div class="admin-kv-row"><span>${escapeHtml(t('admin.overview.lastBackup'))}</span><strong>${ov.system?.lastBackup ? `${escapeHtml(ov.system.lastBackup.mode)} · ${escapeHtml(ov.system.lastBackup.localStatus)} / ${escapeHtml(ov.system.lastBackup.remoteStatus)}` : escapeHtml(t('admin.overview.noneYet'))}</strong></div>
+                    <div class="admin-kv-row"><span>${escapeHtml(t('admin.overview.lastCleanup'))}</span><strong>${ov.system?.lastCleanup?.ranAtUtc ? escapeHtml(formatLocalDateTime(ov.system.lastCleanup.ranAtUtc)) : escapeHtml(t('admin.overview.noneYet'))}</strong></div>
+                    <div class="admin-kv-row"><span>${escapeHtml(t('admin.overview.postfixQueue'))}</span><strong>${ov.system?.postfixQueue?.count !== null && ov.system?.postfixQueue?.count !== undefined ? escapeHtml(`${ov.system.postfixQueue.count} (${t('admin.system.status' + capitalize(ov.system.postfixQueue.status || 'ok'))})`) : escapeHtml(t('admin.system.statusUnknown'))}</strong></div>
                 </div>
+            </section>
+
+            <section class="admin-card" style="grid-column: 1 / -1;">
+                <div class="admin-card-head">
+                    <h2 class="admin-card-title">${escapeHtml(t('admin.overview.servicesTitle'))}</h2>
+                </div>
+                <div class="admin-service-grid">
+                    ${renderServiceChips(ov.system?.services || {})}
+                </div>
+            </section>
+
+            <section class="admin-card" style="grid-column: 1 / -1;">
+                <div class="admin-card-head">
+                    <h2 class="admin-card-title">${escapeHtml(t('admin.overview.warningsTitle'))}</h2>
+                    <span class="admin-badge ${(ov.warnings || []).length > 0 ? 'is-warning' : 'is-ok'}">${(ov.warnings || []).length}</span>
+                </div>
+                ${(ov.warnings || []).length === 0
+                    ? `<p class="field-hint" style="margin:0;">${escapeHtml(t('admin.overview.noWarnings'))}</p>`
+                    : `<div class="admin-form" style="gap:8px;">
+                        ${(ov.warnings || []).map((w) => `<div class="reader-notice is-warning" style="margin:0;">${iconSvg('shield-alert', 'icon-sm')}<span>${escapeHtml(w)}</span></div>`).join('')}
+                       </div>`}
             </section>
         </div>
     `;
@@ -952,15 +979,269 @@ function renderRetentionTab(state) {
     `;
 }
 
-function renderPendingTab(tab) {
+function serviceBadgeClass(status) {
+    switch (status) {
+        case 'active':
+        case 'ok':
+            return 'is-ok';
+        case 'warning':
+            return 'is-warning';
+        case 'failed':
+        case 'inactive':
+        case 'unavailable':
+            return 'is-danger';
+        default:
+            return 'is-muted';
+    }
+}
+
+function renderServiceChips(services) {
+    const labels = [
+        ['nginx', 'Nginx'],
+        ['phpFpm', 'PHP-FPM'],
+        ['postfix', 'Postfix'],
+        ['mariadb', 'MariaDB'],
+        ['cleanupTimer', 'Cleanup timer'],
+        ['backupWorkerTimer', 'Backup worker timer'],
+        ['rspamd', 'Rspamd'],
+    ];
+    return labels
+        .map(([key, label]) => {
+            const st = String(services?.[key] || 'unknown');
+            const badgeText = t('admin.system.status' + capitalize(st));
+            return `
+                <div class="admin-service-row">
+                    <span>${escapeHtml(label)}</span>
+                    <span class="admin-badge ${serviceBadgeClass(st)}">${escapeHtml(badgeText)}</span>
+                </div>
+            `;
+        })
+        .join('');
+}
+
+function renderSystemTab(state) {
+    const sys = state.adminData?.system;
+    if (!sys) {
+        return `<div class="empty-state"><p class="empty-state-title">${escapeHtml(t('common.loading'))}</p></div>`;
+    }
+
+    const q = sys.postfixQueue || {};
+    const paths = sys.paths || {};
+    const queueCountText = q.count !== null && q.count !== undefined
+        ? String(q.count)
+        : t('admin.system.statusUnknown');
+    const queueAgeText = q.oldestAgeSeconds !== null && q.oldestAgeSeconds !== undefined
+        ? `${q.oldestAgeSeconds}s`
+        : t('admin.system.statusUnknown');
+
     return `
-        <section class="admin-card">
-            <div class="admin-card-head">
-                <h2 class="admin-card-title">${escapeHtml(t('admin.tabs.' + tab))}</h2>
-                <span class="domain-chip">${escapeHtml(t('admin.pendingStageTitle'))}</span>
-            </div>
-            <p class="field-hint" style="margin:0;">${escapeHtml(t('admin.pendingStageDesc'))}</p>
-        </section>
+        <div class="admin-grid">
+            <section class="admin-card">
+                <div class="admin-card-head">
+                    <h2 class="admin-card-title">${escapeHtml(t('admin.system.runtimeTitle'))}</h2>
+                    <span class="admin-badge ${sys.collectorAvailable ? 'is-ok' : 'is-warning'}">
+                        ${escapeHtml(sys.collectorAvailable ? t('admin.system.collectorFresh') : t('admin.system.statusUnknown'))}
+                    </span>
+                </div>
+                ${!sys.collectorAvailable ? `<p class="field-hint" style="margin:0 0 10px;">${escapeHtml(t('admin.system.collectorMissing'))}</p>` : ''}
+                <div class="admin-kv-list">
+                    <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.appVersion'))}</span><strong>v${escapeHtml(sys.version || '1.1.0')}</strong></div>
+                    <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.gitCommit'))}</span><strong class="meta-mono">${escapeHtml(sys.gitCommit || '—')}</strong></div>
+                    <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.phpVersion'))}</span><strong class="meta-mono">${escapeHtml(sys.phpVersion || '—')}</strong></div>
+                    <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.dbVersion'))}</span><strong class="meta-mono">${escapeHtml(sys.dbVersion || t('admin.system.statusUnknown'))}</strong></div>
+                    <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.dbSize'))}</span><strong>${sys.dbSizeBytes !== null && sys.dbSizeBytes !== undefined ? escapeHtml(formatBytes(sys.dbSizeBytes)) : escapeHtml(t('admin.system.statusUnknown'))}</strong></div>
+                    <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.collectedAt'))}</span><strong>${sys.collectedAtUtc ? escapeHtml(formatLocalDateTime(sys.collectedAtUtc)) : escapeHtml(t('admin.overview.noneYet'))}</strong></div>
+                </div>
+            </section>
+
+            <section class="admin-card">
+                <div class="admin-card-head">
+                    <h2 class="admin-card-title">${escapeHtml(t('admin.system.postfixTitle'))}</h2>
+                    <span class="admin-badge ${serviceBadgeClass(q.status || 'unknown')}">${escapeHtml(t('admin.system.status' + capitalize(q.status || 'unknown')))}</span>
+                </div>
+                <div class="admin-kv-list">
+                    <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.postfixLimit'))}</span><strong>${sys.postfixMessageSizeLimitBytes ? escapeHtml(formatBytes(sys.postfixMessageSizeLimitBytes)) : escapeHtml(t('admin.system.statusUnknown'))}</strong></div>
+                    <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.postfixQueueCount'))}</span><strong>${escapeHtml(queueCountText)}</strong></div>
+                    <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.postfixQueueAge'))}</span><strong>${escapeHtml(queueAgeText)}</strong></div>
+                </div>
+            </section>
+
+            <section class="admin-card" style="grid-column: 1 / -1;">
+                <div class="admin-card-head">
+                    <h2 class="admin-card-title">${escapeHtml(t('admin.system.servicesTitle'))}</h2>
+                </div>
+                <div class="admin-service-grid">
+                    ${renderServiceChips(sys.services || {})}
+                </div>
+            </section>
+
+            <section class="admin-card" style="grid-column: 1 / -1;">
+                <div class="admin-card-head">
+                    <h2 class="admin-card-title">${escapeHtml(t('admin.system.pathsTitle'))}</h2>
+                </div>
+                <div class="admin-kv-list">
+                    <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.storagePath'))}</span><code class="meta-mono">${escapeHtml(paths.storagePath || '—')}</code></div>
+                    <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.backupsPath'))}</span><code class="meta-mono">${escapeHtml(paths.backupsPath || '—')}</code></div>
+                    <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.logPath'))}</span><code class="meta-mono">${escapeHtml(paths.logPath || '—')}</code></div>
+                    <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.rcloneConfigured'))}</span><strong>${paths.rcloneConfigured ? 'Configured' : 'Not configured'}</strong></div>
+                    <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.rspamdConfigured'))}</span><strong>${paths.rspamdConfigured ? 'Configured' : 'Not configured'}</strong></div>
+                </div>
+            </section>
+        </div>
+    `;
+}
+
+function renderLogsSecurityTab(state) {
+    const logs = state.adminData?.logs;
+    if (!logs) {
+        return `<div class="empty-state"><p class="empty-state-title">${escapeHtml(t('common.loading'))}</p></div>`;
+    }
+
+    const sec = logs.security || {};
+    const eventsData = logs.events || { items: [], total: 0, page: 1, perPage: 25 };
+    const auditData = logs.auditLogs || { items: [], total: 0, page: 1, perPage: 20 };
+    const flt = state.adminData?.logsFilter || { channel: 'all', severity: 'all', q: '', page: 1, auditPage: 1 };
+
+    const evTotalPages = Math.max(1, Math.ceil((eventsData.total || 0) / (eventsData.perPage || 25)));
+    const audTotalPages = Math.max(1, Math.ceil((auditData.total || 0) / (auditData.perPage || 20)));
+    const evPage = Math.max(1, Number(eventsData.page || 1));
+    const audPage = Math.max(1, Number(auditData.page || 1));
+
+    const channels = ['all', 'auth', 'mail', 'backup', 'cleanup', 'antispam', 'policy', 'system'];
+    const severities = ['all', 'info', 'warning', 'error'];
+
+    return `
+        <div class="admin-grid">
+            <section class="admin-card" style="grid-column: 1 / -1;">
+                <div class="admin-card-head">
+                    <h2 class="admin-card-title">${escapeHtml(t('admin.logs.securityTitle'))}</h2>
+                    <span class="domain-chip">${escapeHtml(t('admin.logs.authEpoch'))}: ${Number(sec.authEpoch || 1)}</span>
+                </div>
+                <div class="admin-kv-list" style="margin-bottom:14px;">
+                    <div class="admin-kv-row"><span>${escapeHtml(t('admin.logs.sessionTtl'))}</span><strong>${Number(sec.sessionTtlSeconds || 0)}s</strong></div>
+                    <div class="admin-kv-row"><span>${escapeHtml(t('admin.logs.loginAttempts'))}</span><strong>${Number(sec.loginMaxAttempts || 0)}</strong></div>
+                    <div class="admin-kv-row"><span>${escapeHtml(t('admin.logs.lockoutDuration'))}</span><strong>${Number(sec.loginLockoutSeconds || 0)}s</strong></div>
+                </div>
+                <form id="admin-revoke-sessions-form" class="admin-form">
+                    <div class="admin-form-row">
+                        <div class="form-field">
+                            <label class="form-label" for="admin-revoke-sessions-pw">${escapeHtml(t('admin.logs.revokePasswordLabel'))}</label>
+                            <input type="password" id="admin-revoke-sessions-pw" class="text-input" autocomplete="current-password" required>
+                        </div>
+                        <div class="admin-form-actions" style="align-self:end;">
+                            <button type="submit" class="btn btn-danger">${escapeHtml(t('admin.logs.revokeOthersBtn'))}</button>
+                        </div>
+                    </div>
+                </form>
+            </section>
+
+            <section class="admin-card" style="grid-column: 1 / -1;">
+                <div class="admin-card-head">
+                    <h2 class="admin-card-title">${escapeHtml(t('admin.logs.eventsTitle'))}</h2>
+                </div>
+                <form id="admin-logs-filter-form" class="admin-log-filter-bar">
+                    <div class="form-field" style="min-width:140px;">
+                        <label class="form-label" for="logs-channel">${escapeHtml(t('admin.logs.channelLabel'))}</label>
+                        <select id="logs-channel" class="text-input">
+                            ${channels.map((ch) => `<option value="${ch}" ${flt.channel === ch ? 'selected' : ''}>${escapeHtml(ch === 'all' ? t('admin.logs.allChannels') : ch)}</option>`).join('')}
+                        </select>
+                    </div>
+                    <div class="form-field" style="min-width:140px;">
+                        <label class="form-label" for="logs-severity">${escapeHtml(t('admin.logs.severityLabel'))}</label>
+                        <select id="logs-severity" class="text-input">
+                            ${severities.map((sv) => `<option value="${sv}" ${flt.severity === sv ? 'selected' : ''}>${escapeHtml(sv === 'all' ? t('admin.logs.allSeverities') : sv)}</option>`).join('')}
+                        </select>
+                    </div>
+                    <div class="form-field" style="flex:1 1 200px;">
+                        <label class="form-label" for="logs-search">${escapeHtml(t('admin.logs.searchLabel'))}</label>
+                        <input type="text" id="logs-search" class="text-input" value="${escapeHtml(flt.q || '')}">
+                    </div>
+                    <button type="submit" class="btn btn-primary btn-sm">${escapeHtml(t('admin.logs.applyFilterBtn'))}</button>
+                    <button type="button" id="admin-logs-reset-btn" class="btn btn-secondary btn-sm">${escapeHtml(t('admin.logs.resetFilterBtn'))}</button>
+                </form>
+
+                ${(eventsData.items || []).length === 0
+                    ? `<p class="field-hint">${escapeHtml(t('admin.logs.noEvents'))}</p>`
+                    : `<div class="admin-table-wrap">
+                        <table class="admin-table">
+                            <thead>
+                                <tr>
+                                    <th>${escapeHtml(t('admin.logs.colTime'))}</th>
+                                    <th>${escapeHtml(t('admin.logs.colChannel'))}</th>
+                                    <th>${escapeHtml(t('admin.logs.colSeverity'))}</th>
+                                    <th>${escapeHtml(t('admin.logs.colCode'))}</th>
+                                    <th>${escapeHtml(t('admin.logs.colMessage'))}</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                ${(eventsData.items || []).map((ev) => {
+                                    const sevCls = ev.severity === 'error' ? 'is-danger' : ev.severity === 'warning' ? 'is-warning' : 'is-muted';
+                                    return `
+                                        <tr>
+                                            <td class="meta-mono" style="white-space:nowrap;">${escapeHtml(formatLocalDateTime(ev.createdAtUtc))}</td>
+                                            <td><span class="domain-chip">${escapeHtml(ev.channel)}</span></td>
+                                            <td><span class="admin-badge ${sevCls}">${escapeHtml(ev.severity)}</span></td>
+                                            <td class="meta-mono">${escapeHtml(ev.eventCode)}</td>
+                                            <td>
+                                                <div>${escapeHtml(ev.message)}</div>
+                                                ${ev.context ? `<pre class="admin-diff-pre">${escapeHtml(JSON.stringify(ev.context))}</pre>` : ''}
+                                            </td>
+                                        </tr>
+                                    `;
+                                }).join('')}
+                            </tbody>
+                        </table>
+                    </div>`}
+                <div class="admin-pagination">
+                    <span>${escapeHtml(t('admin.logs.pageInfo', { page: evPage, pages: evTotalPages, total: eventsData.total || 0 }))}</span>
+                    <div style="display:flex; gap:6px;">
+                        <button type="button" class="btn btn-secondary btn-sm" data-logs-page="${evPage - 1}" ${evPage <= 1 ? 'disabled' : ''}>${escapeHtml(t('admin.logs.prevPage'))}</button>
+                        <button type="button" class="btn btn-secondary btn-sm" data-logs-page="${evPage + 1}" ${evPage >= evTotalPages ? 'disabled' : ''}>${escapeHtml(t('admin.logs.nextPage'))}</button>
+                    </div>
+                </div>
+            </section>
+
+            <section class="admin-card" style="grid-column: 1 / -1;">
+                <div class="admin-card-head">
+                    <h2 class="admin-card-title">${escapeHtml(t('admin.logs.auditTitle'))}</h2>
+                </div>
+                ${(auditData.items || []).length === 0
+                    ? `<p class="field-hint">${escapeHtml(t('admin.logs.noAudits'))}</p>`
+                    : `<div class="admin-table-wrap">
+                        <table class="admin-table">
+                            <thead>
+                                <tr>
+                                    <th>${escapeHtml(t('admin.logs.colTime'))}</th>
+                                    <th>${escapeHtml(t('admin.logs.colActor'))}</th>
+                                    <th>${escapeHtml(t('admin.logs.colAction'))}</th>
+                                    <th>${escapeHtml(t('admin.logs.colTarget'))}</th>
+                                    <th>${escapeHtml(t('admin.logs.colDiff'))}</th>
+                                    <th>${escapeHtml(t('admin.logs.colIp'))}</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                ${(auditData.items || []).map((log) => `
+                                    <tr>
+                                        <td class="meta-mono" style="white-space:nowrap;">${escapeHtml(formatLocalDateTime(log.createdAtUtc))}</td>
+                                        <td>${escapeHtml(log.actor || 'system')}</td>
+                                        <td class="meta-mono">${escapeHtml(log.action)}</td>
+                                        <td class="meta-mono">${escapeHtml(log.targetType)}${log.targetId ? ':' + escapeHtml(log.targetId) : ''}</td>
+                                        <td><pre class="admin-diff-pre">${escapeHtml(JSON.stringify({ before: log.before, after: log.after }))}</pre></td>
+                                        <td class="meta-mono">${escapeHtml(log.clientIp || '—')}</td>
+                                    </tr>
+                                `).join('')}
+                            </tbody>
+                        </table>
+                    </div>`}
+                <div class="admin-pagination">
+                    <span>${escapeHtml(t('admin.logs.pageInfo', { page: audPage, pages: audTotalPages, total: auditData.total || 0 }))}</span>
+                    <div style="display:flex; gap:6px;">
+                        <button type="button" class="btn btn-secondary btn-sm" data-audit-page="${audPage - 1}" ${audPage <= 1 ? 'disabled' : ''}>${escapeHtml(t('admin.logs.prevPage'))}</button>
+                        <button type="button" class="btn btn-secondary btn-sm" data-audit-page="${audPage + 1}" ${audPage >= audTotalPages ? 'disabled' : ''}>${escapeHtml(t('admin.logs.nextPage'))}</button>
+                    </div>
+                </div>
+            </section>
+        </div>
     `;
 }
 

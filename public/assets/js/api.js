@@ -117,6 +117,18 @@ export const api = {
     adminGetRetention: () => request('GET', '/api/admin/retention'),
     adminUpdateRetentionPolicy: (payload) => request('PATCH', '/api/admin/policy/retention', payload),
     adminRunCleanupNow: (password) => request('POST', '/api/admin/retention/cleanup', { password }),
+    adminGetSystem: () => request('GET', '/api/admin/system'),
+    adminGetLogs: (params = {}) => {
+        const qs = new URLSearchParams();
+        if (params.channel && params.channel !== 'all') qs.set('channel', String(params.channel));
+        if (params.severity && params.severity !== 'all') qs.set('severity', String(params.severity));
+        if (params.q) qs.set('q', String(params.q));
+        if (params.page && Number(params.page) > 1) qs.set('page', String(params.page));
+        if (params.auditPage && Number(params.auditPage) > 1) qs.set('audit_page', String(params.auditPage));
+        const suffix = qs.toString();
+        return request('GET', suffix ? `/api/admin/logs?${suffix}` : '/api/admin/logs');
+    },
+    adminRevokeOtherSessions: (password) => request('POST', '/api/admin/security/revoke-sessions', { password }),
     adminReauth: (password) => request('POST', '/api/admin/reauth', { password }),
     fetchInlineCidAsDataUrl: async (attachmentId, mimeType) => {
         const res = await fetch(`/api/attachments/${attachmentId}?inline=1`, {

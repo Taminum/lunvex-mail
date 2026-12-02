@@ -184,6 +184,7 @@ final class OwnerAuthService
         $_SESSION['owner_id'] = $ownerId;
         $_SESSION['owner_username'] = $username;
         $_SESSION['logged_in_at'] = time();
+        $_SESSION['auth_epoch'] = $this->getOwnerAuthEpoch($ownerId);
         $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
 
         return $_SESSION['csrf_token'];
@@ -226,11 +227,18 @@ final class OwnerAuthService
             return null;
         }
 
-        // Confirm owner still exists and session wasn't invalidated by a password reset
+        // Confirm owner still exists and session wasn't invalidated by a password reset or session revocation
         $stmt = $this->pdo->prepare('SELECT UNIX_TIMESTAMP(password_changed_at) FROM owners WHERE id = :id LIMIT 1');
         $stmt->execute(['id' => (int) $_SESSION['owner_id']]);
         $pwChanged = $stmt->fetchColumn();
         if ($pwChanged === false || (int) $pwChanged > (int) $_SESSION['logged_in_at']) {
+            $this->logoutSession();
+            return null;
+        }
+
+        $currentEpoch = $this->getOwnerAuthEpoch((int) $_SESSION['owner_id']);
+        $sessionEpoch = isset($_SESSION['auth_epoch']) ? (int) $_SESSION['auth_epoch'] : 1;
+        if ($sessionEpoch < $currentEpoch) {
             $this->logoutSession();
             return null;
         }
@@ -240,6 +248,48 @@ final class OwnerAuthService
             'username' => (string) $_SESSION['owner_username'],
             'csrfToken' => (string) $_SESSION['csrf_token'],
         ];
+    }
+
+    /**
+     * Revokes all other active owner sessions while keeping the caller's current session active.
+     */
+    public function revokeOtherSessions(int $ownerId): int
+    {
+        $key = 'owner_auth_epoch_' . $ownerId;
+        $nextEpoch = $this->getOwnerAuthEpoch($ownerId) + 1;
+        $payload = json_encode(['epoch' => $nextEpoch], JSON_THROW_ON_ERROR);
+        $stmt = $this->pdo->prepare(
+            'INSERT INTO collector_snapshots (snapshot_key, payload_json, collected_at)
+             VALUES (:k, :json, UTC_TIMESTAMP())
+             ON DUPLICATE KEY UPDATE payload_json = VALUES(payload_json), collected_at = UTC_TIMESTAMP()'
+        );
+        $stmt->execute(['k' => $key, 'json' => $payload]);
+
+        if (session_status() === PHP_SESSION_ACTIVE && isset($_SESSION['owner_id']) && (int) $_SESSION['owner_id'] === $ownerId) {
+            session_regenerate_id(true);
+            $_SESSION['auth_epoch'] = $nextEpoch;
+            $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+        }
+
+        return $nextEpoch;
+    }
+
+    public function getOwnerAuthEpoch(int $ownerId): int
+    {
+        try {
+            $stmt = $this->pdo->prepare('SELECT payload_json FROM collector_snapshots WHERE snapshot_key = :k LIMIT 1');
+            $stmt->execute(['k' => 'owner_auth_epoch_' . $ownerId]);
+            $raw = $stmt->fetchColumn();
+            if (is_string($raw) && $raw !== '') {
+                $decoded = json_decode($raw, true);
+                if (is_array($decoded) && isset($decoded['epoch'])) {
+                    return max(1, (int) $decoded['epoch']);
+                }
+            }
+        } catch (\Throwable) {
+            // Fall back cleanly during pre-migration
+        }
+        return 1;
     }
 
     public function verifyCsrfToken(?string $headerToken): bool
