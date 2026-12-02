@@ -55,8 +55,10 @@ final class AddressValidator
 
     /**
      * Normalizes and validates a manual local-part for a receiving address.
+     *
+     * @param list<string> $extraReserved
      */
-    public static function normalizeManualLocalPart(string $input): string
+    public static function normalizeManualLocalPart(string $input, array $extraReserved = []): string
     {
         $localPart = strtolower(trim($input));
 
@@ -78,16 +80,23 @@ final class AddressValidator
             throw new InvalidArgumentException('Address local-part must not contain consecutive dots.');
         }
 
-        if (self::isReservedLocalPart($localPart)) {
+        if (self::isReservedLocalPart($localPart, $extraReserved)) {
             throw new InvalidArgumentException(sprintf('Address local-part "%s" is reserved.', $localPart));
         }
 
         return $localPart;
     }
 
-    public static function isReservedLocalPart(string $localPart): bool
+    /**
+     * @param list<string> $extraReserved
+     */
+    public static function isReservedLocalPart(string $localPart, array $extraReserved = []): bool
     {
-        return in_array(strtolower(trim($localPart)), self::RESERVED_LOCAL_PARTS, true);
+        $normalized = strtolower(trim($localPart));
+        if (in_array($normalized, self::RESERVED_LOCAL_PARTS, true)) {
+            return true;
+        }
+        return in_array($normalized, array_map(static fn (string $s): string => strtolower(trim($s)), $extraReserved), true);
     }
 
     /**

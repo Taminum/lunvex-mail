@@ -49,6 +49,8 @@ final class MessageRepository
 
         $where = ['m.owner_id = :owner_id'];
         $params = ['owner_id' => $ownerId];
+        $spamOnly = !empty($filters['spamOnly']);
+        $where[] = $spamOnly ? 'm.is_spam = 1' : 'm.is_spam = 0';
 
         $addressId = $filters['addressId'] ?? null;
         if (is_int($addressId) && $addressId > 0) {
@@ -100,7 +102,8 @@ final class MessageRepository
 
         $listSql = "SELECT m.id, m.address_id, m.envelope_recipient, m.sender_address, m.sender_name,
                            m.subject, m.snippet, m.otp_code, m.otp_context, m.category,
-                           m.is_read, m.is_pinned, m.has_attachments, m.received_at,
+                           m.is_read, m.is_pinned, m.is_spam, m.spam_score, m.spam_source, m.spam_reason, m.spam_manual_override,
+                           m.has_attachments, m.received_at,
                            (SELECT COUNT(*) FROM message_attachments ma WHERE ma.message_id = m.id) AS attachment_count
                     FROM messages m
                     WHERE {$whereSql}
@@ -120,14 +123,15 @@ final class MessageRepository
 
         $statsStmt = $this->pdo->prepare(
             "SELECT
-                SUM(CASE WHEN m.is_read = 0 THEN 1 ELSE 0 END) AS unread_total,
-                SUM(CASE WHEN m.is_pinned = 1 THEN 1 ELSE 0 END) AS pinned_total
+                SUM(CASE WHEN m.is_read = 0 AND m.is_spam = 0 THEN 1 ELSE 0 END) AS unread_total,
+                SUM(CASE WHEN m.is_pinned = 1 AND m.is_spam = 0 THEN 1 ELSE 0 END) AS pinned_total,
+                SUM(CASE WHEN m.is_spam = 1 THEN 1 ELSE 0 END) AS spam_total
              FROM messages m WHERE {$scopeSql}"
         );
         $statsStmt->execute($scopeParams);
         $stats = $statsStmt->fetch() ?: [];
 
-        $latestOtp = $this->findLatestUnreadOtp($ownerId, is_int($addressId) && $addressId > 0 ? $addressId : null);
+        $latestOtp = $spamOnly ? null : $this->findLatestUnreadOtp($ownerId, is_int($addressId) && $addressId > 0 ? $addressId : null);
 
         return [
             'items' => $items,
@@ -137,6 +141,7 @@ final class MessageRepository
             'totalPages' => $totalPages,
             'unreadTotal' => (int) ($stats['unread_total'] ?? 0),
             'pinnedTotal' => (int) ($stats['pinned_total'] ?? 0),
+            'spamTotal' => (int) ($stats['spam_total'] ?? 0),
             'latestOtp' => $latestOtp,
         ];
     }
@@ -213,6 +218,12 @@ final class MessageRepository
             'category' => (string) $row['category'],
             'isRead' => (int) $row['is_read'] === 1,
             'isPinned' => (int) $row['is_pinned'] === 1,
+            'isSpam' => (int) ($row['is_spam'] ?? 0) === 1,
+            'spamScore' => isset($row['spam_score']) && $row['spam_score'] !== null ? (float) $row['spam_score'] : null,
+            'spamSource' => $row['spam_source'] !== null ? (string) $row['spam_source'] : null,
+            'spamReason' => $row['spam_reason'] !== null ? (string) $row['spam_reason'] : null,
+            'spamManualOverride' => $row['spam_manual_override'] !== null ? (string) $row['spam_manual_override'] : null,
+            'authResults' => is_string($row['auth_results_json'] ?? null) ? json_decode((string) $row['auth_results_json'], true) : null,
             'hasAttachments' => (int) $row['has_attachments'] === 1,
             'attachmentWarnings' => $warnings,
             'attachments' => $attachments,
@@ -249,6 +260,32 @@ final class MessageRepository
             'message' => $msg,
             'subjectToCleanupWarning' => $willExpireCleanup,
         ];
+    }
+
+    /**
+     * Marks a message manually as Spam or rescues it back to Inbox ('not_spam' override).
+     *
+     * @return array<string, mixed>|null
+     */
+    public function setSpam(int $ownerId, int $messageId, bool $isSpam): ?array
+    {
+        $stmt = $this->pdo->prepare(
+            'UPDATE messages
+             SET is_spam = :is_spam,
+                 spam_manual_override = :override,
+                 spam_source = \'manual\',
+                 spam_reason = :reason
+             WHERE id = :id AND owner_id = :owner_id'
+        );
+        $stmt->execute([
+            'is_spam' => $isSpam ? 1 : 0,
+            'override' => $isSpam ? 'spam' : 'not_spam',
+            'reason' => $isSpam ? 'Marked as spam manually' : 'Marked as not spam manually (restored to Inbox)',
+            'id' => $messageId,
+            'owner_id' => $ownerId,
+        ]);
+
+        return $this->getMessage($ownerId, $messageId);
     }
 
     /**
@@ -384,6 +421,7 @@ final class MessageRepository
         $msgStats = $this->pdo->prepare(
             'SELECT COUNT(*) AS total_messages,
                     SUM(CASE WHEN is_pinned = 1 THEN 1 ELSE 0 END) AS pinned_messages,
+                    SUM(CASE WHEN is_spam = 1 THEN 1 ELSE 0 END) AS spam_messages,
                     MAX(received_at) AS last_received_at
              FROM messages WHERE owner_id = :owner_id'
         );
@@ -403,6 +441,7 @@ final class MessageRepository
             'activeAddresses' => (int) ($a['active_addresses'] ?? 0),
             'totalMessages' => (int) ($m['total_messages'] ?? 0),
             'pinnedMessages' => (int) ($m['pinned_messages'] ?? 0),
+            'spamMessages' => (int) ($m['spam_messages'] ?? 0),
             'lastReceivedAtUtc' => $m['last_received_at'] !== null ? $this->formatUtcMicro((string) $m['last_received_at']) : null,
         ];
     }
@@ -416,6 +455,7 @@ final class MessageRepository
                 FROM messages
                 WHERE owner_id = :owner_id
                   AND is_read = 0
+                  AND is_spam = 0
                   AND otp_code IS NOT NULL';
         $params = ['owner_id' => $ownerId];
         if ($addressId !== null) {
@@ -462,6 +502,11 @@ final class MessageRepository
             'category' => (string) $row['category'],
             'isRead' => (int) $row['is_read'] === 1,
             'isPinned' => (int) $row['is_pinned'] === 1,
+            'isSpam' => (int) ($row['is_spam'] ?? 0) === 1,
+            'spamScore' => isset($row['spam_score']) && $row['spam_score'] !== null ? (float) $row['spam_score'] : null,
+            'spamSource' => $row['spam_source'] !== null ? (string) $row['spam_source'] : null,
+            'spamReason' => $row['spam_reason'] !== null ? (string) $row['spam_reason'] : null,
+            'spamManualOverride' => $row['spam_manual_override'] !== null ? (string) $row['spam_manual_override'] : null,
             'hasAttachments' => (int) $row['has_attachments'] === 1,
             'attachmentCount' => (int) $row['attachment_count'],
             'receivedAtUtc' => $this->formatUtcMicro((string) $row['received_at']),

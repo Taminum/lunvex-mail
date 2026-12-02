@@ -16,6 +16,10 @@ use LunvexMail\Backup\BackupService;
 use LunvexMail\Config\AppConfig;
 use LunvexMail\Config\AppVersion;
 use LunvexMail\Mail\MessageRepository;
+use LunvexMail\Mail\RetentionService;
+use LunvexMail\Mail\RspamdAdapter;
+use LunvexMail\Mail\RspamdAdapterInterface;
+use LunvexMail\Mail\SpamFilterService;
 use LunvexMail\Storage\FileStorage;
 use LunvexMail\Storage\StorageMetricsService;
 use PDO;
@@ -39,6 +43,9 @@ final class ApiRouter
         private readonly ?PDO $pdo = null,
         private readonly ?BackupCoordinator $backupCoordinator = null,
         private readonly ?BackupService $backupService = null,
+        private readonly ?SpamFilterService $spamFilter = null,
+        private readonly ?RspamdAdapterInterface $rspamd = null,
+        private readonly ?RetentionService $retentionService = null,
     ) {
     }
 
@@ -149,20 +156,37 @@ final class ApiRouter
 
             try {
                 $preset = TtlPreset::fromInput($ttlRaw);
+                $enabledTtlPresets = is_array($retentionPolicy['enabledTtlPresets'] ?? null)
+                    ? $retentionPolicy['enabledTtlPresets']
+                    : ['10m', '1h', '24h', '7d', 'never'];
+                if (!in_array($preset->value, $enabledTtlPresets, true)) {
+                    return JsonResponse::error('TTL_PRESET_DISABLED', sprintf('TTL preset "%s" is disabled by retention policy.', $preset->value), 422);
+                }
+
+                $randomLen = (int) ($retentionPolicy['randomLocalPartLength'] ?? 10);
+                $extraReserved = is_array($retentionPolicy['extraReservedLocalParts'] ?? null) ? $retentionPolicy['extraReservedLocalParts'] : [];
+                $maxActive = (int) ($retentionPolicy['maxActiveAddresses'] ?? 0);
+
                 $created = $this->addresses->create(
                     $ownerId,
                     $this->config->primaryDomain,
                     $random,
                     $localPart,
                     $preset,
-                    $siteDomain
+                    $siteDomain,
+                    $randomLen,
+                    $extraReserved,
+                    $maxActive
                 );
                 return JsonResponse::ok(['address' => $created], 201);
-            } catch (InvalidArgumentException $e) {
+            } catch (\InvalidArgumentException $e) {
                 return JsonResponse::error('INVALID_ADDRESS_INPUT', $e->getMessage(), 422);
             } catch (RuntimeException $e) {
                 if ($e->getMessage() === 'ADDRESS_CONFLICT') {
                     return JsonResponse::error('ADDRESS_CONFLICT', 'This address already exists or is reserved by tombstone history.', 409);
+                }
+                if ($e->getMessage() === 'MAX_ACTIVE_ADDRESSES_REACHED') {
+                    return JsonResponse::error('MAX_ACTIVE_ADDRESSES_REACHED', 'Maximum active mailbox limit reached per retention policy.', 422);
                 }
                 throw $e;
             }
@@ -227,6 +251,7 @@ final class ApiRouter
                 'unreadOnly' => (($query['unread'] ?? '') === '1' || ($query['unread'] ?? '') === 'true'),
                 'pinnedOnly' => (($query['pinned'] ?? '') === '1' || ($query['pinned'] ?? '') === 'true'),
                 'attachmentsOnly' => (($query['attachments'] ?? '') === '1' || ($query['attachments'] ?? '') === 'true'),
+                'spamOnly' => (($query['spam'] ?? '') === '1' || ($query['spam'] ?? '') === 'true'),
                 'search' => isset($query['q']) ? (string) $query['q'] : null,
                 'page' => isset($query['page']) && ctype_digit((string) $query['page']) ? (int) $query['page'] : 1,
                 'perPage' => isset($query['per_page']) && ctype_digit((string) $query['per_page']) ? (int) $query['per_page'] : 30,
@@ -259,6 +284,22 @@ final class ApiRouter
                 return JsonResponse::error('NOT_FOUND', 'Message not found.', 404);
             }
             return JsonResponse::ok($res);
+        }
+
+        if ($method === 'POST' && preg_match('#^/api/messages/(\d+)/spam$#', $path, $m) === 1) {
+            $isSpam = array_key_exists('isSpam', $body) ? (bool) $body['isSpam'] : true;
+            $updated = $this->messages->setSpam($ownerId, (int) $m[1], $isSpam);
+            if ($updated === null) {
+                return JsonResponse::error('NOT_FOUND', 'Message not found.', 404);
+            }
+            $this->eventLogger?->log(
+                EventLogger::CHANNEL_SPAM,
+                EventLogger::SEVERITY_INFO,
+                $isSpam ? 'MESSAGE_MARKED_SPAM' : 'MESSAGE_RESCUED_NOT_SPAM',
+                sprintf('Owner marked message #%d as %s.', (int) $m[1], $isSpam ? 'Spam' : 'Not spam'),
+                ['messageId' => (int) $m[1], 'isSpam' => $isSpam]
+            );
+            return JsonResponse::ok(['message' => $updated]);
         }
 
         if ($method === 'DELETE' && preg_match('#^/api/messages/(\d+)$#', $path, $m) === 1) {
@@ -511,8 +552,9 @@ final class ApiRouter
             $msgRow = $this->pdo->prepare(
                 'SELECT
                     COUNT(*) AS total_messages,
-                    SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END) AS unread_messages,
+                    SUM(CASE WHEN is_read = 0 AND is_spam = 0 THEN 1 ELSE 0 END) AS unread_messages,
                     SUM(CASE WHEN is_pinned = 1 THEN 1 ELSE 0 END) AS pinned_messages,
+                    SUM(CASE WHEN is_spam = 1 THEN 1 ELSE 0 END) AS spam_messages,
                     MAX(received_at) AS last_received_at
                  FROM messages WHERE owner_id = :owner_id'
             );
@@ -524,6 +566,7 @@ final class ApiRouter
                 $summary = $this->backupCoordinator->getUiSummary(1);
                 $lastBackup = $summary['runs'][0] ?? null;
             }
+            $lastCleanup = $this->readSnapshot('last_cleanup');
 
             return JsonResponse::ok([
                 'version' => AppVersion::VERSION,
@@ -536,7 +579,7 @@ final class ApiRouter
                     'totalMessages' => (int) ($m['total_messages'] ?? 0),
                     'unreadMessages' => (int) ($m['unread_messages'] ?? 0),
                     'pinnedMessages' => (int) ($m['pinned_messages'] ?? 0),
-                    'spamMessages' => 0,
+                    'spamMessages' => (int) ($m['spam_messages'] ?? 0),
                 ],
                 'storage' => $storageMetrics,
                 'policy' => $policy,
@@ -544,6 +587,7 @@ final class ApiRouter
                     'phpVersion' => PHP_VERSION,
                     'lastReceivedAtUtc' => $m['last_received_at'] !== null ? str_replace(' ', 'T', explode('.', (string) $m['last_received_at'])[0]) . 'Z' : null,
                     'lastBackup' => $lastBackup,
+                    'lastCleanup' => $lastCleanup,
                 ],
             ]);
         }
@@ -589,7 +633,7 @@ final class ApiRouter
             ]);
         }
 
-        if ($method === 'PATCH' && preg_match('#^/api/admin/policy/(storage|mail|backups)$#', $path, $m) === 1) {
+        if ($method === 'PATCH' && preg_match('#^/api/admin/policy/(storage|mail|backups|spam|retention)$#', $path, $m) === 1) {
             $section = $m[1];
             try {
                 $updatedPolicy = $this->policyService->updateSection(
@@ -633,7 +677,180 @@ final class ApiRouter
             return $this->handleAdminBackupRoute($method, $path, $ownerId, $body, $clientIp);
         }
 
+        if (str_starts_with($path, '/api/admin/antispam')) {
+            return $this->handleAdminAntispamRoute($method, $path, $ownerId, $body, $clientIp);
+        }
+
+        if (str_starts_with($path, '/api/admin/retention')) {
+            return $this->handleAdminRetentionRoute($method, $path, $ownerId, $body, $clientIp);
+        }
+
         return JsonResponse::error('ROUTE_NOT_FOUND', 'Endpoint not found.', 404);
+    }
+
+    /**
+     * @param array<string, mixed> $body
+     */
+    private function handleAdminAntispamRoute(
+        string $method,
+        string $path,
+        int $ownerId,
+        array $body,
+        string $clientIp,
+    ): JsonResponse {
+        if ($this->pdo === null || $this->policyService === null) {
+            return JsonResponse::error('ADMIN_UNAVAILABLE', 'Anti-spam service is not initialized.', 503);
+        }
+
+        $spamFilter = $this->spamFilter ?? new SpamFilterService($this->pdo);
+        $rspamd = $this->rspamd ?? new RspamdAdapter($this->config);
+
+        if ($method === 'GET' && $path === '/api/admin/antispam') {
+            $data = $spamFilter->getListsAndRules();
+            return JsonResponse::ok([
+                'policy' => $this->policyService->getEffectivePolicy(),
+                'lists' => $data['lists'],
+                'rules' => $data['rules'],
+                'rspamd' => $rspamd->probeHealth(),
+            ]);
+        }
+
+        if ($method === 'POST' && $path === '/api/admin/antispam/lists') {
+            try {
+                $entry = $spamFilter->addListEntry(
+                    (string) ($body['listType'] ?? ''),
+                    (string) ($body['entryType'] ?? ''),
+                    (string) ($body['pattern'] ?? ''),
+                    array_key_exists('includeSubdomains', $body) ? (bool) $body['includeSubdomains'] : true,
+                    (string) ($body['scopeField'] ?? 'both'),
+                    isset($body['note']) ? (string) $body['note'] : null
+                );
+                $this->auditService?->record($ownerId, 'antispam.list_add', 'spam_list', $entry['pattern'], null, $entry, $clientIp);
+                return JsonResponse::ok(['entry' => $entry, 'antispam' => $spamFilter->getListsAndRules()], 201);
+            } catch (\InvalidArgumentException $e) {
+                return JsonResponse::error('INVALID_INPUT', $e->getMessage(), 422);
+            }
+        }
+
+        if ($method === 'DELETE' && preg_match('#^/api/admin/antispam/lists/(\d+)$#', $path, $m) === 1) {
+            $deleted = $spamFilter->deleteListEntry((int) $m[1]);
+            if (!$deleted) {
+                return JsonResponse::error('NOT_FOUND', 'List entry not found.', 404);
+            }
+            $this->auditService?->record($ownerId, 'antispam.list_delete', 'spam_list', $m[1], null, null, $clientIp);
+            return JsonResponse::ok(['ok' => true]);
+        }
+
+        if ($method === 'POST' && $path === '/api/admin/antispam/rules') {
+            try {
+                $rule = $spamFilter->createRule($body);
+                $this->auditService?->record($ownerId, 'antispam.rule_add', 'spam_rule', (string) $rule['id'], null, $rule, $clientIp);
+                return JsonResponse::ok(['rule' => $rule, 'antispam' => $spamFilter->getListsAndRules()], 201);
+            } catch (\InvalidArgumentException $e) {
+                return JsonResponse::error('INVALID_INPUT', $e->getMessage(), 422);
+            }
+        }
+
+        if ($method === 'PATCH' && preg_match('#^/api/admin/antispam/rules/(\d+)$#', $path, $m) === 1) {
+            $enabled = array_key_exists('isEnabled', $body) ? (bool) $body['isEnabled'] : true;
+            if (!$spamFilter->setRuleEnabled((int) $m[1], $enabled)) {
+                return JsonResponse::error('NOT_FOUND', 'Spam rule not found.', 404);
+            }
+            $this->auditService?->record($ownerId, 'antispam.rule_toggle', 'spam_rule', $m[1], null, ['isEnabled' => $enabled], $clientIp);
+            return JsonResponse::ok(['ok' => true]);
+        }
+
+        if ($method === 'DELETE' && preg_match('#^/api/admin/antispam/rules/(\d+)$#', $path, $m) === 1) {
+            if (!$spamFilter->deleteRule((int) $m[1])) {
+                return JsonResponse::error('NOT_FOUND', 'Spam rule not found.', 404);
+            }
+            $this->auditService?->record($ownerId, 'antispam.rule_delete', 'spam_rule', $m[1], null, null, $clientIp);
+            return JsonResponse::ok(['ok' => true]);
+        }
+
+        if ($method === 'POST' && $path === '/api/admin/antispam/test') {
+            $spamPolicy = $this->policyService->getEffectivePolicy()['spam'];
+            $result = $spamFilter->evaluate(
+                (string) ($body['envelopeSender'] ?? ''),
+                (string) ($body['fromAddress'] ?? ''),
+                (string) ($body['subject'] ?? ''),
+                (string) ($body['bodyText'] ?? ''),
+                (string) ($body['rawHeaders'] ?? ''),
+                $spamPolicy,
+                null,
+                null,
+                false
+            );
+            return JsonResponse::ok(['result' => $result]);
+        }
+
+        if ($method === 'POST' && $path === '/api/admin/antispam/rescan') {
+            $spamPolicy = $this->policyService->getEffectivePolicy()['spam'];
+            $summary = $spamFilter->rescanExistingMessages($ownerId, $spamPolicy);
+            $this->auditService?->record($ownerId, 'antispam.rescan', 'messages', 'owner_' . $ownerId, null, $summary, $clientIp);
+            $this->eventLogger?->log(EventLogger::CHANNEL_SPAM, EventLogger::SEVERITY_INFO, 'SPAM_RESCAN_COMPLETED', 'Completed confirmed spam rescan on existing mailbox.', $summary);
+            return JsonResponse::ok(['rescan' => $summary]);
+        }
+
+        return JsonResponse::error('ROUTE_NOT_FOUND', 'Endpoint not found.', 404);
+    }
+
+    /**
+     * @param array<string, mixed> $body
+     */
+    private function handleAdminRetentionRoute(
+        string $method,
+        string $path,
+        int $ownerId,
+        array $body,
+        string $clientIp,
+    ): JsonResponse {
+        if ($this->pdo === null || $this->policyService === null) {
+            return JsonResponse::error('ADMIN_UNAVAILABLE', 'Retention service is not initialized.', 503);
+        }
+
+        $retention = $this->retentionService ?? new RetentionService($this->pdo, $this->storage, $this->policyService, $this->eventLogger);
+
+        if ($method === 'GET' && $path === '/api/admin/retention') {
+            return JsonResponse::ok([
+                'policy' => $this->policyService->getEffectivePolicy(),
+                'preview' => $retention->previewCleanup(),
+                'lastCleanup' => $this->readSnapshot('last_cleanup'),
+            ]);
+        }
+
+        if ($method === 'POST' && $path === '/api/admin/retention/cleanup') {
+            if (!$this->hasRecentReauthOrPassword($ownerId, $body)) {
+                return JsonResponse::error('REAUTH_REQUIRED', 'Owner password confirmation is required before running retention cleanup.', 403);
+            }
+            $report = $retention->runCleanup();
+            $this->auditService?->record($ownerId, 'retention.cleanup_now', 'messages', 'cleanup', null, $report, $clientIp);
+            return JsonResponse::ok([
+                'report' => $report,
+                'preview' => $retention->previewCleanup(),
+            ]);
+        }
+
+        return JsonResponse::error('ROUTE_NOT_FOUND', 'Endpoint not found.', 404);
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    private function readSnapshot(string $key): ?array
+    {
+        if ($this->pdo === null) {
+            return null;
+        }
+        try {
+            $stmt = $this->pdo->prepare('SELECT payload_json FROM collector_snapshots WHERE snapshot_key = :k LIMIT 1');
+            $stmt->execute(['k' => $key]);
+            $raw = $stmt->fetchColumn();
+            $decoded = is_string($raw) ? json_decode($raw, true) : null;
+            return is_array($decoded) ? $decoded : null;
+        } catch (\Throwable) {
+            return null;
+        }
     }
 
     /**

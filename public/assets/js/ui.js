@@ -174,6 +174,13 @@ export function renderWorkspaceShell(root, state) {
                             </span>
                             <span class="count-pill" id="all-unread-count" hidden>0</span>
                         </button>
+                        <button type="button" class="scope-row ${state.selectedScope === 'spam' ? 'is-active' : ''}" id="spam-folder-btn">
+                            <span class="scope-row-main">
+                                ${iconSvg('shield-alert', 'icon-sm')}
+                                <span>${escapeHtml(t('rail.spamFolder'))}</span>
+                            </span>
+                            <span class="count-pill" id="spam-folder-count" hidden>0</span>
+                        </button>
 
                         <div class="rail-divider" role="separator"></div>
 
@@ -308,7 +315,7 @@ export function renderWorkspaceShell(root, state) {
                     <div class="form-field">
                         <span class="form-label">${escapeHtml(t('addresses.ttlLabel'))}</span>
                         <div class="ttl-grid" id="create-ttl-grid">
-                            ${['10m', '1h', '24h', '7d', 'never']
+                            ${(state.enabledTtlPresets || ['10m', '1h', '24h', '7d', 'never'])
                                 .map((p) => `<button type="button" class="ttl-option" data-create-ttl="${p}">${escapeHtml(t('ttl.' + p))}</button>`)
                                 .join('')}
                         </div>
@@ -424,12 +431,22 @@ export function renderAddressesPane(state) {
     const totalUnread = state.addresses.reduce((acc, a) => acc + (a.unreadCount || 0), 0);
     const allUnreadEl = document.getElementById('all-unread-count');
     const allBtn = document.getElementById('all-inbox-btn');
+    const spamBtn = document.getElementById('spam-folder-btn');
+    const spamCountEl = document.getElementById('spam-folder-count');
     if (allUnreadEl) {
         allUnreadEl.textContent = String(totalUnread);
         allUnreadEl.hidden = totalUnread === 0;
     }
     if (allBtn) {
         allBtn.classList.toggle('is-active', state.selectedScope === 'all');
+    }
+    const spamCount = Number(state.systemStatus?.spamMessages ?? state.messagesResult?.spamTotal ?? 0);
+    if (spamCountEl) {
+        spamCountEl.textContent = String(spamCount);
+        spamCountEl.hidden = spamCount === 0;
+    }
+    if (spamBtn) {
+        spamBtn.classList.toggle('is-active', state.selectedScope === 'spam');
     }
 
     document.querySelectorAll('.rail-tab').forEach((btn) => {
@@ -535,9 +552,9 @@ export function renderListPane(state) {
     const copyScopeBtn = document.getElementById('list-copy-scope-btn');
     const scopeTtlEl = document.getElementById('list-scope-ttl');
 
-    if (state.selectedScope === 'all') {
+    if (state.selectedScope === 'all' || state.selectedScope === 'spam') {
         if (titleEl) {
-            titleEl.textContent = t('rail.allInbox');
+            titleEl.textContent = state.selectedScope === 'spam' ? t('rail.spamFolder') : t('rail.allInbox');
             titleEl.classList.remove('is-mono');
         }
         if (copyScopeBtn) copyScopeBtn.hidden = true;
@@ -613,8 +630,8 @@ export function renderListPane(state) {
                             <div class="msg-meta-row">
                                 <div class="msg-meta-left">
                                     ${
-                                        state.selectedScope === 'all'
-                                            ? `<span class="msg-recipient-tag">${escapeHtml(msg.envelopeRecipient)}</span>`
+                                        state.selectedScope === 'all' || state.selectedScope === 'spam'
+                                            ? `<span class="msg-recipient-tag">${escapeHtml(msg.envelopeRecipient)}</span><span>${escapeHtml(t('categories.' + msg.category))}</span>`
                                             : `<span>${escapeHtml(t('categories.' + msg.category))}</span>`
                                     }
                                 </div>
@@ -1104,6 +1121,10 @@ export function renderReaderPane(state, resolvedTheme, hydratedHtml = null) {
                 }
             </div>
             <div class="reader-toolbar-group">
+                <button type="button" class="btn btn-secondary btn-sm ${msg.isSpam ? 'is-active' : ''}" id="reader-spam-btn" title="${escapeHtml(t(msg.isSpam ? 'reader.notSpam' : 'reader.markSpam'))}" aria-label="${escapeHtml(t(msg.isSpam ? 'reader.notSpam' : 'reader.markSpam'))}">
+                    ${iconSvg(msg.isSpam ? 'shield-check' : 'shield-alert', 'icon-sm')}
+                    <span class="toolbar-label-desktop">${escapeHtml(t(msg.isSpam ? 'reader.notSpam' : 'reader.markSpam'))}</span>
+                </button>
                 <button type="button" class="btn btn-secondary btn-sm desktop-only ${isFullWidth ? 'is-active' : ''}" id="reader-width-toggle-btn" aria-pressed="${isFullWidth ? 'true' : 'false'}" title="${escapeHtml(widthBtnTip)}" aria-label="${escapeHtml(widthBtnTip)}">
                     ${iconSvg(isFullWidth ? 'minimize-2' : 'maximize-2', 'icon-sm')}
                     <span class="toolbar-label-desktop">${escapeHtml(widthBtnLabel)}</span>
@@ -1157,11 +1178,22 @@ export function renderReaderPane(state, resolvedTheme, hydratedHtml = null) {
                                 ? `<span class="meta-key">${escapeHtml(t('reader.techMessageId'))}</span><span class="meta-mono">${escapeHtml(msg.messageIdHeader)}</span>`
                                 : ''
                         }
+                        ${
+                            msg.authResults
+                                ? `<span class="meta-key">SPF / DKIM / DMARC</span><span class="meta-mono">SPF=${escapeHtml(msg.authResults.spf || '—')} DKIM=${escapeHtml(msg.authResults.dkim || '—')} DMARC=${escapeHtml(msg.authResults.dmarc || '—')}</span>`
+                                : ''
+                        }
                     </div>
                     <pre class="raw-headers-box">${escapeHtml(msg.rawHeaders)}</pre>
                 </div>
             </div>
         </header>
+
+        ${
+            msg.isSpam
+                ? `<div class="reader-notice is-warning">${iconSvg('shield-alert', 'icon-sm')}<span>${escapeHtml(t('reader.spamBanner', { reason: msg.spamReason || 'Spam' }))}</span></div>`
+                : ''
+        }
 
         ${
             useHtml && msg.hasRemoteResourcesBlocked

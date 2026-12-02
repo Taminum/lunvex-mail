@@ -13,6 +13,8 @@ use LunvexMail\Mail\HtmlSanitizerService;
 use LunvexMail\Mail\MessageClassifier;
 use LunvexMail\Mail\MimeParserAdapter;
 use LunvexMail\Mail\OtpExtractor;
+use LunvexMail\Mail\RspamdAdapter;
+use LunvexMail\Mail\SpamFilterService;
 use LunvexMail\Storage\StorageQuotaService;
 
 // Standard sysexits.h codes expected by Postfix pipe(8)
@@ -92,6 +94,8 @@ try {
         $policyService,
         $quotaService,
         $eventLogger,
+        new SpamFilterService($pdo),
+        new RspamdAdapter($config),
     );
 
     $result = $delivery->deliver($recipient, $sender, $rawEml);
@@ -114,6 +118,11 @@ switch ($result['status']) {
         error_log(sprintf('[lunvex-ingest] REJECT recipient=%s reason=%s', strtolower($recipient), $result['reason']));
         fwrite(STDERR, $result['reason'] . PHP_EOL);
         exit(EX_NOUSER);
+
+    case DeliveryService::STATUS_REJECTED_SPAM:
+        error_log(sprintf('[lunvex-ingest] SPAM_REJECT recipient=%s reason=%s', strtolower($recipient), $result['reason']));
+        fwrite(STDERR, $result['reason'] . PHP_EOL);
+        exit(EX_DATAERR);
 
     case DeliveryService::STATUS_QUOTA_EXCEEDED:
         error_log(sprintf('[lunvex-ingest] QUOTA_EXCEEDED recipient=%s', strtolower($recipient)));

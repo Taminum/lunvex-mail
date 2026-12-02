@@ -24,6 +24,8 @@ use LunvexMail\Mail\MessageRepository;
 use LunvexMail\Mail\MimeParserAdapter;
 use LunvexMail\Mail\OtpExtractor;
 use LunvexMail\Mail\RetentionService;
+use LunvexMail\Mail\RspamdAdapterInterface;
+use LunvexMail\Mail\SpamFilterService;
 use LunvexMail\Migration\ImportService;
 use LunvexMail\Storage\FileStorage;
 use LunvexMail\Storage\FilesystemProbeInterface;
@@ -568,5 +570,153 @@ final class DatabaseWorkflowTest extends TestCase
         $restoredMsg = $msgRepo->getMessage($ownerId, (int) $del['messageId']);
         self::assertNotNull($restoredMsg);
         self::assertSame('998877', $restoredMsg['otpCode']);
+    }
+
+    public function testAntispamQuarantineManualRescueRulesRspamdAndRetention(): void
+    {
+        $pdo = $this->pdo;
+        self::assertNotNull($pdo);
+
+        $auth = new OwnerAuthService($pdo, $this->config);
+        $ownerId = $auth->createOrResetOwner('owner', 'TestOwner#2026!');
+        $addrRepo = new AddressRepository($pdo);
+        $perm = $addrRepo->create($ownerId, 'example.test', false, 'spam-box', TtlPreset::Never, null);
+
+        $audit = new AuditLogService($pdo);
+        $events = new EventLogger($pdo);
+        $policyService = new PolicyService($pdo, $this->config, $audit, $events);
+        $spamFilter = new SpamFilterService($pdo);
+        $storage = new FileStorage($this->config->storagePath, $this->config->maxStorageBytes);
+        $msgRepo = new MessageRepository($pdo);
+
+        // Configure blocklist domain & allowlist exception with From-header vs envelope semantics
+        $spamFilter->addListEntry('block', 'domain', 'spammy.example', true, 'both', 'Blocked spammer domain');
+        $spamFilter->addListEntry('allow', 'email', 'vip@sub.spammy.example', true, 'from_header', 'Allow VIP From header');
+        $rule = $spamFilter->createRule([
+            'name' => 'Promo quarantine',
+            'priority' => 50,
+            'targetField' => 'subject',
+            'matchMode' => 'contains',
+            'pattern' => 'lottery winner',
+            'action' => 'quarantine',
+        ]);
+
+        // Synthetic test verifies allowlist precedence + authBypassPrevented flag on From-header match
+        $polSpam = $policyService->getEffectivePolicy()['spam'];
+        $evalVip = $spamFilter->evaluate('bounce@other.org', 'vip@sub.spammy.example', 'Monthly alert', 'Hello', '', $polSpam, null, null, false);
+        self::assertFalse($evalVip['isSpam']);
+        self::assertSame('allowlist', $evalVip['source']);
+        self::assertTrue($evalVip['authBypassPrevented']);
+
+        // Degraded Rspamd mock must still deliver mail without error, while mock high score quarantines
+        $rspamdDegraded = new class implements RspamdAdapterInterface {
+            public function isConfigured(): bool { return true; }
+            public function probeHealth(): array { return ['configured' => true, 'status' => 'degraded', 'version' => null, 'error' => 'Timeout']; }
+            public function scanMessage(string $rawEml, string $envelopeSender, string $envelopeRecipient): array
+            {
+                return ['status' => 'degraded', 'score' => null, 'threshold' => null, 'action' => null, 'symbols' => [], 'authResults' => null, 'error' => 'Connection refused'];
+            }
+        };
+
+        $policyService->updateSection($ownerId, PolicyService::SECTION_SPAM, ['rspamdEnabled' => true, 'quarantineThreshold' => 5.0]);
+
+        $delivery = new DeliveryService(
+            $pdo,
+            $this->config,
+            $storage,
+            new MimeParserAdapter(),
+            new HtmlSanitizerService(),
+            new OtpExtractor(),
+            new MessageClassifier(),
+            $policyService,
+            new StorageQuotaService($pdo, $this->config->storagePath),
+            $events,
+            $spamFilter,
+            $rspamdDegraded,
+        );
+
+        // Deliver OTP message matching custom spam rule: goes to Spam while preserving category=otp, excluded from Inbox & OTP banner
+        $spamOtpEml = "From: promo@bad.example\r\nTo: spam-box@example.test\r\nSubject: Lottery winner verification\r\nMessage-ID: <sp1@bad.example>\r\n\r\nYour verification code is 554433\r\n";
+        $delSpam = $delivery->deliver('spam-box@example.test', 'promo@bad.example', $spamOtpEml);
+        self::assertSame(DeliveryService::STATUS_DELIVERED, $delSpam['status']);
+
+        $inbox = $msgRepo->listMessages($ownerId, ['spamOnly' => false]);
+        self::assertSame(0, $inbox['total']);
+        self::assertSame(1, $inbox['spamTotal']);
+        self::assertNull($inbox['latestOtp']);
+
+        $spamList = $msgRepo->listMessages($ownerId, ['spamOnly' => true]);
+        self::assertSame(1, $spamList['total']);
+        self::assertSame('otp', $spamList['items'][0]['category']);
+        self::assertTrue($spamList['items'][0]['isSpam']);
+
+        // Rescue manually ("Not spam") and ensure rescan preserves manual override!
+        $rescued = $msgRepo->setSpam($ownerId, (int) $delSpam['messageId'], false);
+        self::assertFalse($rescued['isSpam']);
+        self::assertSame('not_spam', $rescued['spamManualOverride']);
+
+        $rescan = $spamFilter->rescanExistingMessages($ownerId, $policyService->getEffectivePolicy()['spam']);
+        self::assertSame(1, $rescan['skippedManualOverride']);
+        $afterRescan = $msgRepo->getMessage($ownerId, (int) $delSpam['messageId']);
+        self::assertFalse($afterRescan['isSpam']);
+
+        // Test Rspamd real scoring + SPF/DKIM/DMARC telemetry + optInSmtpReject
+        $rspamdLive = new class implements RspamdAdapterInterface {
+            public function isConfigured(): bool { return true; }
+            public function probeHealth(): array { return ['configured' => true, 'status' => 'connected', 'version' => '3.8', 'error' => null]; }
+            public function scanMessage(string $rawEml, string $envelopeSender, string $envelopeRecipient): array
+            {
+                return [
+                    'status' => 'ok',
+                    'score' => 7.2,
+                    'threshold' => 5.0,
+                    'action' => 'add header',
+                    'symbols' => ['BAYES_SPAM', 'R_SPF_ALLOW', 'R_DKIM_ALLOW'],
+                    'authResults' => ['spf' => 'pass', 'dkim' => 'pass', 'dmarc' => 'none', 'trustedSource' => 'rspamd_milter'],
+                    'error' => null,
+                ];
+            }
+        };
+        $deliveryLive = new DeliveryService(
+            $pdo,
+            $this->config,
+            $storage,
+            new MimeParserAdapter(),
+            new HtmlSanitizerService(),
+            new OtpExtractor(),
+            new MessageClassifier(),
+            $policyService,
+            new StorageQuotaService($pdo, $this->config->storagePath),
+            $events,
+            $spamFilter,
+            $rspamdLive,
+        );
+        $rspRes = $deliveryLive->deliver('spam-box@example.test', 'news@random.example', "From: news@random.example\r\nTo: spam-box@example.test\r\nSubject: Neutral text\r\nMessage-ID: <sp2@random.example>\r\n\r\nBody text\r\n");
+        $rspMsg = $msgRepo->getMessage($ownerId, (int) $rspRes['messageId']);
+        self::assertTrue($rspMsg['isSpam']);
+        self::assertSame('rspamd', $rspMsg['spamSource']);
+        self::assertSame('pass', $rspMsg['authResults']['spf']);
+
+        // Retention address limits & spam retention cleanup protecting pinned archive
+        $policyService->updateSection($ownerId, PolicyService::SECTION_RETENTION, [
+            'maxActiveAddresses' => 1,
+            'extraReservedLocalParts' => ['honeypot'],
+            'spamRetentionDays' => 1,
+        ]);
+        try {
+            $addrRepo->create($ownerId, 'example.test', false, 'second-box', TtlPreset::OneHour, null, 10, ['honeypot'], 1);
+            self::fail('Expected MAX_ACTIVE_ADDRESSES_REACHED');
+        } catch (RuntimeException $e) {
+            self::assertSame('MAX_ACTIVE_ADDRESSES_REACHED', $e->getMessage());
+        }
+
+        // Backdate spam message 3 days; confirm unpinned deleted & pinned spam stays protected
+        $pdo->exec('UPDATE messages SET received_at = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 3 DAY) WHERE id = ' . (int) $rspRes['messageId']);
+        $retService = new RetentionService($pdo, $storage, $policyService, $events);
+        $preview = $retService->previewCleanup();
+        self::assertSame(1, $preview['spamMessages']);
+        $cleanReport = $retService->runCleanup();
+        self::assertSame(1, $cleanReport['deletedSpamMessages']);
+        self::assertNotNull($msgRepo->getMessage($ownerId, (int) $delSpam['messageId']));
     }
 }

@@ -15,6 +15,9 @@ use LunvexMail\Bootstrap;
 use LunvexMail\Http\ApiRouter;
 use LunvexMail\Http\JsonResponse;
 use LunvexMail\Mail\MessageRepository;
+use LunvexMail\Mail\RetentionService;
+use LunvexMail\Mail\RspamdAdapter;
+use LunvexMail\Mail\SpamFilterService;
 use LunvexMail\Storage\StorageMetricsService;
 
 try {
@@ -28,6 +31,9 @@ try {
     $metricsService = new StorageMetricsService($config);
     $backupService = new BackupService($pdo, $storage);
     $backupCoordinator = new BackupCoordinator($pdo, $config, $storage, $policyService, $backupService, null, $events, $audit);
+    $rspamd = new RspamdAdapter($config);
+    $spamFilter = new SpamFilterService($pdo, $rspamd);
+    $retentionService = new RetentionService($pdo, $storage, $policyService, $events);
     $router = new ApiRouter(
         $config,
         $auth,
@@ -41,6 +47,9 @@ try {
         $pdo,
         $backupCoordinator,
         $backupService,
+        $spamFilter,
+        $rspamd,
+        $retentionService,
     );
 
     $method = (string) ($_SERVER['REQUEST_METHOD'] ?? 'GET');

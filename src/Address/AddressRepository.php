@@ -29,8 +29,8 @@ final class AddressRepository
         $sql = 'SELECT a.id, a.local_part, a.full_address, a.site_domain, a.ttl_preset, a.status,
                        a.created_at, a.expires_at, a.paused_at, a.deleted_at,
                        d.domain,
-                       (SELECT COUNT(*) FROM messages m WHERE m.address_id = a.id AND m.is_read = 0) AS unread_count,
-                       (SELECT COUNT(*) FROM messages m WHERE m.address_id = a.id) AS total_count,
+                       (SELECT COUNT(*) FROM messages m WHERE m.address_id = a.id AND m.is_read = 0 AND m.is_spam = 0) AS unread_count,
+                       (SELECT COUNT(*) FROM messages m WHERE m.address_id = a.id AND m.is_spam = 0) AS total_count,
                        (SELECT COUNT(*) FROM messages m WHERE m.address_id = a.id AND m.is_pinned = 1) AS pinned_count
                 FROM mail_addresses a
                 INNER JOIN mail_domains d ON d.id = a.domain_id
@@ -59,8 +59,8 @@ final class AddressRepository
         $stmt = $this->pdo->prepare(
             'SELECT a.id, a.local_part, a.full_address, a.site_domain, a.ttl_preset, a.status,
                     a.created_at, a.expires_at, a.paused_at, a.deleted_at, d.domain,
-                    (SELECT COUNT(*) FROM messages m WHERE m.address_id = a.id AND m.is_read = 0) AS unread_count,
-                    (SELECT COUNT(*) FROM messages m WHERE m.address_id = a.id) AS total_count,
+                    (SELECT COUNT(*) FROM messages m WHERE m.address_id = a.id AND m.is_read = 0 AND m.is_spam = 0) AS unread_count,
+                    (SELECT COUNT(*) FROM messages m WHERE m.address_id = a.id AND m.is_spam = 0) AS total_count,
                     (SELECT COUNT(*) FROM messages m WHERE m.address_id = a.id AND m.is_pinned = 1) AS pinned_count
              FROM mail_addresses a
              INNER JOIN mail_domains d ON d.id = a.domain_id
@@ -74,8 +74,9 @@ final class AddressRepository
     }
 
     /**
-     * Creates either a random or manual address with tombstone collision protection.
+     * Creates either a random or manual address with tombstone collision protection and policy limits.
      *
+     * @param list<string> $extraReserved
      * @return array<string, mixed>
      */
     public function create(
@@ -85,9 +86,24 @@ final class AddressRepository
         ?string $manualLocalPart,
         TtlPreset $preset,
         ?string $siteDomainInput,
+        int $randomLocalPartLength = 10,
+        array $extraReserved = [],
+        int $maxActiveAddresses = 0,
     ): array {
         $domainRow = $this->getDomainByName($primaryDomain);
         $siteDomain = AddressValidator::normalizeSiteDomain($siteDomainInput);
+
+        if ($maxActiveAddresses > 0) {
+            $cntStmt = $this->pdo->prepare(
+                'SELECT COUNT(*) FROM mail_addresses
+                 WHERE owner_id = :owner_id AND status IN (\'active\', \'paused\')
+                   AND (expires_at IS NULL OR expires_at > UTC_TIMESTAMP())'
+            );
+            $cntStmt->execute(['owner_id' => $ownerId]);
+            if ((int) $cntStmt->fetchColumn() >= $maxActiveAddresses) {
+                throw new RuntimeException('MAX_ACTIVE_ADDRESSES_REACHED');
+            }
+        }
 
         $now = new DateTimeImmutable('now', new DateTimeZone('UTC'));
         $nowSql = $now->format('Y-m-d H:i:s');
@@ -96,9 +112,9 @@ final class AddressRepository
         $this->pdo->beginTransaction();
         try {
             if ($random) {
-                $localPart = $this->pickUnusedRandomLocalPart($domainRow['domain']);
+                $localPart = $this->pickUnusedRandomLocalPart($domainRow['domain'], $randomLocalPartLength, $extraReserved);
             } else {
-                $localPart = AddressValidator::normalizeManualLocalPart((string) $manualLocalPart);
+                $localPart = AddressValidator::normalizeManualLocalPart((string) $manualLocalPart, $extraReserved);
                 $candidateFull = $localPart . '@' . $domainRow['domain'];
                 if ($this->addressOrTombstoneExists($candidateFull)) {
                     throw new RuntimeException('ADDRESS_CONFLICT');
@@ -302,11 +318,14 @@ final class AddressRepository
         return [$keys, $freedBytes];
     }
 
-    private function pickUnusedRandomLocalPart(string $domain): string
+    /**
+     * @param list<string> $extraReserved
+     */
+    private function pickUnusedRandomLocalPart(string $domain, int $length = 10, array $extraReserved = []): string
     {
         for ($i = 0; $i < 25; $i++) {
-            $candidate = AddressValidator::generateRandomLocalPart(10);
-            if (!$this->addressOrTombstoneExists($candidate . '@' . $domain)) {
+            $candidate = AddressValidator::generateRandomLocalPart($length);
+            if (!AddressValidator::isReservedLocalPart($candidate, $extraReserved) && !$this->addressOrTombstoneExists($candidate . '@' . $domain)) {
                 return $candidate;
             }
         }

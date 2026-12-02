@@ -79,6 +79,10 @@ function renderActiveAdminTab(tab, state) {
             return renderBackupsTab(state);
         case 'mail':
             return renderMailPolicyTab(state);
+        case 'antispam':
+            return renderAntispamTab(state);
+        case 'retention':
+            return renderRetentionTab(state);
         default:
             return renderPendingTab(tab);
     }
@@ -656,6 +660,293 @@ function renderBackupsTab(state) {
                                    .join('')}
                            </div>`
                 }
+            </section>
+        </div>
+    `;
+}
+
+function renderAntispamTab(state) {
+    const as = state.adminData?.antispam;
+    const pol = state.adminData?.policy?.spam;
+    if (!as || !pol) {
+        return `<div class="empty-state"><p class="empty-state-title">${escapeHtml(t('common.loading'))}</p></div>`;
+    }
+
+    const rspamd = as.rspamd || {};
+    const lists = as.lists || [];
+    const rules = as.rules || [];
+    const testRes = state.adminData?.spamTestResult;
+
+    const rspamdClass = rspamd.status === 'connected' ? 'is-ok' : rspamd.status === 'not_configured' ? 'is-warning' : 'is-danger';
+
+    return `
+        <div class="admin-stack">
+            <div class="admin-grid">
+                <section class="admin-card">
+                    <div class="admin-card-head">
+                        <h2 class="admin-card-title">${escapeHtml(t('admin.antispam.statusTitle'))}</h2>
+                        <span class="admin-badge ${rspamdClass}">${escapeHtml(rspamd.status || 'not_configured')}</span>
+                    </div>
+                    <p class="field-hint">${escapeHtml(t('admin.antispam.precedenceHint'))}</p>
+                    <form id="admin-spam-form" class="admin-form" style="margin-top:10px;">
+                        <label class="admin-checkbox-row">
+                            <input type="checkbox" id="admin-spam-enabled" ${pol.enabled ? 'checked' : ''}>
+                            <span>${escapeHtml(t('admin.antispam.enabledLabel'))}</span>
+                        </label>
+                        <label class="admin-checkbox-row">
+                            <input type="checkbox" id="admin-spam-preserve-otp" ${pol.preserveOtpQuarantine ? 'checked' : ''}>
+                            <span>${escapeHtml(t('admin.antispam.preserveOtpLabel'))}</span>
+                        </label>
+                        <div class="admin-form-row">
+                            <div class="form-field">
+                                <label class="form-label" for="admin-spam-qthresh">${escapeHtml(t('admin.antispam.quarantineThresholdLabel'))}</label>
+                                <input type="number" step="0.5" min="1" max="100" id="admin-spam-qthresh" class="text-input" value="${Number(pol.quarantineThreshold ?? 5)}">
+                            </div>
+                            <div class="form-field">
+                                <label class="form-label" for="admin-spam-rthresh">${escapeHtml(t('admin.antispam.rejectThresholdLabel'))}</label>
+                                <input type="number" step="0.5" min="5" max="200" id="admin-spam-rthresh" class="text-input" value="${Number(pol.rejectThreshold ?? 15)}">
+                            </div>
+                        </div>
+                        <label class="admin-checkbox-row">
+                            <input type="checkbox" id="admin-spam-rspamd-enabled" ${pol.rspamdEnabled ? 'checked' : ''}>
+                            <span>${escapeHtml(t('admin.antispam.rspamdEnabledLabel'))}</span>
+                        </label>
+                        <label class="admin-checkbox-row">
+                            <input type="checkbox" id="admin-spam-optin-reject" ${pol.optInSmtpReject ? 'checked' : ''}>
+                            <span>${escapeHtml(t('admin.antispam.optInRejectLabel'))}</span>
+                        </label>
+                        ${rspamd.error ? `<div class="reader-notice is-warning">${escapeHtml(rspamd.error)}</div>` : ''}
+                        <div class="admin-form-actions">
+                            <button type="button" class="btn btn-secondary btn-sm" id="admin-spam-rescan-btn">${escapeHtml(t('admin.antispam.rescanBtn'))}</button>
+                            <button type="submit" class="btn btn-primary">${escapeHtml(t('admin.antispam.saveBtn'))}</button>
+                        </div>
+                    </form>
+                </section>
+
+                <section class="admin-card">
+                    <div class="admin-card-head">
+                        <h2 class="admin-card-title">${escapeHtml(t('admin.antispam.testerTitle'))}</h2>
+                    </div>
+                    <form id="admin-spam-test-form" class="admin-form">
+                        <div class="admin-form-row">
+                            <input type="text" id="spam-test-env" class="text-input" placeholder="envelope@sender.test">
+                            <input type="text" id="spam-test-from" class="text-input" placeholder="From header sender@domain.test">
+                        </div>
+                        <input type="text" id="spam-test-subj" class="text-input" placeholder="Subject">
+                        <input type="text" id="spam-test-body" class="text-input" placeholder="Body excerpt">
+                        <div class="admin-form-actions">
+                            <button type="submit" class="btn btn-secondary btn-sm">${escapeHtml(t('admin.antispam.testBtn'))}</button>
+                        </div>
+                    </form>
+                    ${
+                        testRes
+                            ? `<div class="reader-notice ${testRes.isSpam ? 'is-warning' : ''}" style="margin-top:10px;">
+                                   <strong>${escapeHtml(testRes.action)}</strong> (${escapeHtml(testRes.source || 'default')}) — ${escapeHtml(testRes.reason || 'Clean Inbox')}
+                               </div>`
+                            : ''
+                    }
+                </section>
+            </div>
+
+            <div class="admin-grid">
+                <section class="admin-card">
+                    <div class="admin-card-head">
+                        <h2 class="admin-card-title">${escapeHtml(t('admin.antispam.listsTitle'))}</h2>
+                    </div>
+                    <form id="admin-spam-list-form" class="admin-form">
+                        <div class="admin-form-row">
+                            <select id="spam-list-type" class="select-input">
+                                <option value="allow">${escapeHtml(t('admin.antispam.listTypeAllow'))}</option>
+                                <option value="block">${escapeHtml(t('admin.antispam.listTypeBlock'))}</option>
+                            </select>
+                            <select id="spam-entry-type" class="select-input">
+                                <option value="domain">${escapeHtml(t('admin.antispam.entryTypeDomain'))}</option>
+                                <option value="email">${escapeHtml(t('admin.antispam.entryTypeEmail'))}</option>
+                            </select>
+                        </div>
+                        <div class="admin-form-row">
+                            <input type="text" id="spam-list-pattern" class="text-input" placeholder="example.org or user@example.org" required>
+                            <select id="spam-list-scope" class="select-input">
+                                <option value="both">${escapeHtml(t('admin.antispam.scopeBoth'))}</option>
+                                <option value="envelope_sender">${escapeHtml(t('admin.antispam.scopeEnvelope'))}</option>
+                                <option value="from_header">${escapeHtml(t('admin.antispam.scopeFrom'))}</option>
+                            </select>
+                        </div>
+                        <label class="admin-checkbox-row">
+                            <input type="checkbox" id="spam-list-subdomains" checked>
+                            <span>${escapeHtml(t('admin.antispam.includeSubdomains'))}</span>
+                        </label>
+                        <div class="admin-form-actions">
+                            <button type="submit" class="btn btn-primary btn-sm">${escapeHtml(t('admin.antispam.addListBtn'))}</button>
+                        </div>
+                    </form>
+                    <div class="admin-stack" style="margin-top:12px;">
+                        ${lists
+                            .map(
+                                (e) => `<div class="admin-run-row">
+                                    <span><span class="admin-badge ${e.listType === 'allow' ? 'is-ok' : 'is-danger'}">${escapeHtml(e.listType)}</span> <strong class="meta-mono">${escapeHtml(e.pattern)}</strong> <span class="field-hint">(${escapeHtml(e.entryType)} · ${escapeHtml(e.scopeField)})</span></span>
+                                    <button type="button" class="btn btn-danger-ghost btn-sm" data-delete-spam-list="${e.id}">${escapeHtml(t('common.delete'))}</button>
+                                </div>`
+                            )
+                            .join('')}
+                    </div>
+                </section>
+
+                <section class="admin-card">
+                    <div class="admin-card-head">
+                        <h2 class="admin-card-title">${escapeHtml(t('admin.antispam.rulesTitle'))}</h2>
+                    </div>
+                    <form id="admin-spam-rule-form" class="admin-form">
+                        <div class="admin-form-row">
+                            <input type="text" id="spam-rule-name" class="text-input" placeholder="${escapeHtml(t('admin.antispam.ruleName'))}" required>
+                            <input type="number" id="spam-rule-prio" class="text-input" min="1" max="10000" value="100" required>
+                        </div>
+                        <div class="admin-form-row">
+                            <select id="spam-rule-field" class="select-input">
+                                <option value="subject">Subject</option>
+                                <option value="from_address">From address</option>
+                                <option value="envelope_sender">Envelope sender</option>
+                                <option value="body_text">Body text</option>
+                                <option value="any_header_text">Raw headers</option>
+                            </select>
+                            <select id="spam-rule-mode" class="select-input">
+                                <option value="contains">Contains</option>
+                                <option value="exact">Exact</option>
+                                <option value="domain">Domain</option>
+                                <option value="ends_with">Ends with</option>
+                            </select>
+                        </div>
+                        <div class="admin-form-row">
+                            <input type="text" id="spam-rule-pattern" class="text-input" placeholder="Pattern" required>
+                            <select id="spam-rule-action" class="select-input">
+                                <option value="quarantine">${escapeHtml(t('admin.antispam.ruleActionQuarantine'))}</option>
+                                <option value="allow">${escapeHtml(t('admin.antispam.ruleActionAllow'))}</option>
+                                <option value="tag">${escapeHtml(t('admin.antispam.ruleActionTag'))}</option>
+                            </select>
+                        </div>
+                        <div class="admin-form-actions">
+                            <button type="submit" class="btn btn-primary btn-sm">${escapeHtml(t('admin.antispam.addRuleBtn'))}</button>
+                        </div>
+                    </form>
+                    <div class="admin-stack" style="margin-top:12px;">
+                        ${rules
+                            .map(
+                                (r) => `<div class="admin-run-row">
+                                    <div class="admin-run-meta">
+                                        <strong>#${r.priority} ${escapeHtml(r.name)} (${escapeHtml(r.action)})</strong>
+                                        <span class="field-hint meta-mono">${escapeHtml(r.targetField)} ${escapeHtml(r.matchMode)} "${escapeHtml(r.pattern)}" · hits: ${r.hitCount}</span>
+                                    </div>
+                                    <div class="admin-preset-row">
+                                        <button type="button" class="btn btn-secondary btn-sm" data-toggle-spam-rule="${r.id}" data-next-enabled="${r.isEnabled ? '0' : '1'}">${r.isEnabled ? 'ON' : 'OFF'}</button>
+                                        <button type="button" class="btn btn-danger-ghost btn-sm" data-delete-spam-rule="${r.id}">${escapeHtml(t('common.delete'))}</button>
+                                    </div>
+                                </div>`
+                            )
+                            .join('')}
+                    </div>
+                </section>
+            </div>
+        </div>
+    `;
+}
+
+function renderRetentionTab(state) {
+    const retData = state.adminData?.retention;
+    const pol = state.adminData?.policy?.retention;
+    if (!retData || !pol) {
+        return `<div class="empty-state"><p class="empty-state-title">${escapeHtml(t('common.loading'))}</p></div>`;
+    }
+
+    const preview = retData.preview || {};
+    const allTtls = ['10m', '1h', '24h', '7d', 'never'];
+    const enabledTtls = pol.enabledTtlPresets || allTtls;
+
+    return `
+        <div class="admin-grid">
+            <section class="admin-card">
+                <div class="admin-card-head">
+                    <h2 class="admin-card-title">${escapeHtml(t('admin.retention.addressPolicyTitle'))}</h2>
+                </div>
+                <form id="admin-retention-form" class="admin-form">
+                    <div class="form-field">
+                        <label class="form-label" for="ret-default-ttl">${escapeHtml(t('admin.retention.defaultTtlLabel'))}</label>
+                        <select id="ret-default-ttl" class="select-input">
+                            ${allTtls.map((p) => `<option value="${p}" ${pol.defaultTtlPreset === p ? 'selected' : ''}>${escapeHtml(t('ttl.' + p))}</option>`).join('')}
+                        </select>
+                    </div>
+                    <div class="form-field">
+                        <span class="form-label">${escapeHtml(t('admin.retention.enabledTtlLabel'))}</span>
+                        <div class="admin-preset-row">
+                            ${allTtls
+                                .map(
+                                    (p) => `<label class="admin-checkbox-row" style="border:1px solid var(--border); padding:4px 8px; border-radius:6px;">
+                                        <input type="checkbox" class="ret-ttl-checkbox" value="${p}" ${enabledTtls.includes(p) ? 'checked' : ''}>
+                                        <span>${escapeHtml(p)}</span>
+                                    </label>`
+                                )
+                                .join('')}
+                        </div>
+                    </div>
+                    <label class="admin-checkbox-row">
+                        <input type="checkbox" id="ret-allow-random" ${pol.allowRandomAddresses ? 'checked' : ''}>
+                        <span>${escapeHtml(t('admin.retention.allowRandomLabel'))}</span>
+                    </label>
+                    <div class="admin-form-row">
+                        <div class="form-field">
+                            <label class="form-label" for="ret-rand-len">${escapeHtml(t('admin.retention.randomLengthLabel'))}</label>
+                            <input type="number" id="ret-rand-len" class="text-input" min="6" max="24" value="${Number(pol.randomLocalPartLength ?? 10)}" required>
+                        </div>
+                        <div class="form-field">
+                            <label class="form-label" for="ret-max-active">${escapeHtml(t('admin.retention.maxActiveLabel'))}</label>
+                            <input type="number" id="ret-max-active" class="text-input" min="0" max="10000" value="${Number(pol.maxActiveAddresses ?? 0)}" required>
+                        </div>
+                    </div>
+                    <div class="form-field">
+                        <label class="form-label" for="ret-extra-reserved">${escapeHtml(t('admin.retention.extraReservedLabel'))}</label>
+                        <input type="text" id="ret-extra-reserved" class="text-input" value="${escapeHtml((pol.extraReservedLocalParts || []).join(', '))}">
+                    </div>
+                    <hr style="border:none; border-top:1px solid var(--border); margin:4px 0;">
+                    <div class="form-label">${escapeHtml(t('admin.retention.messagePolicyTitle'))}</div>
+                    <div class="admin-form-row">
+                        <div class="form-field">
+                            <label class="form-label" for="ret-exp-days">${escapeHtml(t('admin.retention.expiredDaysLabel'))}</label>
+                            <input type="number" id="ret-exp-days" class="text-input" min="0" max="3650" value="${Number(pol.expiredMessageRetentionDays ?? 0)}" required>
+                        </div>
+                        <div class="form-field">
+                            <label class="form-label" for="ret-del-days">${escapeHtml(t('admin.retention.deletedDaysLabel'))}</label>
+                            <input type="number" id="ret-del-days" class="text-input" min="0" max="3650" value="${Number(pol.deletedAddressArchiveDays ?? 0)}" required>
+                        </div>
+                    </div>
+                    <div class="form-field">
+                        <label class="form-label" for="ret-spam-days">${escapeHtml(t('admin.retention.spamDaysLabel'))}</label>
+                        <input type="number" id="ret-spam-days" class="text-input" min="1" max="3650" value="${Number(pol.spamRetentionDays ?? 14)}" required>
+                    </div>
+                    <p class="field-hint">${escapeHtml(t('admin.retention.pinnedSafeHint'))}</p>
+                    <div class="admin-form-actions">
+                        <button type="submit" class="btn btn-primary">${escapeHtml(t('admin.retention.saveBtn'))}</button>
+                    </div>
+                </form>
+            </section>
+
+            <section class="admin-card">
+                <div class="admin-card-head">
+                    <h2 class="admin-card-title">${escapeHtml(t('admin.retention.cleanupTitle'))}</h2>
+                </div>
+                <div class="admin-kv-list">
+                    <div class="admin-kv-row"><span>${escapeHtml(t('admin.retention.previewExpired'))}</span><strong>${Number(preview.expiredMessages || 0)}</strong></div>
+                    <div class="admin-kv-row"><span>${escapeHtml(t('admin.retention.previewDeleted'))}</span><strong>${Number(preview.deletedArchiveMessages || 0)}</strong></div>
+                    <div class="admin-kv-row"><span>${escapeHtml(t('admin.retention.previewSpam'))}</span><strong>${Number(preview.spamMessages || 0)}</strong></div>
+                    <div class="admin-kv-row"><span>${escapeHtml(t('admin.retention.previewFreed'))}</span><strong>${escapeHtml(formatBytes(preview.estimatedFreedBytes || 0))}</strong></div>
+                </div>
+                <form id="admin-cleanup-run-form" class="admin-form" style="margin-top:14px;">
+                    <div class="form-field">
+                        <label class="form-label" for="admin-cleanup-pw">${escapeHtml(t('admin.retention.reauthLabel'))}</label>
+                        <input type="password" id="admin-cleanup-pw" class="text-input" autocomplete="current-password" required>
+                    </div>
+                    <div class="admin-form-actions">
+                        <button type="submit" class="btn btn-danger">${escapeHtml(t('admin.retention.runCleanupBtn'))}</button>
+                    </div>
+                </form>
             </section>
         </div>
     `;

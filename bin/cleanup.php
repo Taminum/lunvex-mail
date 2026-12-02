@@ -5,6 +5,8 @@ declare(strict_types=1);
 
 require_once dirname(__DIR__) . '/vendor/autoload.php';
 
+use LunvexMail\Admin\EventLogger;
+use LunvexMail\Admin\PolicyService;
 use LunvexMail\Bootstrap;
 use LunvexMail\Mail\RetentionService;
 
@@ -21,7 +23,9 @@ if ($lockHandle === false || !flock($lockHandle, LOCK_EX | LOCK_NB)) {
 
 try {
     $pdo = Bootstrap::createAppPdo($config);
-    $retention = new RetentionService($pdo, $storage);
+    $events = new EventLogger($pdo);
+    $policyService = new PolicyService($pdo, $config, null, $events);
+    $retention = new RetentionService($pdo, $storage, $policyService, $events);
     $report = $retention->runCleanup();
     echo json_encode($report, JSON_UNESCAPED_SLASHES) . PHP_EOL;
 } finally {

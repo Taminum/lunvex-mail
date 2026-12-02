@@ -22,6 +22,7 @@ final class DeliveryService
     public const STATUS_DUPLICATE = 'duplicate';
     public const STATUS_REJECTED_RECIPIENT = 'rejected_recipient';
     public const STATUS_REJECTED_INVALID = 'rejected_invalid';
+    public const STATUS_REJECTED_SPAM = 'rejected_spam';
     public const STATUS_QUOTA_EXCEEDED = 'quota_exceeded';
 
     public function __construct(
@@ -35,6 +36,8 @@ final class DeliveryService
         private readonly ?PolicyService $policyService = null,
         private readonly ?StorageQuotaService $quotaService = null,
         private readonly ?EventLogger $eventLogger = null,
+        private readonly ?SpamFilterService $spamFilter = null,
+        private readonly ?RspamdAdapterInterface $rspamd = null,
     ) {
     }
 
@@ -105,6 +108,55 @@ final class DeliveryService
             $parsed->textBody ?? $htmlTextFallback ?? '',
             $otp !== null
         );
+
+        $spamPolicy = is_array($policy['spam'] ?? null) ? $policy['spam'] : ['enabled' => true, 'preserveOtpQuarantine' => true];
+        $rspamdResult = null;
+        if (!empty($spamPolicy['rspamdEnabled']) && $this->rspamd !== null && $this->rspamd->isConfigured()) {
+            $rspamdResult = $this->rspamd->scanMessage($rawEml, $normalizedEnvSender, $recipient);
+            if (($rspamdResult['status'] ?? '') === 'degraded') {
+                $this->eventLogger?->log(
+                    EventLogger::CHANNEL_SPAM,
+                    EventLogger::SEVERITY_WARNING,
+                    'RSPAMD_DEGRADED',
+                    (string) ($rspamdResult['error'] ?? 'Rspamd unavailable during ingest; using local spam rules.'),
+                    ['recipient' => $recipient]
+                );
+            }
+        }
+
+        $effectiveSpamFilter = $this->spamFilter ?? new SpamFilterService($this->pdo, $this->rspamd);
+        $spamEval = $effectiveSpamFilter->evaluate(
+            $normalizedEnvSender,
+            $parsed->senderAddress,
+            $parsed->subject,
+            $parsed->textBody ?? $htmlTextFallback ?? '',
+            $parsed->rawHeaders,
+            $spamPolicy,
+            $rateAction === 'quarantine' ? $rateLimitExceeded : null,
+            $rspamdResult,
+            true
+        );
+
+        if ($spamEval['action'] === 'reject') {
+            $this->eventLogger?->log(
+                EventLogger::CHANNEL_SPAM,
+                EventLogger::SEVERITY_WARNING,
+                'SPAM_SMTP_REJECTED',
+                (string) ($spamEval['reason'] ?? 'Rejected by Rspamd opt-in reject threshold'),
+                ['recipient' => $recipient, 'score' => $spamEval['score']]
+            );
+            return ['status' => self::STATUS_REJECTED_SPAM, 'messageId' => null, 'reason' => (string) ($spamEval['reason'] ?? 'Rejected as spam')];
+        }
+
+        if ($spamEval['isSpam']) {
+            $this->eventLogger?->log(
+                EventLogger::CHANNEL_SPAM,
+                EventLogger::SEVERITY_INFO,
+                'MESSAGE_QUARANTINED',
+                (string) ($spamEval['reason'] ?? 'Quarantined into Spam'),
+                ['recipient' => $recipient, 'source' => $spamEval['source'], 'score' => $spamEval['score']]
+            );
+        }
 
         // Compute storage bytes required
         $rawEmlSize = strlen($rawEml);
@@ -210,15 +262,17 @@ final class DeliveryService
                     envelope_sender, envelope_recipient, sender_address, sender_name,
                     header_to, header_cc, subject, snippet, text_body, html_sanitized,
                     has_remote_resources_blocked, raw_headers, raw_eml_key, raw_eml_size, raw_eml_sha256,
-                    otp_code, otp_context, category, is_read, is_pinned, has_attachments,
-                    attachment_warnings, sent_at, received_at
+                    otp_code, otp_context, category, is_read, is_pinned,
+                    is_spam, spam_score, spam_source, spam_reason, auth_results_json,
+                    has_attachments, attachment_warnings, sent_at, received_at
                 ) VALUES (
                     :owner_id, :address_id, :fp, :msg_id_hdr,
                     :env_sender, :env_rcpt, :sender_addr, :sender_name,
                     :hdr_to, :hdr_cc, :subject, :snippet, :text_body, :html_sanitized,
                     :remote_blocked, :raw_headers, :raw_eml_key, :raw_eml_size, :raw_eml_sha256,
-                    :otp_code, :otp_context, :category, 0, 0, :has_attachments,
-                    :att_warnings, :sent_at, UTC_TIMESTAMP(6)
+                    :otp_code, :otp_context, :category, 0, 0,
+                    :is_spam, :spam_score, :spam_source, :spam_reason, :auth_results_json,
+                    :has_attachments, :att_warnings, :sent_at, UTC_TIMESTAMP(6)
                 )'
             );
 
@@ -245,6 +299,11 @@ final class DeliveryService
                 'otp_code' => $otp !== null ? $otp['code'] : null,
                 'otp_context' => $otp !== null ? $otp['context'] : null,
                 'category' => $category,
+                'is_spam' => $spamEval['isSpam'] ? 1 : 0,
+                'spam_score' => $spamEval['score'],
+                'spam_source' => $spamEval['source'],
+                'spam_reason' => $spamEval['reason'] !== null ? mb_substr((string) $spamEval['reason'], 0, 255) : null,
+                'auth_results_json' => $spamEval['authResults'] !== null ? json_encode($spamEval['authResults'], JSON_UNESCAPED_UNICODE) : null,
                 'has_attachments' => $attachmentRows !== [] ? 1 : 0,
                 'att_warnings' => $warningsJson,
                 'sent_at' => $parsed->sentAtUtc,

@@ -217,7 +217,13 @@ async function loadAdminData() {
     state.adminData = { ...state.adminData, loading: true, error: null };
     applyWorkspaceViewUi();
     try {
-        const [ov, pol, bk] = await Promise.all([api.adminOverview(), api.adminGetPolicy(), api.adminGetBackups()]);
+        const [ov, pol, bk, antispam, retention] = await Promise.all([
+            api.adminOverview(),
+            api.adminGetPolicy(),
+            api.adminGetBackups(),
+            api.adminGetAntispam(),
+            api.adminGetRetention(),
+        ]);
         state.adminData = {
             ...state.adminData,
             loading: false,
@@ -226,6 +232,8 @@ async function loadAdminData() {
             policy: pol.policy || ov.policy || null,
             storage: pol.storage || ov.storage || null,
             backups: bk.backups || null,
+            antispam: antispam || null,
+            retention: retention || null,
         };
     } catch (err) {
         state.adminData = {
@@ -317,11 +325,12 @@ async function refreshAll({ isPoll }) {
         const [addrRes, msgRes, sysRes] = await Promise.all([
             api.listAddresses(),
             api.listMessages({
-                addressId: state.selectedScope === 'all' ? null : state.selectedScope,
+                addressId: state.selectedScope === 'all' || state.selectedScope === 'spam' ? null : state.selectedScope,
                 category: state.filters.category,
                 unreadOnly: state.filters.unreadOnly,
                 pinnedOnly: state.filters.pinnedOnly,
                 attachmentsOnly: state.filters.attachmentsOnly,
+                spamOnly: state.filters.spamOnly,
                 search: state.filters.search,
                 page: state.filters.page,
                 perPage: 30,
@@ -777,6 +786,7 @@ async function selectScope(scope) {
         applyWorkspaceViewUi();
     }
     state.selectedScope = scope;
+    state.filters.spamOnly = scope === 'spam';
     state.filters.page = 1;
     state.selectedMessageId = null;
     state.selectedMessageDetail = null;
@@ -789,6 +799,7 @@ async function selectScope(scope) {
 
 function bindWorkspaceEvents() {
     document.getElementById('all-inbox-btn')?.addEventListener('click', () => selectScope('all'));
+    document.getElementById('spam-folder-btn')?.addEventListener('click', () => selectScope('spam'));
     document.getElementById('offline-retry-btn')?.addEventListener('click', () => refreshAll({ isPoll: false }));
     document.getElementById('open-create-btn')?.addEventListener('click', () => openCreateModal('random'));
     document.getElementById('quick-random-btn')?.addEventListener('click', () => handleQuickRandomCreate());
@@ -1184,6 +1195,50 @@ document.addEventListener('click', async (e) => {
         return;
     }
 
+    if (target.closest('#admin-spam-rescan-btn')) {
+        try {
+            const res = await api.adminRescanSpam();
+            showToast(t('admin.antispam.rescanDone', res.rescan || {}));
+            await refreshAll({ isPoll: true });
+        } catch (err) {
+            showToast(translateApiError(err));
+        }
+        return;
+    }
+
+    const delListBtn = target.closest('[data-delete-spam-list]');
+    if (delListBtn) {
+        try {
+            await api.adminDeleteSpamListEntry(Number(delListBtn.dataset.deleteSpamList));
+            await loadAdminData();
+        } catch (err) {
+            showToast(translateApiError(err));
+        }
+        return;
+    }
+
+    const toggleRuleBtn = target.closest('[data-toggle-spam-rule]');
+    if (toggleRuleBtn) {
+        try {
+            await api.adminToggleSpamRule(Number(toggleRuleBtn.dataset.toggleSpamRule), toggleRuleBtn.dataset.nextEnabled === '1');
+            await loadAdminData();
+        } catch (err) {
+            showToast(translateApiError(err));
+        }
+        return;
+    }
+
+    const delRuleBtn = target.closest('[data-delete-spam-rule]');
+    if (delRuleBtn) {
+        try {
+            await api.adminDeleteSpamRule(Number(delRuleBtn.dataset.deleteSpamRule));
+            await loadAdminData();
+        } catch (err) {
+            showToast(translateApiError(err));
+        }
+        return;
+    }
+
     if (target.closest('#menu-change-pw-btn')) {
         closeAllPopovers();
         document.getElementById('password-modal').hidden = false;
@@ -1290,7 +1345,7 @@ document.addEventListener('click', async (e) => {
     }
 
     if (target.closest('#reset-filters-btn')) {
-        state.filters = { category: 'all', unreadOnly: false, pinnedOnly: false, attachmentsOnly: false, search: '', page: 1 };
+        state.filters = { category: 'all', unreadOnly: false, pinnedOnly: false, attachmentsOnly: false, spamOnly: state.selectedScope === 'spam', search: '', page: 1 };
         const s1 = document.getElementById('search-input');
         const s2 = document.getElementById('mobile-search-input');
         if (s1) s1.value = '';
@@ -1350,6 +1405,22 @@ document.addEventListener('click', async (e) => {
 
     if (target.closest('#reader-width-toggle-btn')) {
         await toggleReaderWidth();
+        return;
+    }
+
+    if (target.closest('#reader-spam-btn') && state.selectedMessageDetail) {
+        const msg = state.selectedMessageDetail;
+        const nextSpam = !msg.isSpam;
+        try {
+            await api.setMessageSpam(msg.id, nextSpam);
+            showToast(t(nextSpam ? 'reader.markedSpamToast' : 'reader.rescuedSpamToast'));
+            state.selectedMessageId = null;
+            state.selectedMessageDetail = null;
+            if (isMobileViewport()) setMobileView('inbox');
+            await refreshAll({ isPoll: false });
+        } catch (err) {
+            showToast(translateApiError(err));
+        }
         return;
     }
 
@@ -1514,6 +1585,125 @@ document.addEventListener('submit', async (e) => {
         } catch (err) {
             state.adminData = { ...state.adminData, error: translateApiError(err) };
             applyWorkspaceViewUi();
+            showToast(translateApiError(err));
+        }
+    }
+
+    if (e.target.id === 'admin-spam-form') {
+        e.preventDefault();
+        try {
+            const res = await api.adminUpdateSpamPolicy({
+                enabled: Boolean(document.getElementById('admin-spam-enabled')?.checked),
+                preserveOtpQuarantine: Boolean(document.getElementById('admin-spam-preserve-otp')?.checked),
+                quarantineThreshold: Number(document.getElementById('admin-spam-qthresh')?.value || 5),
+                rejectThreshold: Number(document.getElementById('admin-spam-rthresh')?.value || 15),
+                rspamdEnabled: Boolean(document.getElementById('admin-spam-rspamd-enabled')?.checked),
+                optInSmtpReject: Boolean(document.getElementById('admin-spam-optin-reject')?.checked),
+            });
+            state.adminData = { ...state.adminData, error: null, policy: res.policy };
+            showToast(t('admin.saved'));
+            applyWorkspaceViewUi();
+        } catch (err) {
+            showToast(translateApiError(err));
+        }
+        return;
+    }
+
+    if (e.target.id === 'admin-spam-list-form') {
+        e.preventDefault();
+        try {
+            await api.adminAddSpamListEntry({
+                listType: document.getElementById('spam-list-type')?.value || 'allow',
+                entryType: document.getElementById('spam-entry-type')?.value || 'domain',
+                pattern: document.getElementById('spam-list-pattern')?.value.trim() || '',
+                scopeField: document.getElementById('spam-list-scope')?.value || 'both',
+                includeSubdomains: Boolean(document.getElementById('spam-list-subdomains')?.checked),
+            });
+            showToast(t('admin.saved'));
+            await loadAdminData();
+        } catch (err) {
+            showToast(translateApiError(err));
+        }
+        return;
+    }
+
+    if (e.target.id === 'admin-spam-rule-form') {
+        e.preventDefault();
+        try {
+            await api.adminCreateSpamRule({
+                name: document.getElementById('spam-rule-name')?.value.trim() || '',
+                priority: Number(document.getElementById('spam-rule-prio')?.value || 100),
+                targetField: document.getElementById('spam-rule-field')?.value || 'subject',
+                matchMode: document.getElementById('spam-rule-mode')?.value || 'contains',
+                pattern: document.getElementById('spam-rule-pattern')?.value.trim() || '',
+                action: document.getElementById('spam-rule-action')?.value || 'quarantine',
+            });
+            showToast(t('admin.saved'));
+            await loadAdminData();
+        } catch (err) {
+            showToast(translateApiError(err));
+        }
+        return;
+    }
+
+    if (e.target.id === 'admin-spam-test-form') {
+        e.preventDefault();
+        try {
+            const res = await api.adminTestSpamRules({
+                envelopeSender: document.getElementById('spam-test-env')?.value || '',
+                fromAddress: document.getElementById('spam-test-from')?.value || '',
+                subject: document.getElementById('spam-test-subj')?.value || '',
+                bodyText: document.getElementById('spam-test-body')?.value || '',
+            });
+            state.adminData.spamTestResult = res.result || null;
+            applyWorkspaceViewUi();
+        } catch (err) {
+            showToast(translateApiError(err));
+        }
+        return;
+    }
+
+    if (e.target.id === 'admin-retention-form') {
+        e.preventDefault();
+        const enabledTtlPresets = Array.from(document.querySelectorAll('.ret-ttl-checkbox:checked')).map((el) => el.value);
+        try {
+            const res = await api.adminUpdateRetentionPolicy({
+                defaultTtlPreset: document.getElementById('ret-default-ttl')?.value || '24h',
+                enabledTtlPresets,
+                allowRandomAddresses: Boolean(document.getElementById('ret-allow-random')?.checked),
+                randomLocalPartLength: Number(document.getElementById('ret-rand-len')?.value || 10),
+                maxActiveAddresses: Number(document.getElementById('ret-max-active')?.value || 0),
+                extraReservedLocalParts: document.getElementById('ret-extra-reserved')?.value || '',
+                expiredMessageRetentionDays: Number(document.getElementById('ret-exp-days')?.value || 0),
+                deletedAddressArchiveDays: Number(document.getElementById('ret-del-days')?.value || 0),
+                spamRetentionDays: Number(document.getElementById('ret-spam-days')?.value || 14),
+            });
+            state.adminData = { ...state.adminData, error: null, policy: res.policy };
+            state.allowRandomAddressGeneration = res.policy?.retention?.allowRandomAddresses !== false;
+            state.enabledTtlPresets = res.policy?.retention?.enabledTtlPresets || state.enabledTtlPresets;
+            showToast(t('admin.saved'));
+            await loadAdminData();
+        } catch (err) {
+            showToast(translateApiError(err));
+        }
+        return;
+    }
+
+    if (e.target.id === 'admin-cleanup-run-form') {
+        e.preventDefault();
+        const pw = document.getElementById('admin-cleanup-pw')?.value || '';
+        try {
+            const res = await api.adminRunCleanupNow(pw);
+            const r = res.report || {};
+            showToast(t('admin.retention.cleanupDone', {
+                deleted: r.deletedMessages || 0,
+                spam: r.deletedSpamMessages || 0,
+                files: r.deletedFiles || 0,
+                orphans: r.purgedOrphans || 0,
+            }));
+            await loadAdminData();
+            await refreshAll({ isPoll: true });
+        } catch (err) {
             showToast(translateApiError(err));
         }
     }

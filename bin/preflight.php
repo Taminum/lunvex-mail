@@ -107,6 +107,8 @@ if ($config !== null && ($checkDb || $checkIngest)) {
             'collector_snapshots' => 'BASE TABLE',
             'backup_runs' => 'BASE TABLE',
             'admin_jobs' => 'BASE TABLE',
+            'spam_list_entries' => 'BASE TABLE',
+            'spam_rules' => 'BASE TABLE',
             'v_active_postfix_recipients' => 'VIEW',
         ];
         $missingObjects = [];

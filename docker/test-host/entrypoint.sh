@@ -69,6 +69,8 @@ GRANT SELECT ON ${DB_NAME:-lunvex_mail}.system_policies TO '${INGEST_DB_USER:-lu
 GRANT SELECT, INSERT, UPDATE, DELETE ON ${DB_NAME:-lunvex_mail}.storage_usage_counters TO '${INGEST_DB_USER:-lunvex_ingest}'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON ${DB_NAME:-lunvex_mail}.storage_reservations TO '${INGEST_DB_USER:-lunvex_ingest}'@'%';
 GRANT INSERT ON ${DB_NAME:-lunvex_mail}.system_events TO '${INGEST_DB_USER:-lunvex_ingest}'@'%';
+GRANT SELECT ON ${DB_NAME:-lunvex_mail}.spam_list_entries TO '${INGEST_DB_USER:-lunvex_ingest}'@'%';
+GRANT SELECT, UPDATE ON ${DB_NAME:-lunvex_mail}.spam_rules TO '${INGEST_DB_USER:-lunvex_ingest}'@'%';
 CREATE USER IF NOT EXISTS '${POSTFIX_DB_USER:-lunvex_postfix}'@'%' IDENTIFIED BY '${POSTFIX_DB_PASSWORD:-test-postfix-password}';
 GRANT SELECT ON ${DB_NAME:-lunvex_mail}.v_active_postfix_recipients TO '${POSTFIX_DB_USER:-lunvex_postfix}'@'%';
 FLUSH PRIVILEGES;

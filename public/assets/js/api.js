@@ -81,6 +81,7 @@ export const api = {
         if (params.unreadOnly) qs.set('unread', '1');
         if (params.pinnedOnly) qs.set('pinned', '1');
         if (params.attachmentsOnly) qs.set('attachments', '1');
+        if (params.spamOnly) qs.set('spam', '1');
         if (params.search) qs.set('q', params.search);
         qs.set('page', String(params.page || 1));
         qs.set('per_page', String(params.perPage || 30));
@@ -89,6 +90,7 @@ export const api = {
     getMessage: (id) => request('GET', `/api/messages/${id}`),
     setMessageRead: (id, isRead) => request('POST', `/api/messages/${id}/read`, { isRead }),
     setMessagePinned: (id, isPinned) => request('POST', `/api/messages/${id}/pin`, { isPinned }),
+    setMessageSpam: (id, isSpam) => request('POST', `/api/messages/${id}/spam`, { isSpam }),
     deleteMessage: (id) => request('DELETE', `/api/messages/${id}`),
     adminOverview: () => request('GET', '/api/admin/overview'),
     adminGetPolicy: () => request('GET', '/api/admin/policy'),
@@ -103,6 +105,18 @@ export const api = {
     adminVerifyBackup: (id) => request('POST', `/api/admin/backups/${id}/verify`, {}),
     adminPreviewBackup: (id) => request('GET', `/api/admin/backups/${id}/preview`),
     adminRestoreBackup: (id, payload) => request('POST', `/api/admin/backups/${id}/restore`, payload),
+    adminGetAntispam: () => request('GET', '/api/admin/antispam'),
+    adminUpdateSpamPolicy: (payload) => request('PATCH', '/api/admin/policy/spam', payload),
+    adminAddSpamListEntry: (payload) => request('POST', '/api/admin/antispam/lists', payload),
+    adminDeleteSpamListEntry: (id) => request('DELETE', `/api/admin/antispam/lists/${id}`),
+    adminCreateSpamRule: (payload) => request('POST', '/api/admin/antispam/rules', payload),
+    adminToggleSpamRule: (id, isEnabled) => request('PATCH', `/api/admin/antispam/rules/${id}`, { isEnabled }),
+    adminDeleteSpamRule: (id) => request('DELETE', `/api/admin/antispam/rules/${id}`),
+    adminTestSpamRules: (payload) => request('POST', '/api/admin/antispam/test', payload),
+    adminRescanSpam: () => request('POST', '/api/admin/antispam/rescan', {}),
+    adminGetRetention: () => request('GET', '/api/admin/retention'),
+    adminUpdateRetentionPolicy: (payload) => request('PATCH', '/api/admin/policy/retention', payload),
+    adminRunCleanupNow: (password) => request('POST', '/api/admin/retention/cleanup', { password }),
     adminReauth: (password) => request('POST', '/api/admin/reauth', { password }),
     fetchInlineCidAsDataUrl: async (attachmentId, mimeType) => {
         const res = await fetch(`/api/attachments/${attachmentId}?inline=1`, {
