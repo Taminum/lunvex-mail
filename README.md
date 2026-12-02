@@ -59,6 +59,7 @@ For local development and verification, a self-contained Docker test stack is av
 - [Operations & Administration](docs/operations.md)
 - [Migration Format (`lunvex-export-v1`)](docs/migration-format.md)
 - [Production Cutover & Rollback Plan](docs/migration-cutover.md)
+- [VPS Deployment & Cutover Handoff (`v1.0.0-rc.1`)](DEPLOY_HANDOFF.md)
 - [Dependencies & Licenses](docs/dependencies.md)
 - [Acceptance Verification Report](docs/acceptance.md)
 - [Changelog](CHANGELOG.md)

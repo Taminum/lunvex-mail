@@ -7,7 +7,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ## [Unreleased]
 
+## [1.0.0-rc.1] - 2026-12-02
+
 ### Added
+- **Release Candidate & VPS Deployment Kit:** Added read-only preflight checker (`bin/preflight.php`), release packaging script (`deploy/scripts/package-rc.sh`), DBA migration-privilege clarifications in `deploy/mariadb/grants.sql.template`, and comprehensive VPS handoff guide (`DEPLOY_HANDOFF.md`).
 - **Repository & Licensing:** Initialized clean Git repository on `main`, adopted MIT License (`LICENSE`, `composer.json`), and documented third-party licenses in `THIRD_PARTY_NOTICES.md` and `docs/dependencies.md`.
 - **Database & Configuration:** Added `migrations/001_initial_schema.sql` (strict UTC timestamps, `expires_at IS NULL` for `never`, `address_tombstones`, deduplication constraint `(address_id, delivery_fingerprint)`, and read-only `v_active_postfix_recipients` view), `AppConfig`, `Connection`, and idempotent `Migrator`.
 - **Mail Core & Security:** Implemented `MimeParserAdapter` (`zbateson/mail-mime-parser`, including `multipart/related` inline `cid:` resolution regardless of fallback `Content-Disposition`), `HtmlSanitizerService` (`symfony/html-sanitizer` allowlist, remote resource blocking, safe CSS & `cid:` filtering), `OtpExtractor` (context-aware RU/EN extraction), `MessageClassifier`, `FileStorage` (atomic staging + path traversal protection), `DeliveryService`, and `RetentionService`.

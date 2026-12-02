@@ -13,11 +13,11 @@
 - MIME ingestion adapter (`zbateson/mail-mime-parser`), allowlist HTML sanitizer (`symfony/html-sanitizer`), RU/EN OTP extraction, local rule-based classifier, atomic file staging + DB transaction, deduplication, and `bin/ingest.php` for Postfix `pipe`.
 - Retention cleanup CLI (`bin/cleanup.php`), consistent essential/full backup & restore (`bin/backup.php`, `bin/restore.php`), and validated neutral migration importer (`bin/import.php`, `lunvex-export-v1`).
 
-## Milestone 3 — Web Application, PWA, Deployment & Acceptance (`v1.0.0`) — Completed
+## Milestone 3 — Web Application, PWA, Deployment & Acceptance (`v1.0.0-rc.1`) — Ready for Cutover
 - Modular dark-first web UI with neutral dark graphite palette, soft reading canvas for HTML emails, Light & System themes, and EN/RU i18n dictionaries.
 - Compact settings/account popover, resizable pane width persistence, unambiguous OTP-to-message/address binding, command palette (`Ctrl/Cmd+K`), and Firefox-first behavior.
 - Safe static-shell PWA manifest & service worker excluding all private API/mail payloads from Cache Storage.
-- Parameterized Linux deployment templates (`deploy/`), CI workflow (`.github/workflows/ci.yml`), and full acceptance verification documented in [docs/acceptance.md](docs/acceptance.md).
+- Parameterized Linux deployment templates (`deploy/`), preflight check (`bin/preflight.php`), release packager (`deploy/scripts/package-rc.sh`), CI workflow (`.github/workflows/ci.yml`), handoff guide ([DEPLOY_HANDOFF.md](DEPLOY_HANDOFF.md)), and full acceptance verification documented in [docs/acceptance.md](docs/acceptance.md).
 
 ## Post-1.0 Roadmap
 

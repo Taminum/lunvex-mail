@@ -1,6 +1,6 @@
 # Public Release Checklist
 
-Complete these items before publishing the `lunvex-mail` repository to GitHub or tagging `v1.0.0`:
+Complete these items before publishing the `lunvex-mail` repository to GitHub or tagging final `v1.0.0` (currently staged as `v1.0.0-rc.1` for isolated VPS validation and cutover per [DEPLOY_HANDOFF.md](../DEPLOY_HANDOFF.md)):
 
 1. **Confirm License Copyright Holder:** Replace `[Copyright holder name to be finalized prior to public release]` in [LICENSE](../LICENSE) with the agreed copyright notice.
 2. **Secret & Provenance Audit:**
