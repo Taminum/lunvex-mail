@@ -454,6 +454,7 @@ export default {
             statusUnknown: 'Unknown',
             statusNot_configured: 'Not configured',
             statusUnavailable: 'Unavailable',
+            statusEmpty: 'Empty',
             statusOk: 'Healthy',
             statusWarning: 'Elevated',
         },

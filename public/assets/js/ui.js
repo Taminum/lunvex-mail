@@ -1030,10 +1030,14 @@ export function estimateHtmlFrameHeight(htmlBody, fullWidth = false) {
         }
         if (isBlock) {
             flushLine();
-            if (tag === 'P' || tag.startsWith('H') || tag === 'BLOCKQUOTE' || tag === 'PRE') {
-                blockSpacing += 10;
-            } else if (tag === 'TR' || tag === 'HR') {
-                blockSpacing += 6;
+            if (tag === 'TABLE') {
+                blockSpacing += 46;
+            } else if (tag === 'P' || tag.startsWith('H') || tag === 'BLOCKQUOTE' || tag === 'PRE') {
+                blockSpacing += 12;
+            } else if (tag === 'TR') {
+                blockSpacing += 16;
+            } else if (tag === 'HR') {
+                blockSpacing += 8;
             }
         }
     };

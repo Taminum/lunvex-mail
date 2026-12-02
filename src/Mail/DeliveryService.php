@@ -218,32 +218,6 @@ final class DeliveryService
                 ];
             }
 
-            $this->pdo->beginTransaction();
-
-            // Re-verify active status and expiration under shared lock to avoid races with pause/delete/TTL
-            $lockedTarget = $this->findActiveRecipient($recipient, true);
-            if ($lockedTarget === null) {
-                $this->pdo->rollBack();
-                $this->cleanupStaged($stagedFiles);
-                $this->quotaService?->releaseReservation($reservationToken);
-                return ['status' => self::STATUS_REJECTED_RECIPIENT, 'messageId' => null, 'reason' => 'Recipient became inactive before commit'];
-            }
-
-            $dupStmt = $this->pdo->prepare(
-                'SELECT id FROM messages WHERE address_id = :address_id AND delivery_fingerprint = :fp LIMIT 1'
-            );
-            $dupStmt->execute([
-                'address_id' => $lockedTarget['address_id'],
-                'fp' => $fingerprint,
-            ]);
-            $existingId = $dupStmt->fetchColumn();
-            if ($existingId !== false) {
-                $this->pdo->rollBack();
-                $this->cleanupStaged($stagedFiles);
-                $this->quotaService?->releaseReservation($reservationToken);
-                return ['status' => self::STATUS_DUPLICATE, 'messageId' => (int) $existingId, 'reason' => 'Duplicate delivery'];
-            }
-
             // Promote files to random final keys BEFORE DB commit so DB never references non-existent files
             foreach ($stagedFiles as $staged) {
                 $this->storage->promoteStaged($staged['stagingPath'], $staged['targetKey']);
@@ -258,89 +232,138 @@ final class DeliveryService
                 ? json_encode(array_values(array_unique($warnings)), JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)
                 : null;
 
-            $insertMsg = $this->pdo->prepare(
-                'INSERT INTO messages (
-                    owner_id, address_id, delivery_fingerprint, message_id_header,
-                    envelope_sender, envelope_recipient, sender_address, sender_name,
-                    header_to, header_cc, subject, snippet, text_body, html_sanitized,
-                    has_remote_resources_blocked, raw_headers, raw_eml_key, raw_eml_size, raw_eml_sha256,
-                    otp_code, otp_context, category, is_read, is_pinned,
-                    is_spam, spam_score, spam_source, spam_reason, auth_results_json,
-                    has_attachments, attachment_warnings, sent_at, received_at
-                ) VALUES (
-                    :owner_id, :address_id, :fp, :msg_id_hdr,
-                    :env_sender, :env_rcpt, :sender_addr, :sender_name,
-                    :hdr_to, :hdr_cc, :subject, :snippet, :text_body, :html_sanitized,
-                    :remote_blocked, :raw_headers, :raw_eml_key, :raw_eml_size, :raw_eml_sha256,
-                    :otp_code, :otp_context, :category, 0, 0,
-                    :is_spam, :spam_score, :spam_source, :spam_reason, :auth_results_json,
-                    :has_attachments, :att_warnings, :sent_at, UTC_TIMESTAMP(6)
-                )'
-            );
+            $messageId = 0;
+            $maxTxAttempts = 4;
+            for ($txAttempt = 0; $txAttempt < $maxTxAttempts; $txAttempt++) {
+                $this->pdo->beginTransaction();
+                try {
+                    // Re-verify active status and expiration under shared lock to avoid races with pause/delete/TTL
+                    $lockedTarget = $this->findActiveRecipient($recipient, true);
+                    if ($lockedTarget === null) {
+                        $this->pdo->rollBack();
+                        foreach ($promotedKeys as $key) {
+                            $this->storage->deleteByKey($key);
+                        }
+                        $this->quotaService?->releaseReservation($reservationToken);
+                        return ['status' => self::STATUS_REJECTED_RECIPIENT, 'messageId' => null, 'reason' => 'Recipient became inactive before commit'];
+                    }
 
-            $insertMsg->execute([
-                'owner_id' => $lockedTarget['owner_id'],
-                'address_id' => $lockedTarget['address_id'],
-                'fp' => $fingerprint,
-                'msg_id_hdr' => $parsed->messageIdHeader,
-                'env_sender' => mb_substr(strtolower(trim($envelopeSender)), 0, 320),
-                'env_rcpt' => $recipient,
-                'sender_addr' => $parsed->senderAddress,
-                'sender_name' => $parsed->senderName,
-                'hdr_to' => $parsed->headerTo,
-                'hdr_cc' => $parsed->headerCc,
-                'subject' => $parsed->subject,
-                'snippet' => $parsed->snippet,
-                'text_body' => $parsed->textBody,
-                'html_sanitized' => $sanitized['html'] !== '' ? $sanitized['html'] : null,
-                'remote_blocked' => $sanitized['remoteResourcesBlocked'] ? 1 : 0,
-                'raw_headers' => $parsed->rawHeaders,
-                'raw_eml_key' => $rawEmlKey,
-                'raw_eml_size' => $rawEmlSize,
-                'raw_eml_sha256' => $rawEmlSha256,
-                'otp_code' => $otp !== null ? $otp['code'] : null,
-                'otp_context' => $otp !== null ? $otp['context'] : null,
-                'category' => $category,
-                'is_spam' => $spamEval['isSpam'] ? 1 : 0,
-                'spam_score' => $spamEval['score'],
-                'spam_source' => $spamEval['source'],
-                'spam_reason' => $spamEval['reason'] !== null ? mb_substr((string) $spamEval['reason'], 0, 255) : null,
-                'auth_results_json' => $spamEval['authResults'] !== null ? json_encode($spamEval['authResults'], JSON_UNESCAPED_UNICODE) : null,
-                'has_attachments' => $attachmentRows !== [] ? 1 : 0,
-                'att_warnings' => $warningsJson,
-                'sent_at' => $parsed->sentAtUtc,
-            ]);
-
-            $messageId = (int) $this->pdo->lastInsertId();
-
-            if ($attachmentRows !== []) {
-                $insertAtt = $this->pdo->prepare(
-                    'INSERT INTO message_attachments (
-                        message_id, storage_key, original_filename, mime_type,
-                        size_bytes, sha256, content_id, is_inline, is_safe_inline_image, created_at
-                    ) VALUES (
-                        :message_id, :storage_key, :original_filename, :mime_type,
-                        :size_bytes, :sha256, :content_id, :is_inline, :is_safe_inline_image, UTC_TIMESTAMP()
-                    )'
-                );
-
-                foreach ($attachmentRows as $row) {
-                    $insertAtt->execute([
-                        'message_id' => $messageId,
-                        'storage_key' => $row['storage_key'],
-                        'original_filename' => $row['original_filename'],
-                        'mime_type' => $row['mime_type'],
-                        'size_bytes' => $row['size_bytes'],
-                        'sha256' => $row['sha256'],
-                        'content_id' => $row['content_id'],
-                        'is_inline' => $row['is_inline'],
-                        'is_safe_inline_image' => $row['is_safe_inline_image'],
+                    $dupStmt = $this->pdo->prepare(
+                        'SELECT id FROM messages WHERE address_id = :address_id AND delivery_fingerprint = :fp LIMIT 1'
+                    );
+                    $dupStmt->execute([
+                        'address_id' => $lockedTarget['address_id'],
+                        'fp' => $fingerprint,
                     ]);
+                    $existingId = $dupStmt->fetchColumn();
+                    if ($existingId !== false) {
+                        $this->pdo->rollBack();
+                        foreach ($promotedKeys as $key) {
+                            $this->storage->deleteByKey($key);
+                        }
+                        $this->quotaService?->releaseReservation($reservationToken);
+                        return ['status' => self::STATUS_DUPLICATE, 'messageId' => (int) $existingId, 'reason' => 'Duplicate delivery'];
+                    }
+
+                    $insertMsg = $this->pdo->prepare(
+                        'INSERT INTO messages (
+                            owner_id, address_id, delivery_fingerprint, message_id_header,
+                            envelope_sender, envelope_recipient, sender_address, sender_name,
+                            header_to, header_cc, subject, snippet, text_body, html_sanitized,
+                            has_remote_resources_blocked, raw_headers, raw_eml_key, raw_eml_size, raw_eml_sha256,
+                            otp_code, otp_context, category, is_read, is_pinned,
+                            is_spam, spam_score, spam_source, spam_reason, auth_results_json,
+                            has_attachments, attachment_warnings, sent_at, received_at
+                        ) VALUES (
+                            :owner_id, :address_id, :fp, :msg_id_hdr,
+                            :env_sender, :env_rcpt, :sender_addr, :sender_name,
+                            :hdr_to, :hdr_cc, :subject, :snippet, :text_body, :html_sanitized,
+                            :remote_blocked, :raw_headers, :raw_eml_key, :raw_eml_size, :raw_eml_sha256,
+                            :otp_code, :otp_context, :category, 0, 0,
+                            :is_spam, :spam_score, :spam_source, :spam_reason, :auth_results_json,
+                            :has_attachments, :att_warnings, :sent_at, UTC_TIMESTAMP(6)
+                        )'
+                    );
+
+                    $insertMsg->execute([
+                        'owner_id' => $lockedTarget['owner_id'],
+                        'address_id' => $lockedTarget['address_id'],
+                        'fp' => $fingerprint,
+                        'msg_id_hdr' => $parsed->messageIdHeader,
+                        'env_sender' => mb_substr(strtolower(trim($envelopeSender)), 0, 320),
+                        'env_rcpt' => $recipient,
+                        'sender_addr' => $parsed->senderAddress,
+                        'sender_name' => $parsed->senderName,
+                        'hdr_to' => $parsed->headerTo,
+                        'hdr_cc' => $parsed->headerCc,
+                        'subject' => $parsed->subject,
+                        'snippet' => $parsed->snippet,
+                        'text_body' => $parsed->textBody,
+                        'html_sanitized' => $sanitized['html'] !== '' ? $sanitized['html'] : null,
+                        'remote_blocked' => $sanitized['remoteResourcesBlocked'] ? 1 : 0,
+                        'raw_headers' => $parsed->rawHeaders,
+                        'raw_eml_key' => $rawEmlKey,
+                        'raw_eml_size' => $rawEmlSize,
+                        'raw_eml_sha256' => $rawEmlSha256,
+                        'otp_code' => $otp !== null ? $otp['code'] : null,
+                        'otp_context' => $otp !== null ? $otp['context'] : null,
+                        'category' => $category,
+                        'is_spam' => $spamEval['isSpam'] ? 1 : 0,
+                        'spam_score' => $spamEval['score'],
+                        'spam_source' => $spamEval['source'],
+                        'spam_reason' => $spamEval['reason'] !== null ? mb_substr((string) $spamEval['reason'], 0, 255) : null,
+                        'auth_results_json' => $spamEval['authResults'] !== null ? json_encode($spamEval['authResults'], JSON_UNESCAPED_UNICODE) : null,
+                        'has_attachments' => $attachmentRows !== [] ? 1 : 0,
+                        'att_warnings' => $warningsJson,
+                        'sent_at' => $parsed->sentAtUtc,
+                    ]);
+
+                    $messageId = (int) $this->pdo->lastInsertId();
+
+                    if ($attachmentRows !== []) {
+                        $insertAtt = $this->pdo->prepare(
+                            'INSERT INTO message_attachments (
+                                message_id, storage_key, original_filename, mime_type,
+                                size_bytes, sha256, content_id, is_inline, is_safe_inline_image, created_at
+                            ) VALUES (
+                                :message_id, :storage_key, :original_filename, :mime_type,
+                                :size_bytes, :sha256, :content_id, :is_inline, :is_safe_inline_image, UTC_TIMESTAMP()
+                            )'
+                        );
+
+                        foreach ($attachmentRows as $row) {
+                            $insertAtt->execute([
+                                'message_id' => $messageId,
+                                'storage_key' => $row['storage_key'],
+                                'original_filename' => $row['original_filename'],
+                                'mime_type' => $row['mime_type'],
+                                'size_bytes' => $row['size_bytes'],
+                                'sha256' => $row['sha256'],
+                                'content_id' => $row['content_id'],
+                                'is_inline' => $row['is_inline'],
+                                'is_safe_inline_image' => $row['is_safe_inline_image'],
+                            ]);
+                        }
+                    }
+
+                    $this->quotaService?->commitReservation($reservationToken, $neededBytes);
+                    $this->pdo->commit();
+                    break;
+                } catch (Throwable $txEx) {
+                    if ($this->pdo->inTransaction()) {
+                        $this->pdo->rollBack();
+                    }
+                    $code = (string) $txEx->getCode();
+                    $isRetryable = $code === '40001' || $code === '1213' || $code === '1205'
+                        || str_contains($txEx->getMessage(), '1213 Deadlock')
+                        || str_contains($txEx->getMessage(), '1205 Lock wait timeout');
+                    if ($isRetryable && ($txAttempt + 1) < $maxTxAttempts) {
+                        usleep(20_000 * ($txAttempt + 1));
+                        continue;
+                    }
+                    throw $txEx;
                 }
             }
-
-            $this->quotaService?->commitReservation($reservationToken, $neededBytes);
-            $this->pdo->commit();
 
             if ($parsed->attachmentWarnings !== []) {
                 $this->eventLogger?->log(

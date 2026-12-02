@@ -454,6 +454,7 @@ export default {
             statusUnknown: 'Неизвестно',
             statusNot_configured: 'Не настроен',
             statusUnavailable: 'Недоступна',
+            statusEmpty: 'Пуста',
             statusOk: 'Норма',
             statusWarning: 'Повышена',
         },

@@ -7,8 +7,27 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ## [Unreleased]
 
-### Planned (`v1.1.0`)
-- Implementation in progress for `v1.1.0 — Administration & Usability` (Administration panel, unified runtime policy, dynamic storage quota, local & `rclone` encrypted Google Drive backups, anti-spam/quarantine & optional Rspamd adapter, retention policy, operational visibility & logs, Reader Mode + typography/density preferences, OTP/classifier refinements, explicit locale timestamps, asset versioning, and CRUD-only `bin/migrate.php`).
+- Pending live VPS acceptance for `v1.1.0-rc.1` (real external SMTP verification and isolated Google Drive `rclone crypt` restore drill).
+
+## [1.1.0-rc.1] - 2026-12-02
+
+### Added
+- **Administration Workspace (`#admin/*`):** Dedicated multi-tab owner console (`Overview`, `Storage`, `Backups`, `Mail policy`, `Anti-spam`, `Retention`, `System`, `Logs & Security`) separated from personal settings with reauthentication (`POST /api/admin/reauth`) for destructive operations and full EN/RU localization.
+- **Unified Runtime Policy & Audit Trail:** Database-backed `system_policies` (`PolicyService`, migration `002_v110_policy_and_quota.sql`) unified across web API, Postfix ingest, cleanup, and backup workers, backed by `.env` safety ceilings (`STORAGE_QUOTA_CEILING_BYTES`, `DISK_RESERVE_MIN_BYTES`, `MAIL_MAX_MESSAGE_CEILING_BYTES`), non-secret `admin_audit_logs`, and redacted `system_events`.
+- **Dynamic Storage Quota & Atomic Reservations:** Configurable application storage limit, warning/critical thresholds, OS reserve floor, same/separate filesystem detection (`NativeFilesystemProbe` / `StorageMetricsService`), live sidebar quota sync, raw `.eml` storage toggle, Postfix `message_size_limit` alignment indicator (`Requires server configuration` warning when mismatched), and deadlock-free MariaDB capacity reservations (`StorageQuotaService`).
+- **Local & Encrypted Google Drive Backups:** Extended `BackupService` with verified `.tar.gz` + `.sha256` bundles and optional `system_policies` / anti-spam restoration; added `BackupCoordinator`, `RcloneTransport`, `bin/worker.php`, `lunvex-backup-worker.{service,timer}`, authorized streaming backup downloads (`/api/admin/backups/{id}/download`), isolated dry-run restore preview modal, and [docs/backups-rclone.md](docs/backups-rclone.md). Remote upload failures never delete or invalidate verified local snapshots.
+- **Anti-Spam Quarantine & Optional Rspamd:** Added migration `004_v110_antispam_and_telemetry.sql`, orthogonal `Spam` sidebar folder, manual `Mark as spam` / `Not spam` overrides preserved across rescans, normalized allowlist/blocklist (`envelope_sender` vs `from_header`, explicit subdomains, anti-bypass flags), deterministic ordered rules, synthetic dry-run tester, confirmed rescan, attachment mode/extension controls, hourly rate limiting, and optional Redis-free local `RspamdAdapter` integration with degraded fallback.
+- **Retention & Address Policy:** Configurable default/enabled TTL presets, optional max active addresses, random local-part length, custom reserved local-parts, and separated unpinned expired/deleted/spam retention windows (`RetentionService`, `bin/cleanup.php`) strictly protecting pinned archive mail.
+- **Operational Visibility & Security Controls:** Added non-root host collector (`SystemCollectorService`, `bin/collector.php`, `lunvex-collector.{service,timer}`) reporting service states (`active`/`unknown`/`not_configured`/`degraded`), DB engine/size, and Postfix queue health; paginated filterable System Events and Audit Logs viewer; and owner `auth_epoch` revocation (`POST /api/admin/security/revoke-sessions`) preserving the active session while invalidating all older sessions.
+- **Reader Experience & Personalization:** Added **Reader Mode** toggle (`#reader-clean-btn`), owner-persisted **Font size** (`small` / `default` / `large`) and **Density** (`compact` / `comfortable`) in `app_settings`, bounded per-message vertical height persistence (`<= 100` numeric IDs, zero content stored) with viewport clamping and **Reset height** control, neutral blocked external image placeholders with suppressed `1x1` tracking pixels, and `.mail-table-scroll` wrapping for wide HTML tables without horizontal page overflow.
+
+### Fixed & Hardened
+- Fixed `OtpExtractor` and `DeliveryService` block-tag stripping so `"Use code 619402 to sign in"`, sentence-ending codes (`998877.`), HTML heading breaks, and subject OTPs extract reliably while ignoring bare numeric contract IDs (`5654161`), order numbers, dates, and postal codes.
+- Tightened `MessageClassifier` so commercial/legal agreements containing words like `bank account` or `ключевые условия` no longer misclassify into `Account`.
+- Bound UI and Admin timestamps explicitly to active locale (`en-US` / `ru-RU`), eliminating mixed OS-locale date strings.
+- Added per-request CSP nonce-protected `<script type="importmap">`, deterministic `AppVersion::assetVersion()` cache-busting, and `public/sw.js` update (`lunvex-shell-v1.1.0-rc.1`) ensuring zero stale ES module/CSS caching across upgrades.
+- Updated `Migrator::ensureMigrationsTable()` so routine runs of `bin/migrate.php` when zero migrations are pending succeed without DDL under CRUD-only `lunvex_app` grants.
+- Serialized canonical InnoDB lock ordering (`storage_usage_counters(id=1)` before `storage_reservations`) and added bounded deadlock retry (`40001`/`1213`/`1205`) across `StorageQuotaService` and `DeliveryService` during concurrent Postfix delivery bursts.
 
 ## [1.0.0] - 2026-12-02
 

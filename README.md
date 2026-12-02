@@ -9,15 +9,16 @@ Self-hosted, single-owner, receive-only personal email address manager for custo
 - **Single owner, receive-only:** One owner account managed via CLI (`bin/owner.php`). Public registration, paid tiers, and outbound SMTP sending/relaying are excluded by design and enforced across the UI, API, PHP-FPM pool (`disable_functions = mail`), and Postfix.
 - **Equal support for temporary and permanent addresses:** Create random or manual addresses bound to optional site labels with TTL presets (`10m`, `1h`, `24h`, `7d`, `never`). Permanent addresses strictly store `expires_at IS NULL`.
 - **Direct Postfix pipe delivery:** Incoming mail flows `Postfix :25 -> pipe -> PHP CLI (bin/ingest.php) -> MariaDB + private storage` using the trusted SMTP envelope recipient (`recipient_limit = 1`), with read-only SQL recipient lookup (`v_active_postfix_recipients`) rejecting unknown, paused, or expired addresses at `RCPT TO` and returning `EX_TEMPFAIL` on transient errors.
-- **Untrusted MIME & HTML safety:** Uses `zbateson/mail-mime-parser` with strict part/depth/size limits and `symfony/html-sanitizer` allowlist sanitization. HTML bodies render inside an isolated `<iframe sandbox="" referrerpolicy="no-referrer">` with restrictive CSP and blocked remote images/trackers by default.
-- **OTP extraction & local classification:** Context-aware English/Russian verification code extraction bound explicitly to the source message and recipient address, plus deterministic local category classification (`otp`, `account`, `orders`, `notifications`, `other`).
-- **Dark-first UI & localization:** Neutral dark graphite theme by default (plus Light and System themes), English (`en`) default with full Russian (`ru`) translation dictionaries, keyboard command palette (`Ctrl/Cmd+K`), persisted resizable desktop panes, three-screen mobile workflow, and static-shell PWA support without caching private email payloads.
+- **Untrusted MIME & HTML safety:** Uses `zbateson/mail-mime-parser` with strict part/depth/size limits and `symfony/html-sanitizer` allowlist sanitization. HTML bodies render inside an isolated `<iframe sandbox="" referrerpolicy="no-referrer">` with restrictive CSP, neutral placeholders for blocked remote images (suppressing `1x1` tracking pixels), safe horizontal scroll wrappers for wide data tables, per-message `Reader mode` and `Original look` toggles, and optional persisted frame height with viewport clamping and reset control.
+- **OTP extraction & anti-spam quarantine:** Context-aware English/Russian verification code extraction bound explicitly to the source message and recipient address, deterministic category classification (`otp`, `account`, `orders`, `notifications`, `other`), orthogonal `Spam` quarantine folder with manual overrides, normalized allow/block lists, ordered rules, attachment/rate policies, and optional Redis-free local **Rspamd** integration.
+- **Built-in Administration console & encrypted backups:** Dedicated `#admin/*` workspace (*Overview*, *Storage*, *Backups*, *Mail policy*, *Anti-spam*, *Retention*, *System*, *Logs & Security*) managing dynamic storage quotas, Postfix limit alignment, retention rules, telemetry/audit logs, secondary session revocation, and verified local `.tar.gz` + encrypted Google Drive (`rclone crypt`) backups processed cleanly via background workers (`bin/worker.php`, `bin/collector.php`, `bin/cleanup.php`).
+- **Dark-first UI & localization:** Neutral dark graphite theme by default (plus Light and System themes), owner-persisted typography font sizes (`Small`/`Default`/`Large`) and interface density (`Compact`/`Comfortable`), English (`en`) default with strict locale timestamps (`en`/`ru`), keyboard command palette (`Ctrl/Cmd+K`), persisted resizable desktop panes, three-screen mobile workflow, and versioned static-shell PWA support without caching private email payloads.
 
 ## Screenshots (Dark Theme, Synthetic Data)
 
-| Desktop (English) | Desktop (Russian) | Mobile |
+| Desktop Inbox & Reader (Dark EN) | Administration Console (Dark EN) | Mobile Reader (Dark) |
 | --- | --- | --- |
-| ![Desktop Dark EN](docs/screenshots/desktop-dark-en.png) | ![Desktop Dark RU](docs/screenshots/desktop-dark-ru.png) | ![Mobile Dark](docs/screenshots/mobile-dark-reader.png) |
+| ![Desktop Dark EN](docs/screenshots/desktop-dark-en.png) | ![Administration Console Dark](docs/screenshots/admin-overview-dark.png) | ![Mobile Dark](docs/screenshots/mobile-dark-reader.png) |
 
 ## Requirements
 
@@ -60,7 +61,8 @@ For local development and verification, a self-contained Docker test stack is av
 - [Migration Format (`lunvex-export-v1`)](docs/migration-format.md)
 - [Production Cutover & Rollback Plan](docs/migration-cutover.md)
 - [VPS Deployment & Cutover Handoff](DEPLOY_HANDOFF.md)
-- [Routine VPS Upgrade Guide (`rc.1` -> `rc.2`)](UPDATE_HANDOFF.md)
+- [Routine VPS Upgrade Guide (`v1.0.0` / `rc.2` -> `v1.1.0-rc.1`)](UPDATE_HANDOFF.md)
+- [Encrypted Google Drive Backups (`rclone crypt`) & DR](docs/backups-rclone.md)
 - [Dependencies & Licenses](docs/dependencies.md)
 - [Acceptance Verification Report](docs/acceptance.md)
 - [Changelog](CHANGELOG.md)
