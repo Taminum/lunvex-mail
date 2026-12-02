@@ -7,6 +7,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ## [Unreleased]
 
+### Changed
+- Hardened `.gitignore` rules for `.env.*` variants, private keys/certificates, archives, and database/log artifacts.
+- Updated `DEPLOY_HANDOFF.md` for a clean VPS installation workflow (legacy migration skipped by owner decision).
+
 ## [1.0.0-rc.1] - 2026-12-02
 
 ### Added

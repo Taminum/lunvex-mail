@@ -4,17 +4,30 @@ composer.phar
 
 # Environment and local configuration
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
+
+# Private keys, certificates, database dumps, and release/backup archives
+*.pem
+*.key
+*.crt
+*.csr
+*.p12
+*.pfx
+*.sqlite
+*.db
+*.tar.gz
+*.tar.gz.sha256
+*.zip
+*.bak
 
 # Runtime storage, backups, logs, and temporary data
 /storage/
 /var/
 /backups/
-*.log
-
-# Packaging output
 /dist/
+/logs/
+*.log
 
 # Testing and tooling caches
 /.phpunit.cache/
