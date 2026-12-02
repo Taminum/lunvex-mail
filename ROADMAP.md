@@ -1,8 +1,8 @@
 # Lunvex Mail — Product Roadmap
 
-**Status:** Approved roadmap direction (`v1.0.0-rc.1` deployed on clean VPS; **`v1.0.0-rc.2`** brings dark message reader + Reading Pane Layout fixes prior to final `v1.0.0` acceptance).  
+**Status:** `v1.0.0` stable baseline accepted and closed (`v1.0.0-rc.2` verified in production exploitation); **`v1.1.0 — Administration & Usability`** is now the active development milestone.  
 **Product:** Independent, self-hosted, single-owner, receive-only personal email address manager.  
-**Repository:** Private GitHub repository (`main` default branch; public release and GitHub Release held pending final `v1.0.0` acceptance and copyright holder confirmation).
+**Repository:** Private GitHub repository (`main` default branch; public release, `LICENSE` copyright holder notice, and public GitHub Releases held pending explicit owner sign-off).
 
 ---
 
@@ -26,9 +26,9 @@
 | `v0.1.0` | Core Foundation & Prototype | Clean `main` repo, MIT license adoption plan, PostgreSQL/MariaDB schema, core config/TTL domain logic, SVG brand mark & verified desktop/mobile prototype (**Completed**) |
 | `v0.5.0` | Backend Engine & Mail Pipeline | Owner auth & persistent rate limiting, address/tombstone repos, MIME parser (`zbateson/mail-mime-parser`), HTML allowlist sanitizer (`symfony/html-sanitizer`), RU/EN OTP extraction, local classifier, Postfix `pipe` ingest, retention & backup/import CLIs (**Completed**) |
 | `v1.0.0-rc.1` | Full Web App & Deployment Kit | Dark-first EN/RU web UI, safe static-shell PWA, Linux/Postfix/Nginx/PHP-FPM templates, preflight checker, clean-install VPS handoff, CI, PHP 8.3/8.5 + Firefox E2E verification (**Completed**) |
-| `v1.0.0-rc.2` | Reader Dark Mode & Layout Patch | Theme-adapted dark HTML email body, per-message `Original` look toggle with full tracker blocking intact, compact short-message sizing (no artificial min-height), non-resetting polling, full-card **Compact / Full width** reading pane toggle (`Maximize2`/`Minimize2`), seamless upgrade preserving `rc.1` data/settings (**Current Target**) |
-| `v1.0.0` | Foundation / Production Acceptance | Close remaining live VPS verification gates (external providers, scheduled backup & isolated restore drill, production service inventory, copyright holder confirmation, stable `v1.0.0` tag) |
-| `v1.1.0` | Administration & Usability | Reader density/typography prefs, web Administration console, configurable policy & storage quotas, Google Drive encrypted backups (`rclone` + `crypt`), mail policy & optional Rspamd anti-spam/quarantine, retention policy, operational visibility & logs (**Next Major Milestone**) |
+| `v1.0.0-rc.2` | Reader Dark Mode & Layout Patch | Theme-adapted dark HTML email body, per-message `Original` look toggle with full tracker blocking intact, compact short-message sizing (no artificial min-height), non-resetting polling, full-card **Compact / Full width** reading pane toggle (`Maximize2`/`Minimize2`), seamless upgrade preserving `rc.1` data/settings (**Completed**) |
+| `v1.0.0` | Foundation / Production Acceptance | Stable production baseline promoted from `v1.0.0-rc.2` after live VPS exploitation acceptance (`v1.0.0` tagged on private repo; public publication & `LICENSE` holder held) (**Completed**) |
+| `v1.1.0` | Administration & Usability | Reader Mode, per-message height & Reset, wide-table/tracker UX, font/density prefs, explicit locale timestamps, OTP/classifier fixes, asset versioning, CRUD-only `bin/migrate.php`, web Administration console, unified runtime policy, dynamic storage quota, local & encrypted Google Drive backups (`rclone` + `crypt`), anti-spam/quarantine & optional Rspamd, retention policy, operational visibility & logs (**In Progress — Active Target**) |
 | `v1.2.0` | Integration | Address notes/tags, site filters, bulk actions with preview, versioned REST API with scoped revocable tokens, SSRF-safe signed webhooks |
 | `v1.3.0` | Companion (Firefox First) | Native Firefox WebExtension for alias generation/selection, OTP copy, recent inbox popup, minimal permissions |
 | `v1.4.0` | Mobility & Security | Enhanced PWA install/offline shell UX, opt-in privacy-preserving Web Push, Passkeys/WebAuthn, active session/device management |
@@ -38,7 +38,7 @@ Versions describe release goals rather than fixed calendar dates. The `v1.0.x` r
 
 ---
 
-## 3. Current Target — `v1.0.0-rc.2` (Reader Dark Theme & Layout Patch)
+## 3. Completed Baseline — `v1.0.0-rc.2` & `v1.0.0`
 
 - **Theme-adapted dark email body:** Replace the light `#e5e8ee` default iframe canvas in dark mode with a dark neutral reading surface (`#14161a`), legible text, accessible link colors, and smart contrast adaptation for dark inline sender colors without blindly inverting images or mutating stored HTML.
 - **Per-message Original look toggle:** Add a toolbar toggle on HTML messages to switch between Theme-adapted view (default) and Original look (sender styling & embedded safe CID images preserved on clean paper surface) while keeping server HTML sanitization, `sandbox=""`, `no-referrer`, and external image/tracker blocking completely active.
@@ -54,22 +54,23 @@ Versions describe release goals rather than fixed calendar dates. The `v1.0.x` r
 
 ---
 
-## 4. `v1.0.0` — Foundation / Closing Production Acceptance
+## 4. `v1.0.0` — Production Acceptance & Baseline Sign-Off (Completed)
 
-- Confirm deployed commit/artifact, external delivery from independent mail providers, HTTPS, login, permanent (`never -> NULL`) and temporary aliases, OTP extraction, attachments, pinned archive preservation, and scheduled cleanup.
-- Verify rejection of unknown, paused, and expired recipients at SMTP `RCPT TO`, open-relay denial, Postfix queue resilience (`EX_TEMPFAIL`), and protection of internal/private paths.
-- Execute and verify scheduled local backup (`bin/backup.php`) and isolated restore (`bin/restore.php`) on a clean test database/storage; record factual verification results only.
-- Document anonymized production service names, runtime versions, paths, and limits without exposing secrets or personal credentials.
-- Finalize `LICENSE` copyright holder attribution before any public release; keep repository private until approved; tag `v1.0.0` only after production acceptance (never move an existing tag).
+- Owner verified `v1.0.0-rc.2` in live VPS production exploitation and approved closing `v1.0.0` cleanly on `main`.
+- Preserved immutable tags `v1.0.0-rc.1` and `v1.0.0-rc.2`; `LICENSE` copyright holder notice and public GitHub publication remain intentionally held pending separate sign-off.
 
 ---
 
-## 5. `v1.1.0` — Administration & Usability
+## 5. `v1.1.0` — Administration & Usability (Active Target)
 
-### 5.1. P0 — Reader Typography & Density
+### 5.1. P0/P1 — Reader Experience, OTP/Classifier Accuracy, i18n & Migration Fixes
 *(Building upon `v1.0.0-rc.2` dark reader, Original look toggle, Compact/Full width layout, and non-resetting poll handling)*
-- Add comfortable/compact UI density and base reading font-size preferences persisted per owner.
-- Continue localizing dates/times cleanly per active locale while keeping opaque `sandbox=""` HTML isolation intact.
+- Add **Font size** (`Small`/`Default`/`Large`) and **Density** (`Compact`/`Comfortable`) preferences persisted per owner (`app_settings` + `localStorage`).
+- Persist manual vertical frame height per message (bounded storage, cleared on logout/message delete) with accessible **Reset height** control and responsive viewport clamping.
+- Add clean normalized **Reader Mode** built safely from server-sanitized HTML for messy newsletters/editorial emails while keeping `sandbox=""` isolation intact.
+- Scope wide table horizontal scrolling inside the email container without breaking short headings word-by-word or causing outer horizontal page scroll; show neutral placeholders for blocked remote images/pixels without relaxing tracker protection.
+- Fix OTP extraction & classification edge cases (including `"Use code 619402 to sign in"` / subject OTPs vs bare numeric IDs/contracts like `"test 5654161"` and `"Account & sign-up"` false positives).
+- Bind date/time formatting explicitly to active `locale` (`en` / `ru`) without browser-locale mixing, enforce asset cache-busting & clean Service Worker updates on upgrades, and allow routine `bin/migrate.php` runs under CRUD-only DB grants when zero migrations are pending.
 
 ### 5.2. P0 — Administration Foundation & Dynamic Storage Quota
 - Add a dedicated **Administration** workspace section in the owner menu (separate from personal preferences) with navigation tabs: *Overview*, *Storage*, *Backups*, *Mail policy*, *Anti-spam*, *Retention*, *System*, *Logs/Security*.

@@ -1,6 +1,6 @@
 # Public Release Checklist
 
-Complete these items before publishing the `lunvex-mail` repository to GitHub or tagging final `v1.0.0` (currently staged as `v1.0.0-rc.1` for isolated VPS validation and cutover per [DEPLOY_HANDOFF.md](../DEPLOY_HANDOFF.md)):
+Private baseline `v1.0.0` (`v1.0.0-rc.1` -> `v1.0.0-rc.2` -> `v1.0.0`) has been accepted and tagged in the private repository (`origin/main`), with `v1.1.0-rc.1` development in progress. Complete these remaining items before making the `lunvex-mail` GitHub repository public or publishing a public GitHub Release:
 
 1. **Confirm License Copyright Holder:** Replace `[Copyright holder name to be finalized prior to public release]` in [LICENSE](../LICENSE) with the agreed copyright notice.
 2. **Secret & Provenance Audit:**
@@ -9,9 +9,8 @@ Complete these items before publishing the `lunvex-mail` repository to GitHub or
 3. **Fresh Verification:**
    - Run PHP syntax lint (`php -l`) and `vendor/bin/phpunit` on PHP 8.3 and PHP 8.5.
    - Verify `docker/compose.test.yml` clean boot and Playwright Firefox E2E pass.
-4. **Tag & Remote Setup (Only After Owner Approval):**
+4. **Public Tag / GitHub Publication (Only After Owner Approval):**
    ```bash
-   git tag -a v1.0.0 -m "Lunvex Mail v1.0.0"
-   git remote add origin <your-github-repo-url>
-   git push -u origin main --tags
+   git push origin main --tags
+   # Switch repository visibility / publish GitHub Release only after explicit owner sign-off
    ```

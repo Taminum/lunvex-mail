@@ -58,11 +58,8 @@ This report records the verification results for **Lunvex Mail** against the ind
 - `DatabaseWorkflowTest` exercises `BackupService` (`MODE_ESSENTIAL` excluding expired unpinned mail) and clean-DB `restoreBackup()`.
 - `ImportService` dry-run, real import (domains, addresses, tombstones, messages, SHA-256 attachment verification), and idempotent repeat run are verified in `DatabaseWorkflowTest`.
 
-## Pending Live-Host Verification & Pre-Publication Items
+## Release Closure & Pre-Publication Status (`v1.0.0`)
 
-The following items depend on the owner-approved production VPS cutover window or public release sign-off and remain intentionally unexecuted against production infrastructure:
-
-1. **External public SMTP reception & TLS/DNS:** Live delivery from public providers (e.g., Gmail/Yandex), real MX/SPF/DMARC DNS propagation, and Certbot / Let's Encrypt HTTPS certificate provisioning on the production host (covered in [deployment.md](deployment.md) and [migration-cutover.md](migration-cutover.md)).
-2. **Production migration bundle:** Executing the legacy export -> `bin/import.php --dry-run` -> live cutover against real production mailboxes once maintenance window and migration sign-off are granted.
-3. **Copyright holder & GitHub publication:** Confirming copyright attribution in [../LICENSE](../LICENSE) and creating/pushing to the target GitHub repository.
-4. **Platform-specific PWA install prompt:** Desktop Firefox does not expose a native Chromium-style `beforeinstallprompt` standalone installer; static-shell caching and standalone manifest fields are implemented and documented.
+- **`v1.0.0` Acceptance:** Owner confirmed acceptance of `v1.0.0-rc.2` following live production exploitation on the target VPS and approved closing stable `v1.0.0` cleanly without modifying immutable `v1.0.0-rc.1` / `v1.0.0-rc.2` tags.
+- **Public Publication Hold:** Confirming copyright attribution in [../LICENSE](../LICENSE), creating public GitHub Releases, or switching the private `lunvex-mail` repository to public remain intentionally held pending explicit owner sign-off.
+- **Platform-specific PWA install prompt:** Desktop Firefox does not expose a native Chromium-style `beforeinstallprompt` standalone installer; static-shell caching and standalone manifest fields are implemented and documented.

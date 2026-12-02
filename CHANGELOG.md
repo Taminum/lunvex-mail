@@ -7,6 +7,16 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ## [Unreleased]
 
+### Planned (`v1.1.0`)
+- Implementation in progress for `v1.1.0 — Administration & Usability` (Administration panel, unified runtime policy, dynamic storage quota, local & `rclone` encrypted Google Drive backups, anti-spam/quarantine & optional Rspamd adapter, retention policy, operational visibility & logs, Reader Mode + typography/density preferences, OTP/classifier refinements, explicit locale timestamps, asset versioning, and CRUD-only `bin/migrate.php`).
+
+## [1.0.0] - 2026-12-02
+
+### Promoted to Stable Baseline
+- Promoted **`v1.0.0-rc.2`** as the stable **`v1.0.0`** baseline following owner production acceptance on the target VPS (zero breaking changes relative to `v1.0.0-rc.2`).
+- Preserves the independent clean-room PHP 8.3+/MariaDB/Nginx/Postfix implementation, neutral dark-first EN/RU web UI, dark-adapted sandboxed email reader with `Original look` and full-card `Compact`/`Full width` layout toggles, hardened sessions/CSRF, persistent rate limiting, native local backup/restore (`bin/backup.php`, `bin/restore.php`), neutral migration importer (`bin/import.php`), and upgrade continuity (`v1.0.0-rc.1` -> `v1.0.0-rc.2` -> `v1.0.0`).
+- Kept GitHub repository private (`main`) with public release and `LICENSE` copyright holder finalization held until explicit owner publication sign-off.
+
 ## [1.0.0-rc.2] - 2026-12-02
 
 ### Added
