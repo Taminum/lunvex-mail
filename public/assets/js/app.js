@@ -6,11 +6,13 @@ import { copyToClipboard, notifyNewMessages, showToast } from '/assets/js/notifi
 import {
     clampWidth,
     createInitialState,
+    normalizeReaderWidth,
     PREF_KEYS,
     resetPrivateSessionState,
     saveUiPref,
 } from '/assets/js/state.js';
 import {
+    applyReaderWidthUi,
     escapeHtml,
     formatLocalDateTime,
     iconSvg,
@@ -60,6 +62,45 @@ function applySavedPaneWidths() {
     document.documentElement.style.setProperty('--list-w', `${state.listWidth}px`);
 }
 
+let settingsSaveChain = Promise.resolve();
+let latestWidthReqId = 0;
+
+function enqueueSettingsPatch(patch) {
+    settingsSaveChain = settingsSaveChain
+        .catch(() => {})
+        .then(() => api.updateSettings(patch));
+    return settingsSaveChain;
+}
+
+function applyReaderWidth(widthMode) {
+    const normalized = normalizeReaderWidth(widthMode);
+    state.settings.readerWidth = normalized;
+    saveUiPref(PREF_KEYS.READER_WIDTH, normalized);
+    applyReaderWidthUi(state);
+}
+
+async function toggleReaderWidth() {
+    const next = state.settings.readerWidth === 'full' ? 'compact' : 'full';
+    const reqId = ++latestWidthReqId;
+    const scrollEl = document.getElementById('reader-scroll');
+    const prevScroll = scrollEl ? scrollEl.scrollTop : 0;
+    applyReaderWidth(next);
+    if (scrollEl) {
+        scrollEl.scrollTop = prevScroll;
+    }
+    if (state.authenticated) {
+        try {
+            const res = await enqueueSettingsPatch({ readerWidth: next });
+            if (reqId === latestWidthReqId && res?.settings) {
+                state.settings = { ...state.settings, ...res.settings };
+                applyReaderWidthUi(state);
+            }
+        } catch {
+            // Preserve local UI selection silently if transient network error occurs
+        }
+    }
+}
+
 function translateApiError(err) {
     if (err instanceof ApiError) {
         if (err.code === 'AUTH_RATE_LIMITED') {
@@ -103,6 +144,7 @@ function setOfflineState(isOffline) {
 async function boot() {
     applyTheme(state.settings.theme);
     applyLocale(state.settings.locale);
+    applyReaderWidth(state.settings.readerWidth);
     applySavedPaneWidths();
     registerServiceWorker();
 
@@ -115,6 +157,9 @@ async function boot() {
         if (state.authenticated) refreshAll({ isPoll: true });
     });
     window.addEventListener('offline', () => setOfflineState(true));
+    window.addEventListener('resize', () => {
+        if (state.authenticated) applyReaderWidthUi(state);
+    });
 
     try {
         const session = await api.getSession();
@@ -142,6 +187,7 @@ function hydrateAuthenticatedSession(session) {
         state.settings = { ...state.settings, ...session.settings };
         applyLocale(state.settings.locale);
         applyTheme(state.settings.theme);
+        applyReaderWidth(state.settings.readerWidth);
         state.uiRefs.createTtl = state.settings.defaultTtl || '24h';
     }
 }
@@ -266,9 +312,13 @@ async function refreshAll({ isPoll }) {
 
 async function openMessage(messageId, { markRead = true, navigateMobile = true } = {}) {
     const fetchSeq = ++activeReaderMessageFetchId;
+    const isDifferentMessage = state.selectedMessageId !== messageId;
     state.selectedMessageId = messageId;
     state.showTechDetails = false;
     state.readerViewMode = 'auto';
+    if (isDifferentMessage) {
+        state.readerOriginalHtml = false;
+    }
 
     try {
         const res = await api.getMessage(messageId);
@@ -558,6 +608,13 @@ function getCommands() {
             },
         },
         {
+            id: 'readerWidth',
+            label: t('commands.toggleReaderWidth'),
+            shortcut: '',
+            icon: 'maximize-2',
+            run: () => toggleReaderWidth(),
+        },
+        {
             id: 'search',
             label: t('commands.focusSearch'),
             shortcut: '/',
@@ -600,7 +657,7 @@ async function updateOwnerSetting(patch) {
     if (patch.theme) applyTheme(patch.theme);
     if (patch.locale) applyLocale(patch.locale);
     try {
-        const res = await api.updateSettings(patch);
+        const res = await enqueueSettingsPatch(patch);
         state.settings = { ...state.settings, ...res.settings };
         if (patch.locale) {
             renderWorkspaceShell(root, state);
@@ -823,6 +880,7 @@ function initSplitter(splitterId, cssVar, minW, maxW, getStart, onSave) {
         const onUp = () => {
             splitter.classList.remove('is-dragging');
             onSave(latest);
+            applyReaderWidthUi(state);
             window.removeEventListener('pointermove', onMove);
             window.removeEventListener('pointerup', onUp);
         };
@@ -1047,6 +1105,17 @@ document.addEventListener('click', async (e) => {
             msg._hydratedHtml = hydrated;
         }
         renderReaderPane(state, resolveTheme(state.settings.theme), hydrated);
+        return;
+    }
+
+    if (target.closest('#reader-original-btn')) {
+        state.readerOriginalHtml = !state.readerOriginalHtml;
+        renderReaderPane(state, resolveTheme(state.settings.theme), state.selectedMessageDetail?._hydratedHtml || null);
+        return;
+    }
+
+    if (target.closest('#reader-width-toggle-btn')) {
+        await toggleReaderWidth();
         return;
     }
 

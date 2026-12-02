@@ -640,30 +640,361 @@ export function renderListPane(state) {
     if (nextBtn) nextBtn.disabled = res.page >= res.totalPages;
 }
 
-export function buildSandboxedSrcdoc(htmlBody, resolvedTheme) {
-    const isDark = resolvedTheme === 'dark';
-    const bgCol = isDark ? '#e5e8ee' : '#ffffff';
-    const pad = isDark ? '16px' : '2px 0';
+const NAMED_CSS_COLORS = {
+    black: [0, 0, 0, 1],
+    white: [255, 255, 255, 1],
+    gray: [128, 128, 128, 1],
+    grey: [128, 128, 128, 1],
+    silver: [192, 192, 192, 1],
+    darkgray: [169, 169, 169, 1],
+    darkgrey: [169, 169, 169, 1],
+    lightgray: [211, 211, 211, 1],
+    lightgrey: [211, 211, 211, 1],
+    dimgray: [105, 105, 105, 1],
+    dimgrey: [105, 105, 105, 1],
+    red: [255, 0, 0, 1],
+    green: [0, 128, 0, 1],
+    blue: [0, 0, 255, 1],
+    navy: [0, 0, 128, 1],
+    teal: [0, 128, 128, 1],
+    aqua: [0, 255, 255, 1],
+    cyan: [0, 255, 255, 1],
+    maroon: [128, 0, 0, 1],
+    purple: [128, 0, 128, 1],
+    olive: [128, 128, 0, 1],
+    yellow: [255, 255, 0, 1],
+    orange: [255, 165, 0, 1],
+    lime: [0, 255, 0, 1],
+    fuchsia: [255, 0, 255, 1],
+    transparent: [0, 0, 0, 0],
+};
+
+function parseCssColor(raw) {
+    if (!raw) return null;
+    const s = String(raw).trim().toLowerCase();
+    if (NAMED_CSS_COLORS[s]) return NAMED_CSS_COLORS[s];
+
+    if (s.startsWith('#')) {
+        const hex = s.slice(1);
+        if (hex.length === 3 || hex.length === 4) {
+            const r = parseInt(hex[0] + hex[0], 16);
+            const g = parseInt(hex[1] + hex[1], 16);
+            const b = parseInt(hex[2] + hex[2], 16);
+            const a = hex.length === 4 ? parseInt(hex[3] + hex[3], 16) / 255 : 1;
+            return Number.isNaN(r) ? null : [r, g, b, a];
+        }
+        if (hex.length === 6 || hex.length === 8) {
+            const r = parseInt(hex.slice(0, 2), 16);
+            const g = parseInt(hex.slice(2, 4), 16);
+            const b = parseInt(hex.slice(4, 6), 16);
+            const a = hex.length === 8 ? parseInt(hex.slice(6, 8), 16) / 255 : 1;
+            return Number.isNaN(r) ? null : [r, g, b, a];
+        }
+        return null;
+    }
+
+    const m = s.match(/^rgba?\(\s*([0-9]{1,3})\s*,\s*([0-9]{1,3})\s*,\s*([0-9]{1,3})(?:\s*,\s*([0-9.]+))?\s*\)$/);
+    if (m) {
+        return [
+            Math.min(255, Number(m[1])),
+            Math.min(255, Number(m[2])),
+            Math.min(255, Number(m[3])),
+            m[4] !== undefined ? Math.min(1, Math.max(0, Number(m[4]))) : 1,
+        ];
+    }
+    return null;
+}
+
+function relativeLuminance(r, g, b) {
+    const norm = [r, g, b].map((v) => {
+        const c = v / 255;
+        return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+    });
+    return 0.2126 * norm[0] + 0.7152 * norm[1] + 0.0722 * norm[2];
+}
+
+function rgbToHsl(r, g, b) {
+    const rn = r / 255;
+    const gn = g / 255;
+    const bn = b / 255;
+    const max = Math.max(rn, gn, bn);
+    const min = Math.min(rn, gn, bn);
+    const d = max - min;
+    let h = 0;
+    const l = (max + min) / 2;
+    const s = d === 0 ? 0 : d / (1 - Math.abs(2 * l - 1));
+    if (d !== 0) {
+        if (max === rn) h = ((gn - bn) / d + (gn < bn ? 6 : 0)) * 60;
+        else if (max === gn) h = ((bn - rn) / d + 2) * 60;
+        else h = ((rn - gn) / d + 4) * 60;
+    }
+    return { h, s, l };
+}
+
+function hslToCssRgb(h, s, l) {
+    const c = (1 - Math.abs(2 * l - 1)) * s;
+    const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+    const m = l - c / 2;
+    let rn = 0;
+    let gn = 0;
+    let bn = 0;
+    if (h < 60) [rn, gn, bn] = [c, x, 0];
+    else if (h < 120) [rn, gn, bn] = [x, c, 0];
+    else if (h < 180) [rn, gn, bn] = [0, c, x];
+    else if (h < 240) [rn, gn, bn] = [0, x, c];
+    else if (h < 300) [rn, gn, bn] = [x, 0, c];
+    else [rn, gn, bn] = [c, 0, x];
+    const r = Math.round((rn + m) * 255);
+    const g = Math.round((gn + m) * 255);
+    const b = Math.round((bn + m) * 255);
+    return `rgb(${r}, ${g}, ${b})`;
+}
+
+export function adaptHtmlForDarkTheme(htmlBody) {
+    if (!htmlBody) return '';
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(htmlBody, 'text/html');
+    const bgLumMap = new WeakMap();
+    const DARK_BASE_LUM = 0.012;
+
+    const all = Array.from(doc.body.querySelectorAll('*'));
+    for (const el of all) {
+        const parentLum = el.parentElement && bgLumMap.has(el.parentElement)
+            ? bgLumMap.get(el.parentElement)
+            : DARK_BASE_LUM;
+        let currentBgLum = parentLum;
+
+        const legacyBg = el.getAttribute('bgcolor');
+        if (legacyBg && !el.style.backgroundColor) {
+            el.style.backgroundColor = legacyBg;
+        }
+        el.removeAttribute('bgcolor');
+
+        if (el.tagName === 'FONT') {
+            const legacyColor = el.getAttribute('color');
+            if (legacyColor && !el.style.color) {
+                el.style.color = legacyColor;
+            }
+            el.removeAttribute('color');
+        }
+
+        const bgRaw = el.style.backgroundColor;
+        if (bgRaw) {
+            const parsed = parseCssColor(bgRaw);
+            if (parsed) {
+                const [r, g, b, a] = parsed;
+                if (a < 0.08) {
+                    el.style.backgroundColor = 'transparent';
+                } else {
+                    const lum = relativeLuminance(r, g, b);
+                    const { s } = rgbToHsl(r, g, b);
+                    if (lum >= 0.62) {
+                        const hasBoxFeel = Boolean(el.style.border || el.style.borderWidth || el.style.padding || el.style.paddingTop);
+                        el.style.backgroundColor = hasBoxFeel ? '#1a1d23' : 'transparent';
+                        currentBgLum = hasBoxFeel ? 0.016 : DARK_BASE_LUM;
+                    } else if (lum >= 0.25 && s < 0.14) {
+                        el.style.backgroundColor = '#21252d';
+                        currentBgLum = 0.022;
+                    } else {
+                        currentBgLum = lum;
+                    }
+                }
+            }
+        }
+        bgLumMap.set(el, currentBgLum);
+
+        const fgRaw = el.style.color;
+        if (fgRaw) {
+            const parsed = parseCssColor(fgRaw);
+            if (parsed && parsed[3] >= 0.1) {
+                const [r, g, b] = parsed;
+                const fgLum = relativeLuminance(r, g, b);
+                const { h, s, l } = rgbToHsl(r, g, b);
+                if (currentBgLum < 0.35 && fgLum < 0.42) {
+                    if (s < 0.16) {
+                        el.style.color = fgLum < 0.12 ? '#e6e9ef' : '#c5cbd5';
+                    } else {
+                        el.style.color = hslToCssRgb(h, Math.max(0.45, Math.min(0.85, s)), Math.max(l, 0.66));
+                    }
+                } else if (currentBgLum >= 0.45 && fgLum > 0.35) {
+                    el.style.color = '#111827';
+                }
+            }
+        }
+
+        for (const prop of ['borderColor', 'borderTopColor', 'borderRightColor', 'borderBottomColor', 'borderLeftColor']) {
+            const bRaw = el.style[prop];
+            if (!bRaw) continue;
+            const parsed = parseCssColor(bRaw);
+            if (parsed && parsed[3] >= 0.1) {
+                const lum = relativeLuminance(parsed[0], parsed[1], parsed[2]);
+                if (lum > 0.72 || lum < 0.08) {
+                    el.style[prop] = '#2a2f3a';
+                }
+            }
+        }
+    }
+
+    return doc.body.innerHTML;
+}
+
+export function estimateHtmlFrameHeight(htmlBody, fullWidth = false) {
+    if (!htmlBody) return 60;
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(htmlBody, 'text/html');
+
+    const paneEl = document.querySelector('.pane-reader');
+    const availableW = paneEl && paneEl.clientWidth > 0 ? paneEl.clientWidth : (window.innerWidth || 1024);
+    const isMobile = window.matchMedia('(max-width: 900px)').matches;
+    const contentW = isMobile
+        ? Math.max(260, availableW - 48)
+        : fullWidth
+          ? Math.max(320, availableW - 76)
+          : Math.min(736, Math.max(300, availableW - 88));
+    const charsPerLine = Math.max(26, Math.floor(contentW / 8.2));
+
+    let totalLines = 0;
+    let blockSpacing = 0;
+    let imgHeight = 0;
+    let lineChars = 0;
+
+    const flushLine = () => {
+        if (lineChars > 0) {
+            totalLines += Math.max(1, Math.ceil(lineChars / charsPerLine));
+            lineChars = 0;
+        }
+    };
+
+    const BLOCK_TAGS = new Set(['P', 'DIV', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI', 'TR', 'BLOCKQUOTE', 'PRE', 'TABLE', 'HR']);
+    const walk = (node) => {
+        if (node.nodeType === Node.TEXT_NODE) {
+            const collapsed = (node.nodeValue || '').replace(/\s+/g, ' ');
+            if (collapsed.trim() !== '') {
+                lineChars += collapsed.trim().length + 1;
+            }
+            return;
+        }
+        if (node.nodeType !== Node.ELEMENT_NODE) return;
+
+        const tag = node.tagName;
+        if (tag === 'BR') {
+            if (lineChars === 0) totalLines += 1;
+            else flushLine();
+            return;
+        }
+        if (tag === 'IMG') {
+            const src = node.getAttribute('src') || '';
+            if (src) {
+                const wAttr = Number(node.getAttribute('width') || 0);
+                const hAttr = Number(node.getAttribute('height') || 0);
+                if (wAttr > 2 || hAttr > 2 || (!wAttr && !hAttr)) {
+                    imgHeight += hAttr > 2 ? Math.min(360, hAttr) + 12 : 48;
+                }
+            } else if ((node.getAttribute('alt') || '').trim() !== '') {
+                lineChars += (node.getAttribute('alt') || '').trim().length + 1;
+            }
+            return;
+        }
+
+        const isBlock = BLOCK_TAGS.has(tag);
+        if (isBlock) flushLine();
+        for (const child of node.childNodes) {
+            walk(child);
+        }
+        if (isBlock) {
+            flushLine();
+            if (tag === 'P' || tag.startsWith('H') || tag === 'BLOCKQUOTE' || tag === 'PRE') {
+                blockSpacing += 10;
+            } else if (tag === 'TR' || tag === 'HR') {
+                blockSpacing += 6;
+            }
+        }
+    };
+
+    walk(doc.body);
+    flushLine();
+
+    if (totalLines === 0 && imgHeight === 0) {
+        totalLines = 1;
+    }
+
+    const rawEstimate = Math.round(totalLines * 24 + blockSpacing + imgHeight + 22);
+    const maxViewportCap = Math.max(300, Math.round((window.innerHeight || 900) * 0.66));
+    return Math.min(maxViewportCap, Math.max(48, rawEstimate));
+}
+
+export function buildSandboxedSrcdoc(htmlBody, resolvedTheme, { originalLook = false } = {}) {
+    const useDarkAdapted = resolvedTheme === 'dark' && !originalLook;
+    const processedHtml = useDarkAdapted ? adaptHtmlForDarkTheme(htmlBody) : htmlBody;
+    const bgCol = useDarkAdapted ? '#14161a' : '#ffffff';
+    const fgCol = useDarkAdapted ? '#e6e9ef' : '#111827';
+    const linkCol = useDarkAdapted ? '#2dd4bf' : '#0f766e';
+    const codeBg = useDarkAdapted ? '#1a1d23' : '#eef1f5';
+    const codeFg = useDarkAdapted ? '#f3f4f6' : '#0f172a';
+    const borderCol = useDarkAdapted ? '#252932' : '#dbe1e8';
+    const quoteCol = useDarkAdapted ? '#c5cbd5' : '#3f4a5a';
+    const pad = !useDarkAdapted && resolvedTheme === 'dark' ? '16px' : '2px 0';
+
     return `<!doctype html>
 <html>
 <head>
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';">
 <style>
-  body { margin: 0; padding: ${pad}; background: ${bgCol}; color: #111827; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; font-size: 15px; line-height: 1.6; max-width: 68ch; overflow-wrap: anywhere; }
-  a { color: #0f766e; }
+  html, body { margin: 0; padding: 0; background: ${bgCol}; color: ${fgCol}; }
+  body { padding: ${pad}; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; font-size: 15px; line-height: 1.6; max-width: 100%; overflow-wrap: anywhere; }
+  p:first-child { margin-top: 0; }
+  p:last-child { margin-bottom: 0; }
+  a { color: ${linkCol}; }
   img { max-width: 100%; height: auto; }
-  table { max-width: 100%; }
-  code { background: #d6dce5; color: #0f172a; padding: 1px 5px; border-radius: 4px; font-size: 0.9em; }
+  table { max-width: 100%; border-collapse: collapse; }
+  th, td { border-color: ${borderCol}; }
+  blockquote { margin: 10px 0; padding-left: 12px; border-left: 3px solid ${borderCol}; color: ${quoteCol}; }
+  hr { border: 0; border-top: 1px solid ${borderCol}; margin: 14px 0; }
+  code, pre { background: ${codeBg}; color: ${codeFg}; padding: 1px 5px; border-radius: 4px; font-size: 0.9em; }
+  pre { padding: 10px 12px; overflow-x: auto; }
 </style>
 </head>
-<body>${htmlBody}</body>
+<body>${processedHtml}</body>
 </html>`;
+}
+
+export function applyReaderWidthUi(state) {
+    const mode = state.settings.readerWidth === 'full' ? 'full' : 'compact';
+    document.documentElement.dataset.readerWidth = mode;
+
+    const btn = document.getElementById('reader-width-toggle-btn');
+    if (btn) {
+        const isFull = mode === 'full';
+        const label = t(isFull ? 'reader.compactWidth' : 'reader.expandWidth');
+        const tip = t(isFull ? 'reader.compactWidthTooltip' : 'reader.expandWidthTooltip');
+        btn.classList.toggle('is-active', isFull);
+        btn.setAttribute('aria-pressed', isFull ? 'true' : 'false');
+        btn.setAttribute('title', tip);
+        btn.setAttribute('aria-label', tip);
+        const useEl = btn.querySelector('use');
+        if (useEl) {
+            useEl.setAttribute('href', `/assets/icons/icons-sprite.svg#icon-${isFull ? 'minimize-2' : 'maximize-2'}`);
+        }
+        const spanEl = btn.querySelector('.toolbar-label-desktop');
+        if (spanEl) spanEl.textContent = label;
+    }
+
+    const wrap = document.getElementById('reader-iframe-wrap');
+    if (wrap && wrap.dataset.rawHtmlLen && (!wrap.dataset.autoHeight || wrap.style.height === wrap.dataset.autoHeight)) {
+        const htmlForSize = state.selectedMessageDetail?._hydratedHtml || state.selectedMessageDetail?.htmlSanitized || '';
+        if (htmlForSize) {
+            const nextH = `${estimateHtmlFrameHeight(htmlForSize, mode === 'full')}px`;
+            wrap.style.height = nextH;
+            wrap.dataset.autoHeight = nextH;
+        }
+    }
 }
 
 export function renderReaderPane(state, resolvedTheme, hydratedHtml = null) {
     const emptyEl = document.getElementById('reader-empty');
     const articleEl = document.getElementById('reader-article');
+    const scrollEl = document.getElementById('reader-scroll');
     if (!emptyEl || !articleEl) return;
 
     const msg = state.selectedMessageDetail;
@@ -671,23 +1002,52 @@ export function renderReaderPane(state, resolvedTheme, hydratedHtml = null) {
         emptyEl.hidden = false;
         articleEl.hidden = true;
         articleEl.innerHTML = '';
+        delete articleEl.dataset.renderKey;
+        delete articleEl.dataset.renderedMsgId;
+        applyReaderWidthUi(state);
         return;
     }
 
+    const hasHtml = Boolean(msg.htmlSanitized);
+    const useHtml = hasHtml && state.readerViewMode !== 'plain';
+    const renderKey = JSON.stringify([
+        msg.id,
+        Boolean(msg.isPinned),
+        Boolean(msg.isRead),
+        state.readerViewMode,
+        Boolean(state.readerOriginalHtml),
+        Boolean(state.showTechDetails),
+        resolvedTheme,
+        state.settings.locale,
+        Boolean(hydratedHtml),
+    ]);
+
+    if (articleEl.dataset.renderKey === renderKey && articleEl.firstElementChild !== null && !articleEl.hidden) {
+        applyReaderWidthUi(state);
+        return;
+    }
+
+    const sameMessage = Number(articleEl.dataset.renderedMsgId) === msg.id;
+    const prevScroll = sameMessage && scrollEl ? scrollEl.scrollTop : 0;
+
     emptyEl.hidden = true;
     articleEl.hidden = false;
+    articleEl.dataset.renderKey = renderKey;
+    articleEl.dataset.renderedMsgId = String(msg.id);
 
     const senderDisplay = msg.senderName
         ? `${msg.senderName} <${msg.senderAddress}>`
         : msg.senderAddress || '(unknown)';
 
-    const hasHtml = Boolean(msg.htmlSanitized);
-    const useHtml = hasHtml && state.readerViewMode !== 'plain';
     const headerToDiffers =
         msg.headerTo &&
         !msg.headerTo.toLowerCase().includes(msg.envelopeRecipient.toLowerCase());
 
     const downloadAttachments = (msg.attachments || []).filter((a) => !a.isInline || !a.isSafeInlineImage);
+    const isFullWidth = state.settings.readerWidth === 'full';
+    const widthBtnLabel = t(isFullWidth ? 'reader.compactWidth' : 'reader.expandWidth');
+    const widthBtnTip = t(isFullWidth ? 'reader.compactWidthTooltip' : 'reader.expandWidthTooltip');
+    const origBtnTip = t(state.readerOriginalHtml ? 'reader.originalLookTooltipOn' : 'reader.originalLookTooltipOff');
 
     articleEl.innerHTML = `
         <div class="reader-toolbar">
@@ -709,6 +1069,14 @@ export function renderReaderPane(state, resolvedTheme, hydratedHtml = null) {
                         : ''
                 }
                 ${
+                    useHtml
+                        ? `<button type="button" class="btn btn-secondary btn-sm ${state.readerOriginalHtml ? 'is-active' : ''}" id="reader-original-btn" aria-pressed="${state.readerOriginalHtml ? 'true' : 'false'}" title="${escapeHtml(origBtnTip)}" aria-label="${escapeHtml(origBtnTip)}">
+                               ${iconSvg('eye', 'icon-sm')}
+                               <span class="toolbar-label-desktop">${escapeHtml(t('reader.originalLook'))}</span>
+                           </button>`
+                        : ''
+                }
+                ${
                     msg.hasRawEml
                         ? `<a class="btn btn-secondary btn-sm" href="/api/messages/${msg.id}/eml" download title="${escapeHtml(t('reader.downloadEml'))}" aria-label="${escapeHtml(t('reader.downloadEml'))}" style="text-decoration:none;">
                                ${iconSvg('download', 'icon-sm')}
@@ -718,6 +1086,10 @@ export function renderReaderPane(state, resolvedTheme, hydratedHtml = null) {
                 }
             </div>
             <div class="reader-toolbar-group">
+                <button type="button" class="btn btn-secondary btn-sm desktop-only ${isFullWidth ? 'is-active' : ''}" id="reader-width-toggle-btn" aria-pressed="${isFullWidth ? 'true' : 'false'}" title="${escapeHtml(widthBtnTip)}" aria-label="${escapeHtml(widthBtnTip)}">
+                    ${iconSvg(isFullWidth ? 'minimize-2' : 'maximize-2', 'icon-sm')}
+                    <span class="toolbar-label-desktop">${escapeHtml(widthBtnLabel)}</span>
+                </button>
                 <button type="button" class="btn btn-danger-ghost btn-sm" id="reader-delete-btn" title="${escapeHtml(t('reader.deleteMessage'))}" aria-label="${escapeHtml(t('reader.deleteMessage'))}">
                     ${iconSvg('trash-2', 'icon-sm')}
                     <span class="toolbar-label-desktop">${escapeHtml(t('reader.deleteMessage'))}</span>
@@ -825,16 +1197,32 @@ export function renderReaderPane(state, resolvedTheme, hydratedHtml = null) {
         <div class="reader-body-wrap">
             ${
                 useHtml
-                    ? `<iframe id="reader-iframe" class="reader-iframe" sandbox="" referrerpolicy="no-referrer" title="${escapeHtml(msg.subject)}"></iframe>`
+                    ? `<div class="reader-iframe-wrap ${state.readerOriginalHtml ? 'is-original' : ''}" id="reader-iframe-wrap" data-raw-html-len="${String((hydratedHtml ?? msg.htmlSanitized ?? '').length)}">
+                           <iframe id="reader-iframe" class="reader-iframe" sandbox="" referrerpolicy="no-referrer" title="${escapeHtml(msg.subject)}"></iframe>
+                       </div>`
                     : `<pre class="reader-plain">${escapeHtml(msg.textBody || t('reader.noBody'))}</pre>`
             }
         </div>
     `;
 
     if (useHtml) {
+        const htmlToRender = hydratedHtml ?? msg.htmlSanitized;
+        const wrap = document.getElementById('reader-iframe-wrap');
         const iframe = document.getElementById('reader-iframe');
-        if (iframe) {
-            iframe.srcdoc = buildSandboxedSrcdoc(hydratedHtml ?? msg.htmlSanitized, resolvedTheme);
+        if (wrap) {
+            const initialH = `${estimateHtmlFrameHeight(htmlToRender, isFullWidth)}px`;
+            wrap.style.height = initialH;
+            wrap.dataset.autoHeight = initialH;
         }
+        if (iframe) {
+            iframe.srcdoc = buildSandboxedSrcdoc(htmlToRender, resolvedTheme, {
+                originalLook: Boolean(state.readerOriginalHtml),
+            });
+        }
+    }
+
+    applyReaderWidthUi(state);
+    if (scrollEl) {
+        scrollEl.scrollTop = sameMessage ? prevScroll : 0;
     }
 }

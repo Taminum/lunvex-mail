@@ -2,8 +2,13 @@
 
 const UI_PREF_THEME = 'lunvex_ui_theme';
 const UI_PREF_LOCALE = 'lunvex_ui_locale';
+const UI_PREF_READER_WIDTH = 'lunvex_ui_reader_width';
 const UI_PREF_RAIL_W = 'lunvex_rail_w';
 const UI_PREF_LIST_W = 'lunvex_list_w';
+
+export function normalizeReaderWidth(val) {
+    return val === 'full' ? 'full' : 'compact';
+}
 
 export function loadUiPref(key, fallback) {
     try {
@@ -37,6 +42,7 @@ export function createInitialState() {
         settings: {
             locale: loadUiPref(UI_PREF_LOCALE, 'en'),
             theme: loadUiPref(UI_PREF_THEME, 'dark'),
+            readerWidth: normalizeReaderWidth(loadUiPref(UI_PREF_READER_WIDTH, 'compact')),
             defaultTtl: '24h',
             soundEnabled: false,
             desktopNotifications: false,
@@ -69,6 +75,7 @@ export function createInitialState() {
         dismissedOtpMessageId: null,
         showTechDetails: false,
         readerViewMode: 'auto', // 'auto' | 'plain'
+        readerOriginalHtml: false, // per-message Original look toggle for HTML emails
         offline: !navigator.onLine,
         knownMessageIds: null, // Initialized on first fetch to avoid notifying on page load
         railWidth: clampWidth(loadUiPref(UI_PREF_RAIL_W, 304), 250, 380, 304),
@@ -87,6 +94,7 @@ export function createInitialState() {
 export const PREF_KEYS = {
     THEME: UI_PREF_THEME,
     LOCALE: UI_PREF_LOCALE,
+    READER_WIDTH: UI_PREF_READER_WIDTH,
     RAIL_W: UI_PREF_RAIL_W,
     LIST_W: UI_PREF_LIST_W,
 };
@@ -97,6 +105,7 @@ export function resetPrivateSessionState(state) {
     state.selectedScope = 'all';
     state.selectedMessageId = null;
     state.selectedMessageDetail = null;
+    state.readerOriginalHtml = false;
     state.addresses = [];
     state.messagesResult = {
         items: [],

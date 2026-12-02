@@ -18,10 +18,12 @@ if (!isset($_SESSION['login_csrf'])) {
 
 $initialLocale = OwnerAuthService::DEFAULT_LOCALE;
 $initialTheme = OwnerAuthService::DEFAULT_THEME;
+$initialReaderWidth = 'compact';
 if ($session !== null) {
     $settings = $auth->getSettings($session['ownerId']);
     $initialLocale = $settings['locale'];
     $initialTheme = $settings['theme'];
+    $initialReaderWidth = $settings['readerWidth'];
 }
 
 $htmlThemeAttr = $initialTheme === 'light' ? 'light' : 'dark';
@@ -39,7 +41,7 @@ header(
 );
 ?>
 <!doctype html>
-<html lang="<?= htmlspecialchars($initialLocale, ENT_QUOTES) ?>" data-theme="<?= htmlspecialchars($htmlThemeAttr, ENT_QUOTES) ?>">
+<html lang="<?= htmlspecialchars($initialLocale, ENT_QUOTES) ?>" data-theme="<?= htmlspecialchars($htmlThemeAttr, ENT_QUOTES) ?>" data-reader-width="<?= htmlspecialchars($initialReaderWidth, ENT_QUOTES) ?>">
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">

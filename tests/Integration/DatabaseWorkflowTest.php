@@ -126,6 +126,23 @@ final class DatabaseWorkflowTest extends TestCase
         $ok = $auth->authenticate('owner', 'StrongPass#2026!', '127.0.0.2');
         self::assertTrue($ok['ok']);
 
+        // Legacy rc.1 settings compatibility: missing reader_width defaults to compact while keeping custom values
+        $auth->updateSettings($ownerId, ['locale' => 'ru', 'theme' => 'light', 'defaultTtl' => '7d']);
+        $pdo->exec("DELETE FROM app_settings WHERE setting_key = 'reader_width'");
+        $compatSettings = $auth->getSettings($ownerId);
+        self::assertSame('compact', $compatSettings['readerWidth']);
+        self::assertSame('ru', $compatSettings['locale']);
+        self::assertSame('light', $compatSettings['theme']);
+
+        $updatedSettings = $auth->updateSettings($ownerId, ['readerWidth' => 'full']);
+        self::assertSame('full', $updatedSettings['readerWidth']);
+        self::assertSame('ru', $updatedSettings['locale']);
+        // Invalid readerWidth values are ignored cleanly
+        $stillFull = $auth->updateSettings($ownerId, ['readerWidth' => 'invalid-mode']);
+        self::assertSame('full', $stillFull['readerWidth']);
+        // Reset back cleanly for remaining assertions
+        $auth->updateSettings($ownerId, ['locale' => 'en', 'theme' => 'dark', 'readerWidth' => 'compact']);
+
         // 2. Address creation, never -> NULL, finite <-> never transitions, tombstone check
         $perm = $addrRepo->create($ownerId, 'example.test', false, 'perm-box', TtlPreset::Never, 'https://www.github.com/login');
         self::assertNull($perm['expiresAtUtc']);
