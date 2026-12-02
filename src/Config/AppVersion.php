@@ -9,7 +9,7 @@ namespace LunvexMail\Config;
  */
 final class AppVersion
 {
-    public const VERSION = '1.1.0-rc.1';
+    public const VERSION = '1.1.0-rc.2';
 
     public static function assetVersion(string $projectRoot): string
     {

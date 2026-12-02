@@ -173,6 +173,10 @@ final class BackupCoordinator
 
         $processed = [];
         try {
+            $this->saveSnapshotJson('backup_destination_local', [
+                'writable' => is_dir($this->config->backupsPath) && is_writable($this->config->backupsPath),
+                'checkedAtUtc' => gmdate('Y-m-d\TH:i:s\Z'),
+            ]);
             for ($i = 0; $i < $maxJobs; $i++) {
                 $job = $this->claimNextJob();
                 if ($job === null) {
@@ -248,15 +252,35 @@ final class BackupCoordinator
         $localFree = $this->probe->getFreeSpace($this->config->backupsPath);
         $localTotal = $this->probe->getTotalSpace($this->config->backupsPath);
 
+        $backupsPath = $this->config->backupsPath;
+        $localConfigured = is_dir($backupsPath);
+        $localReadable = $localConfigured && is_readable($backupsPath);
+        $localWritableDirect = $localConfigured && is_writable($backupsPath);
+        $localWorkerProbe = $this->loadSnapshotJson('backup_destination_local');
+        $hasVerifiedLocalRun = false;
+        foreach ($formattedRuns as $r) {
+            if ($r['localStatus'] === 'verified') {
+                $hasVerifiedLocalRun = true;
+                break;
+            }
+        }
+        $workerReportedWritable = is_array($localWorkerProbe) && array_key_exists('writable', $localWorkerProbe)
+            ? (bool) $localWorkerProbe['writable']
+            : null;
+        $localWritable = $localWritableDirect || $workerReportedWritable === true || ($workerReportedWritable === null && $hasVerifiedLocalRun);
+        $localStatus = ($localReadable && ($localWritable || $workerReportedWritable === null))
+            ? 'connected'
+            : 'unavailable';
+
         return [
             'runs' => $formattedRuns,
             'jobs' => $formattedJobs,
             'destinations' => [
                 'local' => [
-                    'configured' => is_dir($this->config->backupsPath),
-                    'writable' => is_dir($this->config->backupsPath) && is_writable($this->config->backupsPath),
-                    'status' => (is_dir($this->config->backupsPath) && is_writable($this->config->backupsPath)) ? 'connected' : 'unavailable',
-                    'path' => $this->config->backupsPath,
+                    'configured' => $localConfigured,
+                    'writable' => $localWritable,
+                    'status' => $localStatus,
+                    'path' => $backupsPath,
                     'freeBytes' => $localFree,
                     'totalBytes' => $localTotal,
                 ],
@@ -663,6 +687,13 @@ final class BackupCoordinator
         }
 
         $localArchive = $this->resolveSafeLocalArchive($run['local_rel_path'] !== null ? (string) $run['local_rel_path'] : null);
+        if (!$this->isStorageWritableForRestore()) {
+            $hintTarget = $localArchive ?? $this->config->backupsPath . '/local/' . (string) $run['backup_uid'] . '.tar.gz';
+            throw new RuntimeException(
+                'Isolated backup worker cannot overwrite live mail storage under ReadOnlyPaths. '
+                . 'Run verified restore in maintenance mode as user lunvex/root: php bin/restore.php --from=' . $hintTarget . ($wipe ? ' --wipe' : '')
+            );
+        }
         $tempDownload = null;
         try {
             if ($localArchive !== null && is_file($localArchive)) {
@@ -818,19 +849,10 @@ final class BackupCoordinator
             ];
         }
 
-        try {
-            $stmt = $this->pdo->prepare('SELECT payload_json FROM collector_snapshots WHERE snapshot_key = :k LIMIT 1');
-            $stmt->execute(['k' => 'backup_destination_gdrive']);
-            $raw = $stmt->fetchColumn();
-            if (is_string($raw) && $raw !== '') {
-                $decoded = json_decode($raw, true);
-                if (is_array($decoded)) {
-                    $decoded['configured'] = true;
-                    return $decoded;
-                }
-            }
-        } catch (Throwable) {
-            // Fall through cleanly
+        $decoded = $this->loadSnapshotJson('backup_destination_gdrive');
+        if (is_array($decoded)) {
+            $decoded['configured'] = true;
+            return $decoded;
         }
 
         return [
@@ -850,11 +872,53 @@ final class BackupCoordinator
      */
     private function saveDestinationStatus(array $status): void
     {
-        $stmt = $this->pdo->prepare(
-            'INSERT INTO collector_snapshots (snapshot_key, payload_json, collected_at)
-             VALUES (\'backup_destination_gdrive\', :json, UTC_TIMESTAMP())
-             ON DUPLICATE KEY UPDATE payload_json = VALUES(payload_json), collected_at = UTC_TIMESTAMP()'
-        );
-        $stmt->execute(['json' => json_encode($status, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE)]);
+        $this->saveSnapshotJson('backup_destination_gdrive', $status);
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    private function loadSnapshotJson(string $snapshotKey): ?array
+    {
+        try {
+            $stmt = $this->pdo->prepare('SELECT payload_json FROM collector_snapshots WHERE snapshot_key = :k LIMIT 1');
+            $stmt->execute(['k' => $snapshotKey]);
+            $raw = $stmt->fetchColumn();
+            if (is_string($raw) && $raw !== '') {
+                $decoded = json_decode($raw, true);
+                if (is_array($decoded)) {
+                    return $decoded;
+                }
+            }
+        } catch (Throwable) {
+            // Fall through cleanly
+        }
+
+        return null;
+    }
+
+    /**
+     * @param array<string, mixed> $payload
+     */
+    private function saveSnapshotJson(string $snapshotKey, array $payload): void
+    {
+        try {
+            $stmt = $this->pdo->prepare(
+                'INSERT INTO collector_snapshots (snapshot_key, payload_json, collected_at)
+                 VALUES (:k, :json, UTC_TIMESTAMP())
+                 ON DUPLICATE KEY UPDATE payload_json = VALUES(payload_json), collected_at = UTC_TIMESTAMP()'
+            );
+            $stmt->execute([
+                'k' => $snapshotKey,
+                'json' => json_encode($payload, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE),
+            ]);
+        } catch (Throwable) {
+            // Best-effort worker destination telemetry
+        }
+    }
+
+    public function isStorageWritableForRestore(): bool
+    {
+        return is_dir($this->config->storagePath) && is_writable($this->config->storagePath);
     }
 }

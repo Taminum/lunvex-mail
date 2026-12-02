@@ -79,10 +79,10 @@ Versions describe release goals rather than fixed calendar dates. The `v1.0.x` r
 - Configurable application storage quota from the web UI (presets and custom limits), showing logical mail quota (`raw EML`, attachments, staging) alongside filesystem capacity, warning thresholds, and reserved OS buffer; prevent setting quota below active usage, never auto-delete existing mail on limit adjustments, enforce atomic concurrency-safe quota accounting during ingest, and align SMTP size bounds cleanly with Postfix `message_size_limit` (accounting for MIME/base64 overhead and separating live-applied rules from privileged service changes).
 - Audit log administrative changes (timestamp, actor, non-secret before/after values) with CSRF and password reauthentication for destructive operations.
 
-### 5.3. P0 — Backups (Local & Mandatory Encrypted Google Drive) *(Implemented in `v1.1.0-rc.1`)*
+### 5.3. P0 — Backups (Local & Mandatory Encrypted Google Drive) *(Implemented in `v1.1.0-rc.1`, Hardened in `v1.1.0-rc.2`)*
 - Extended native `BackupService` / CLI (supporting `essential` and `full` modes, manifest + SHA-256 `.tar.gz` bundles, optional `system_policies`/`spam_*` restore, and verified dry-run/wipe recovery) while keeping standalone offline operation.
-- Integrated `rclone` with an encrypted `crypt` remote targeting a dedicated folder (`Lunvex-Mail/backups`), keeping OAuth tokens and encryption keys outside webroot (`/etc/lunvex-mail/rclone.conf`).
-- Implemented least-privilege worker execution (`bin/worker.php`, `lunvex-backup-worker.{service,timer}`), strict verify-before-upload semantics, non-destructive remote failure handling, concurrent lock/retry handling, authorized streaming downloads, and reauthenticated Restore modal UI.
+- Integrated `rclone` with an encrypted `crypt` remote targeting a dedicated folder (`Lunvex-Mail/backups`), isolating OAuth tokens and encryption keys under dedicated worker ownership (`/etc/lunvex-mail/rclone/rclone.conf`, `0700`/`0600` `lunvex-backup:lunvex-backup`) outside PHP-FPM (`lunvex`) POSIX permissions while supporting atomic OAuth token refreshes.
+- Implemented least-privilege worker execution under `lunvex-backup` (`bin/worker.php`, `lunvex-backup-worker.{service,timer}`, `ReadOnlyPaths` over storage), strict verify-before-upload semantics, non-destructive remote failure handling, concurrent lock/retry handling, group-aligned `0640` `lunvex` archive streaming downloads, and reauthenticated Restore modal UI.
 
 ### 5.4. P1 — Mail Policy, Anti-Spam & Quarantine *(Implemented in `v1.1.0-rc.1`)*
 - Added `Spam` quarantine folder, manual `Mark as spam` / `Not spam` overrides preserved across rescans, configurable quarantine retention, and OTP/pinned mail safety.
@@ -97,10 +97,10 @@ Versions describe release goals rather than fixed calendar dates. The `v1.0.x` r
 - Added **System** panel backed by non-root `bin/collector.php` / `lunvex-collector.{service,timer}` displaying deployed version/commit, DB size/version, Postfix `message_size_limit` & queue summary, and service statuses (`active`/`unknown`/`not_configured`/`unavailable`).
 - Added **Logs & Security** panel with redacted paginated/filterable System Events & Admin Audit diffs plus owner password-reauthenticated revocation of all other active sessions (`auth_epoch`).
 
-### 5.7. Release Gates (`v1.1.0-rc.1`)
-- Forward-only migrations (`002`, `003`, `004`) preserving all `v1.0.0` aliases, messages, pins, and settings; pre-upgrade backup, CRUD-safe routine `bin/migrate.php`, and tested rollback documented in [UPDATE_HANDOFF.md](UPDATE_HANDOFF.md).
-- PHP 8.3/8.5 automated unit/integration suite, Postfix `EX_TEMPFAIL` queue retry verification, `v1.0.0 -> v1.1.0-rc.1` upgrade continuity, and headless Firefox desktop/mobile E2E verified locally.
-- **Remaining VPS acceptance gates prior to closing `v1.1.0`:** Live external SMTP verification on VPS and an isolated Google Drive `rclone crypt` download/decrypt/recovery drill once Google Drive OAuth is provisioned on the server.
+### 5.7. Release Gates (`v1.1.0-rc.2`)
+- Forward-only migrations (`002`, `003`, `004`) preserving all `v1.0.0` aliases, messages, pins, and settings; paused maintenance-window ordering, mandatory post-migration `REVOKE` of temporary `lunvex_app` DDL grants, non-destructive rollback quota reconciliation (`bin/quota-reconcile.php`), explicit timer transitions, and PHP 8.3–8.5 `PHP_FPM_SERVICE` support documented in [UPDATE_HANDOFF.md](UPDATE_HANDOFF.md).
+- Balanced two-card **Administration -> Overview** layout (`Effective mail limits` beside `Service & queue health`), worker-probed `Connected` local backup status, PHP 8.3/8.5 automated unit/integration suite, POSIX isolation drills, Postfix `EX_TEMPFAIL` retry, and headless Firefox desktop/mobile E2E verified locally.
+- **Remaining VPS acceptance gates prior to closing `v1.1.0`:** Live maintenance-window upgrade & external SMTP verification on VPS and an isolated Google Drive `rclone crypt` download/decrypt/recovery drill once Google Drive OAuth is provisioned on the server.
 
 ---
 

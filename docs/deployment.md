@@ -12,14 +12,19 @@ sudo apt install -y nginx php-fpm php-cli php-mysql php-mbstring php-xml php-int
   mariadb-server postfix postfix-mysql composer certbot python3-certbot-nginx
 ```
 
-Create a dedicated unprivileged system user and directories outside the webroot:
+Create dedicated unprivileged system users (`lunvex` for web/Postfix ingest/cleanup/collector and `lunvex-backup` for the isolated backup/rclone worker) and directories outside the webroot:
 
 ```bash
 sudo useradd --system --home-dir /var/lib/lunvex-mail --shell /usr/sbin/nologin lunvex
-sudo mkdir -p /opt/lunvex-mail/app /etc/lunvex-mail /var/lib/lunvex-mail/storage /var/lib/lunvex-mail/sessions /var/log/lunvex-mail /var/backups/lunvex-mail
-sudo chown -R lunvex:lunvex /var/lib/lunvex-mail /var/log/lunvex-mail /var/backups/lunvex-mail
-sudo chmod 0750 /var/lib/lunvex-mail /var/lib/lunvex-mail/storage /var/backups/lunvex-mail
-sudo chmod 0700 /var/lib/lunvex-mail/sessions
+sudo useradd --system --home-dir /var/backups/lunvex-mail --shell /usr/sbin/nologin lunvex-backup
+sudo usermod -aG lunvex lunvex-backup
+sudo mkdir -p /opt/lunvex-mail/app /etc/lunvex-mail/rclone /var/lib/lunvex-mail/storage /var/lib/lunvex-mail/sessions /var/log/lunvex-mail /var/backups/lunvex-mail/local /var/backups/lunvex-mail/staging
+sudo chown -R lunvex:lunvex /var/lib/lunvex-mail /var/log/lunvex-mail
+sudo chown -R lunvex-backup:lunvex /var/backups/lunvex-mail
+sudo chown -R lunvex-backup:lunvex-backup /var/backups/lunvex-mail/staging /etc/lunvex-mail/rclone
+sudo chmod 0750 /var/lib/lunvex-mail /var/lib/lunvex-mail/storage
+sudo chmod 2750 /var/backups/lunvex-mail /var/backups/lunvex-mail/local
+sudo chmod 0700 /var/lib/lunvex-mail/sessions /var/backups/lunvex-mail/staging /etc/lunvex-mail/rclone
 ```
 
 ## 2. Application Code & Dependencies
@@ -76,24 +81,26 @@ The root domain `@` (`example.test`) remains free for any separate website hoste
 4. Ensure inbound TCP `25`, `80`, `443`, and your SSH port are open in the host firewall, and block outbound TCP `25` at the firewall level as defense-in-depth alongside Postfix `default_transport = error:...`.
 5. Restart services: `sudo systemctl restart php8.3-fpm nginx postfix`.
 
-## 7. Scheduled Cleanup, Logs, Backup & Restore
+## 7. Scheduled Cleanup, Collector, Backup Worker, Logs & Restore
 
-Enable the systemd cleanup timer and logrotate rules:
+Enable the systemd timers and logrotate rules (`lunvex-backup-worker.service` runs strictly as `lunvex-backup` while `lunvex-cleanup` and `lunvex-collector` run as `lunvex`):
 
 ```bash
 sudo cp deploy/systemd/lunvex-cleanup.* /etc/systemd/system/
+sudo cp deploy/systemd/lunvex-backup-worker.* /etc/systemd/system/
+sudo cp deploy/systemd/lunvex-collector.* /etc/systemd/system/
 sudo cp deploy/logrotate/lunvex-mail /etc/logrotate.d/lunvex-mail
 sudo systemctl daemon-reload
-sudo systemctl enable --now lunvex-cleanup.timer
+sudo systemctl enable --now lunvex-cleanup.timer lunvex-backup-worker.timer lunvex-collector.timer
 ```
 
 ### Backups & Retention Composition
 - **Essential backup (`bin/backup.php --mode=essential`, default):** preserves the owner account, domains, addresses, tombstones, settings, and **pinned archive messages + attachments/EMLs**. Transient unpinned temporary mail is intentionally excluded so expired temp mail is not retained indefinitely in backups.
 - **Full snapshot (`bin/backup.php --mode=full`):** includes currently existing unpinned messages in addition to essential data for short-lived maintenance or migration cutovers.
-- Store backups off-host with restricted permissions (`0750` / encrypted remote sync), and verify restore periodically into an isolated test database using `bin/restore.php --from=<dir>`.
+- Store backups off-host with restricted permissions (`2750` `lunvex-backup:lunvex` locally + `0700`/`0600` `lunvex-backup:lunvex-backup` encrypted `rclone crypt`), and verify restore periodically into an isolated test database using `bin/restore.php --from=<dir>`.
 
 ## 8. Upgrading Without Data Loss
 
-1. Take an essential or full backup before upgrading.
-2. Pull or deploy updated code to `/opt/lunvex-mail/app` and run `composer install --no-dev --optimize-autoloader`.
-3. Run `LUNVEX_ENV_FILE=/etc/lunvex-mail/.env php bin/migrate.php` and reload PHP-FPM (`systemctl reload php8.3-fpm`).
+1. Take an essential or full backup before upgrading, then enter a maintenance window (`systemctl stop postfix lunvex-cleanup.timer` + worker services) to prevent concurrent writes during DDL migrations.
+2. Deploy the release directory, run `composer install --no-dev --optimize-autoloader --no-interaction`, update `.env` and SQL grants (`lunvex_ingest` + temporary DDL on `lunvex_app`), and run `bin/migrate.php`.
+3. Immediately **revoke temporary DDL privileges** from `lunvex_app`, switch `/opt/lunvex-mail/app`, reload PHP-FPM (`systemctl reload php8.3-fpm` or `php8.5-fpm`), re-enable systemd timers, and resume Postfix. See [UPDATE_HANDOFF.md](../UPDATE_HANDOFF.md) for the exact step-by-step maintenance and rollback playbook.

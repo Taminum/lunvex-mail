@@ -23,6 +23,7 @@ use LunvexMail\Mail\RspamdAdapterInterface;
 use LunvexMail\Mail\SpamFilterService;
 use LunvexMail\Storage\FileStorage;
 use LunvexMail\Storage\StorageMetricsService;
+use LunvexMail\Storage\StorageQuotaService;
 use PDO;
 use RuntimeException;
 
@@ -636,6 +637,10 @@ final class ApiRouter
         }
 
         if ($method === 'POST' && $path === '/api/admin/storage/recalculate') {
+            $diskUsed = $this->storage->getUsedBytes();
+            $quotaSvc = new StorageQuotaService($this->pdo, $this->config->storagePath);
+            $reconcileReport = $quotaSvc->reconcileQuotaState($diskUsed, false);
+
             $policy = $this->policyService->getEffectivePolicy();
             $stPol = $policy['storage'];
             $storageMetrics = $this->metricsService->measure(
@@ -651,10 +656,12 @@ final class ApiRouter
                 'usedBytes' => $storageMetrics['usedBytes'],
                 'diskUsedBytes' => $storageMetrics['diskUsedBytes'],
                 'localBackupsBytes' => $storageMetrics['localBackupsBytes'],
+                'clearedReservations' => $reconcileReport['clearedReservations'],
             ], $clientIp);
             return JsonResponse::ok([
                 'storage' => $storageMetrics,
                 'policy' => $policy,
+                'reconciled' => $reconcileReport,
             ]);
         }
 

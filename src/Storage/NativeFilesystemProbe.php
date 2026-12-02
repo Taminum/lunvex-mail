@@ -50,22 +50,28 @@ final class NativeFilesystemProbe implements FilesystemProbeInterface
 
     public function getDirectorySizeBytes(string $path): int
     {
-        if (!is_dir($path)) {
+        if (!is_dir($path) || !is_readable($path)) {
             return 0;
         }
 
         $total = 0;
-        $it = new RecursiveIteratorIterator(
-            new RecursiveDirectoryIterator($path, FilesystemIterator::SKIP_DOTS)
-        );
-        foreach ($it as $file) {
-            /** @var SplFileInfo $file */
-            if ($file->isFile()) {
-                $size = $file->getSize();
-                if ($size > 0) {
-                    $total += $size;
+        try {
+            $it = new RecursiveIteratorIterator(
+                new RecursiveDirectoryIterator($path, FilesystemIterator::SKIP_DOTS),
+                RecursiveIteratorIterator::LEAVES_ONLY,
+                RecursiveIteratorIterator::CATCH_GET_CHILD
+            );
+            foreach ($it as $file) {
+                /** @var SplFileInfo $file */
+                if ($file->isFile()) {
+                    $size = @$file->getSize();
+                    if (is_int($size) && $size > 0) {
+                        $total += $size;
+                    }
                 }
             }
+        } catch (\Throwable) {
+            return $total;
         }
 
         return $total;

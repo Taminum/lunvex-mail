@@ -23,8 +23,8 @@ Migrations live in `migrations/` and are tracked idempotently in `schema_migrati
 
 In production, never grant `root` or schema-admin privileges to runtime processes:
 
-- **`lunvex_app`** (PHP-FPM web/API): `SELECT, INSERT, UPDATE, DELETE` on application tables; no `DROP`/`ALTER`/global `GRANT`.
-- **`lunvex_ingest`** (Postfix pipe CLI `bin/ingest.php`): `SELECT` on `mail_domains`, `mail_addresses`; `INSERT` on `messages`, `message_attachments`. No access to `owners` password hashes or `auth_rate_limits`.
+- **`lunvex_app`** (PHP-FPM web/API & `lunvex-backup` CLI worker): `SELECT, INSERT, UPDATE, DELETE` on application tables; temporary `CREATE, ALTER, INDEX, REFERENCES, CREATE VIEW, SHOW VIEW` is granted only during maintenance migrations (`bin/migrate.php`) and revoked immediately afterward.
+- **`lunvex_ingest`** (Postfix pipe CLI `bin/ingest.php`): `SELECT` on `mail_domains`, `mail_addresses`, `system_policies`, `spam_list_entries`; `SELECT, UPDATE` on `spam_rules`; `SELECT, INSERT` on `messages`; `INSERT` on `message_attachments`, `system_events`; `SELECT, INSERT, UPDATE, DELETE` on `storage_usage_counters`, `storage_reservations`. No access to `owners` password hashes or `auth_rate_limits`.
 - **`lunvex_postfix`** (Postfix `virtual_mailbox_maps` / recipient lookup): `SELECT` **only** on `v_active_postfix_recipients`.
 
 ## TTL & Tombstone Rules

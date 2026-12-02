@@ -16,22 +16,49 @@ use PDO;
  */
 final class SystemCollectorService
 {
-    private const ALLOWLISTED_UNITS = [
-        'nginx' => 'nginx.service',
-        'phpFpm' => 'php8.3-fpm.service',
-        'postfix' => 'postfix@-.service',
-        'mariadb' => 'mariadb.service',
-        'cleanupTimer' => 'lunvex-cleanup.timer',
-        'backupWorkerTimer' => 'lunvex-backup-worker.timer',
-        'rspamd' => 'rspamd.service',
-    ];
+    /** @var null|(\Closure(list<string>): array{exitCode: int, stdout: string, stderr: string}) */
+    private ?\Closure $commandRunner;
 
+    /**
+     * @param null|callable(list<string>): array{exitCode: int, stdout: string, stderr: string} $commandRunner
+     */
     public function __construct(
         private readonly PDO $pdo,
         private readonly AppConfig $config,
         private readonly string $projectRoot,
         private readonly ?RspamdAdapterInterface $rspamd = null,
+        ?callable $commandRunner = null,
+        private readonly ?string $runtimeMajorMinor = null,
     ) {
+        $this->commandRunner = $commandRunner !== null ? \Closure::fromCallable($commandRunner) : null;
+    }
+
+    public function resolvePhpFpmUnit(): string
+    {
+        if ($this->config->phpFpmService !== null && $this->config->phpFpmService !== '') {
+            return $this->config->phpFpmService;
+        }
+        $ver = $this->runtimeMajorMinor ?? (PHP_MAJOR_VERSION . '.' . PHP_MINOR_VERSION);
+        if (preg_match('/^\d+\.\d+$/', $ver) === 1) {
+            return 'php' . $ver . '-fpm.service';
+        }
+        return 'php-fpm.service';
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    public function getAllowlistedUnits(): array
+    {
+        return [
+            'nginx' => 'nginx.service',
+            'phpFpm' => $this->resolvePhpFpmUnit(),
+            'postfix' => 'postfix@-.service',
+            'mariadb' => 'mariadb.service',
+            'cleanupTimer' => 'lunvex-cleanup.timer',
+            'backupWorkerTimer' => 'lunvex-backup-worker.timer',
+            'rspamd' => 'rspamd.service',
+        ];
     }
 
     /**
@@ -45,11 +72,13 @@ final class SystemCollectorService
         $queue = $this->readPostfixQueueSummary();
         $services = $this->probeServiceStates();
         $gitCommit = $this->readGitCommitShort();
+        $phpFpmUnit = $this->resolvePhpFpmUnit();
 
         $payload = [
             'version' => AppVersion::VERSION,
             'gitCommit' => $gitCommit,
             'phpVersion' => PHP_VERSION,
+            'phpFpmUnit' => $phpFpmUnit,
             'dbVersion' => $this->readDbVersion(),
             'postfixMessageSizeLimitBytes' => $postfixLimit,
             'postfixQueue' => $queue,
@@ -98,6 +127,7 @@ final class SystemCollectorService
             'version' => AppVersion::VERSION,
             'gitCommit' => $host['gitCommit'] ?? $this->readGitCommitShort(),
             'phpVersion' => PHP_VERSION,
+            'phpFpmUnit' => $host['phpFpmUnit'] ?? $this->resolvePhpFpmUnit(),
             'dbVersion' => $dbVersion,
             'dbSizeBytes' => $dbSizeBytes,
             'collectorAvailable' => $host !== null,
@@ -180,7 +210,7 @@ final class SystemCollectorService
         $states = [];
         $hasSystemctl = $this->runSafeCommand(['systemctl', '--version'])['exitCode'] === 0;
 
-        foreach (self::ALLOWLISTED_UNITS as $key => $unit) {
+        foreach ($this->getAllowlistedUnits() as $key => $unit) {
             if ($key === 'mariadb') {
                 $states[$key] = $this->readDbVersion() !== null ? 'active' : 'unavailable';
                 continue;
@@ -258,6 +288,9 @@ final class SystemCollectorService
      */
     private function runSafeCommand(array $cmd): array
     {
+        if ($this->commandRunner !== null) {
+            return ($this->commandRunner)($cmd);
+        }
         if (!function_exists('proc_open')) {
             return ['exitCode' => 127, 'stdout' => '', 'stderr' => 'proc_open disabled'];
         }

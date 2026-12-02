@@ -838,4 +838,225 @@ final class DatabaseWorkflowTest extends TestCase
         self::assertNull($contractMsg['otpCode']);
         self::assertSame('other', $contractMsg['category']);
     }
+
+    public function testUpgradeFromV100RollbackActivityAndNonDestructiveReUpgradeQuotaReconcile(): void
+    {
+        $pdo = $this->pdo;
+        self::assertNotNull($pdo);
+
+        // Reset DB to v1.0.0 (only migration 001_initial_schema.sql)
+        $pdo->exec('SET FOREIGN_KEY_CHECKS = 0');
+        foreach ($pdo->query('SHOW FULL TABLES')->fetchAll(PDO::FETCH_NUM) as $tblRow) {
+            $name = str_replace('`', '', (string) $tblRow[0]);
+            $kind = (string) $tblRow[1];
+            $pdo->exec($kind === 'VIEW' ? "DROP VIEW IF EXISTS `{$name}`" : "DROP TABLE IF EXISTS `{$name}`");
+        }
+        $pdo->exec('SET FOREIGN_KEY_CHECKS = 1');
+
+        $v1Migrations = $this->tmpDir . '/v1_migrations';
+        mkdir($v1Migrations, 0750, true);
+        copy(dirname(__DIR__, 2) . '/migrations/001_initial_schema.sql', $v1Migrations . '/001_initial_schema.sql');
+
+        $v1Migrator = new Migrator($pdo, $v1Migrations);
+        self::assertSame(['001_initial_schema'], $v1Migrator->migrate());
+        $v1Migrator->ensurePrimaryDomain('example.test');
+
+        $auth = new OwnerAuthService($pdo, $this->config);
+        $ownerId = $auth->createOrResetOwner('owner', 'TestOwner#2026!');
+        $domainId = (int) $pdo->query("SELECT id FROM mail_domains WHERE domain = 'example.test' LIMIT 1")->fetchColumn();
+        $pdo->prepare(
+            "INSERT INTO mail_addresses (owner_id, domain_id, local_part, full_address, ttl_preset, status, created_at, updated_at, expires_at)
+             VALUES (:oid, :did, 'v1-perm', 'v1-perm@example.test', 'never', 'active', UTC_TIMESTAMP(), UTC_TIMESTAMP(), NULL)"
+        )->execute(['oid' => $ownerId, 'did' => $domainId]);
+        $permAddrId = (int) $pdo->lastInsertId();
+        $pdo->prepare(
+            "INSERT INTO address_tombstones (full_address, domain_id, original_address_id, reason, recorded_at)
+             VALUES ('v1-perm@example.test', :did, :aid, 'issued', UTC_TIMESTAMP())"
+        )->execute(['did' => $domainId, 'aid' => $permAddrId]);
+        $permAddr = ['id' => $permAddrId];
+
+        $storage = new FileStorage($this->config->storagePath, $this->config->maxStorageBytes);
+        $storage->ensureDirectoryStructure();
+
+        // Insert two v1.0.0 messages + real EML/attachment files on disk
+        $emlPinned = "From: a@example.org\r\nSubject: Pinned V100\r\n\r\nPinned body bytes";
+        $emlTransient = "From: b@example.org\r\nSubject: Transient V100\r\n\r\nTemp body to delete later";
+        $attContent = str_repeat('A', 2048);
+        $sPinned = $storage->stageBytes('eml', 'eml', $emlPinned);
+        $storage->promoteStaged($sPinned['stagingPath'], $sPinned['targetKey']);
+        $keyPinned = $sPinned['targetKey'];
+
+        $sTransient = $storage->stageBytes('eml', 'eml', $emlTransient);
+        $storage->promoteStaged($sTransient['stagingPath'], $sTransient['targetKey']);
+        $keyTransient = $sTransient['targetKey'];
+
+        $sAtt = $storage->stageBytes('attachments', 'bin', $attContent);
+        $storage->promoteStaged($sAtt['stagingPath'], $sAtt['targetKey']);
+        $keyAtt = $sAtt['targetKey'];
+
+        $insMsg = $pdo->prepare(
+            'INSERT INTO messages (owner_id, address_id, delivery_fingerprint, envelope_sender, envelope_recipient, sender_address, subject, snippet, text_body, raw_eml_key, raw_eml_size, raw_eml_sha256, is_pinned, received_at)
+             VALUES (:owner, :addr, :fp, :envSender, :rcpt, :hdrSender, :subj, :snip, :body, :emlKey, :emlSize, :emlSha, :pinned, UTC_TIMESTAMP())'
+        );
+        $insMsg->execute([
+            'owner' => $ownerId,
+            'addr' => $permAddr['id'],
+            'fp' => hash('sha256', 'v1-pinned'),
+            'envSender' => 'a@example.org',
+            'rcpt' => 'v1-perm@example.test',
+            'hdrSender' => 'a@example.org',
+            'subj' => 'Pinned V100',
+            'snip' => 'Pinned',
+            'body' => 'Pinned body bytes',
+            'emlKey' => $keyPinned,
+            'emlSize' => strlen($emlPinned),
+            'emlSha' => hash('sha256', $emlPinned),
+            'pinned' => 1,
+        ]);
+        $pinnedId = (int) $pdo->lastInsertId();
+
+        $pdo->prepare(
+            'INSERT INTO message_attachments (message_id, storage_key, original_filename, mime_type, size_bytes, sha256, is_inline, is_safe_inline_image, created_at)
+             VALUES (:mid, :skey, :fn, :mime, :sz, :sha, 0, 0, UTC_TIMESTAMP())'
+        )->execute([
+            'mid' => $pinnedId,
+            'skey' => $keyAtt,
+            'fn' => 'v1-att.bin',
+            'mime' => 'application/octet-stream',
+            'sz' => strlen($attContent),
+            'sha' => hash('sha256', $attContent),
+        ]);
+
+        $insMsg->execute([
+            'owner' => $ownerId,
+            'addr' => $permAddr['id'],
+            'fp' => hash('sha256', 'v1-transient'),
+            'envSender' => 'b@example.org',
+            'rcpt' => 'v1-perm@example.test',
+            'hdrSender' => 'b@example.org',
+            'subj' => 'Transient V100',
+            'snip' => 'Transient',
+            'body' => 'Temp body to delete later',
+            'emlKey' => $keyTransient,
+            'emlSize' => strlen($emlTransient),
+            'emlSha' => hash('sha256', $emlTransient),
+            'pinned' => 0,
+        ]);
+        $transientId = (int) $pdo->lastInsertId();
+
+        // Upgrade from v1.0.0 -> v1.1.0-rc.2 (002, 003, 004 applied, counter backfilled)
+        $fullMigrator = new Migrator($pdo, dirname(__DIR__, 2) . '/migrations');
+        self::assertSame(
+            ['002_v110_policy_and_quota', '003_v110_backups_and_jobs', '004_v110_antispam_and_telemetry'],
+            $fullMigrator->migrate()
+        );
+        self::assertSame([], $fullMigrator->migrate());
+
+        $initialBackfilled = (int) $pdo->query('SELECT committed_bytes FROM storage_usage_counters WHERE id = 1')->fetchColumn();
+        self::assertSame(strlen($emlPinned) + strlen($emlTransient) + strlen($attContent), $initialBackfilled);
+
+        // Simulate rollback to v1.0.0: v1.0.0 deletes transient message + delivers new message without touching v1.1 counters
+        $pdo->prepare('DELETE FROM messages WHERE id = :id')->execute(['id' => $transientId]);
+        $storage->deleteByKey($keyTransient);
+
+        $emlRollbackArrival = "From: c@example.org\r\nSubject: Arrived During v1.0.0 Rollback\r\n\r\nImportant OTP 445566 arrived on v1.0.0";
+        $sRollback = $storage->stageBytes('eml', 'eml', $emlRollbackArrival);
+        $storage->promoteStaged($sRollback['stagingPath'], $sRollback['targetKey']);
+        $keyRollbackArrival = $sRollback['targetKey'];
+        $insMsg->execute([
+            'owner' => $ownerId,
+            'addr' => $permAddr['id'],
+            'fp' => hash('sha256', 'v1-rollback-arrival'),
+            'envSender' => 'c@example.org',
+            'rcpt' => 'v1-perm@example.test',
+            'hdrSender' => 'c@example.org',
+            'subj' => 'Arrived During v1.0.0 Rollback',
+            'snip' => 'Important OTP',
+            'body' => 'Important OTP 445566 arrived on v1.0.0',
+            'emlKey' => $keyRollbackArrival,
+            'emlSize' => strlen($emlRollbackArrival),
+            'emlSha' => hash('sha256', $emlRollbackArrival),
+            'pinned' => 0,
+        ]);
+
+        // Also leave both an expired and a hanging in-flight reservation behind
+        $pdo->exec("INSERT INTO storage_reservations (reservation_token, reserved_bytes, expires_at, created_at) VALUES ('expired_tok_00000000000000000001', 12345, DATE_SUB(UTC_TIMESTAMP(), INTERVAL 10 MINUTE), UTC_TIMESTAMP())");
+        $pdo->exec("INSERT INTO storage_reservations (reservation_token, reserved_bytes, expires_at, created_at) VALUES ('hanging_tok_00000000000000000002', 99999, DATE_ADD(UTC_TIMESTAMP(), INTERVAL 5 MINUTE), UTC_TIMESTAMP())");
+
+        // Drift exists before reconciliation
+        $actualDiskBytes = $storage->getUsedBytes();
+        self::assertSame(strlen($emlPinned) + strlen($attContent) + strlen($emlRollbackArrival), $actualDiskBytes);
+        self::assertNotSame($actualDiskBytes, $initialBackfilled);
+
+        // Re-upgrade reconciliation must reconcile counters cleanly & clear reservations without deleting ANY message
+        $quotaService = new StorageQuotaService($pdo, $this->config->storagePath);
+        $reconcile = $quotaService->reconcileQuotaState($actualDiskBytes, true);
+        self::assertSame($initialBackfilled, $reconcile['previousCommittedBytes']);
+        self::assertSame($actualDiskBytes, $reconcile['reconciledCommittedBytes']);
+        self::assertSame(2, $reconcile['clearedReservations']);
+        self::assertSame(0, $reconcile['activeReservationsRemaining']);
+        self::assertSame(0, $reconcile['deletedMessages']);
+
+        // Confirm zero messages lost (both pinned v1 message and rollback-window arrival remain intact)
+        $msgCountAfter = (int) $pdo->query('SELECT COUNT(*) FROM messages')->fetchColumn();
+        self::assertSame(2, $msgCountAfter);
+        self::assertSame($actualDiskBytes, (int) $pdo->query('SELECT committed_bytes FROM storage_usage_counters WHERE id = 1')->fetchColumn());
+    }
+
+    public function testSystemCollectorSupportsPhp83Through85UnitsWithCustomRunner(): void
+    {
+        $pdo = $this->pdo;
+        self::assertNotNull($pdo);
+
+        $seenUnits = [];
+        $fakeRunner = static function (array $cmd) use (&$seenUnits): array {
+            if (($cmd[0] ?? '') === 'systemctl' && ($cmd[1] ?? '') === '--version') {
+                return ['exitCode' => 0, 'stdout' => "systemd 255\n", 'stderr' => ''];
+            }
+            if (($cmd[0] ?? '') === 'systemctl' && ($cmd[1] ?? '') === 'is-active') {
+                $unit = (string) ($cmd[2] ?? '');
+                $seenUnits[] = $unit;
+                if (in_array($unit, ['nginx.service', 'php8.5-fpm.service', 'php8.3-fpm.service', 'postfix@-.service', 'mariadb.service', 'lunvex-cleanup.timer', 'lunvex-backup-worker.timer'], true)) {
+                    return ['exitCode' => 0, 'stdout' => "active\n", 'stderr' => ''];
+                }
+                return ['exitCode' => 3, 'stdout' => "inactive\n", 'stderr' => ''];
+            }
+            return ['exitCode' => 1, 'stdout' => '', 'stderr' => 'unsupported'];
+        };
+
+        // 1. Auto-detect runtime PHP 8.3 fallback
+        $collector83 = new SystemCollectorService($pdo, $this->config, dirname(__DIR__, 2), null, $fakeRunner, '8.3');
+        self::assertSame('php8.3-fpm.service', $collector83->resolvePhpFpmUnit());
+        $payload83 = $collector83->collectAndSave();
+        self::assertSame('php8.3-fpm.service', $payload83['phpFpmUnit']);
+        self::assertContains('php8.3-fpm.service', $seenUnits);
+        self::assertSame('active', $payload83['services']['phpFpm']);
+
+        // 2. Explicit PHP_FPM_SERVICE override for PHP 8.5
+        $seenUnits = [];
+        $config85 = AppConfig::fromArray([
+            'APP_ENV' => 'testing',
+            'APP_DEBUG' => 'false',
+            'APP_URL' => 'https://temp.example.test',
+            'APP_SECRET' => str_repeat('z', 64),
+            'MAIL_PRIMARY_DOMAIN' => 'example.test',
+            'MAIL_HOST' => 'mail.example.test',
+            'DB_HOST' => $this->config->dbHost,
+            'DB_PORT' => (string) $this->config->dbPort,
+            'DB_NAME' => $this->config->dbName,
+            'DB_USER' => $this->config->dbUser,
+            'DB_PASSWORD' => $this->config->dbPassword,
+            'STORAGE_PATH' => $this->tmpDir . '/storage',
+            'BACKUPS_PATH' => $this->tmpDir . '/backups',
+            'PHP_FPM_SERVICE' => 'php8.5-fpm',
+        ]);
+        $collector85 = new SystemCollectorService($pdo, $config85, dirname(__DIR__, 2), null, $fakeRunner, '8.3');
+        self::assertSame('php8.5-fpm.service', $collector85->resolvePhpFpmUnit());
+        $payload85 = $collector85->collectAndSave();
+        self::assertSame('php8.5-fpm.service', $payload85['phpFpmUnit']);
+        self::assertContains('php8.5-fpm.service', $seenUnits);
+        self::assertNotContains('php8.3-fpm.service', $seenUnits);
+        self::assertSame('active', $payload85['services']['phpFpm']);
+        self::assertSame('php8.5-fpm.service', $collector85->getSystemSummary()['phpFpmUnit']);
+    }
 }

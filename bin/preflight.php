@@ -13,10 +13,11 @@ use LunvexMail\Bootstrap;
  */
 $checkDb = in_array('--verify-db', $argv, true);
 $checkIngest = in_array('--verify-ingest', $argv, true);
+$checkWorker = in_array('--verify-worker', $argv, true);
 $jsonOnly = in_array('--json', $argv, true);
 
 if (in_array('--help', $argv, true) || in_array('-h', $argv, true)) {
-    fwrite(STDOUT, "Usage: LUNVEX_ENV_FILE=/etc/lunvex-mail/.env php bin/preflight.php [--verify-db] [--verify-ingest] [--json]\n");
+    fwrite(STDOUT, "Usage: LUNVEX_ENV_FILE=/etc/lunvex-mail/.env php bin/preflight.php [--verify-db] [--verify-ingest] [--verify-worker] [--json]\n");
     exit(0);
 }
 
@@ -67,14 +68,70 @@ if ($config !== null) {
     $pathStatus = [];
     foreach (['storage' => $config->storagePath, 'backups' => $config->backupsPath, 'logs' => $config->logPath] as $label => $dir) {
         $exists = is_dir($dir);
+        $readable = $exists && is_readable($dir);
         $writable = $exists && is_writable($dir);
         $perms = $exists ? substr(sprintf('%o', @fileperms($dir)), -4) : null;
-        $pathStatus[$label] = ['path' => $dir, 'exists' => $exists, 'writable' => $writable, 'mode' => $perms];
+        $pathStatus[$label] = [
+            'path' => $dir,
+            'exists' => $exists,
+            'readable' => $readable,
+            'writable' => $writable,
+            'mode' => $perms,
+        ];
+
+        if ($label === 'backups') {
+            if ($checkWorker) {
+                if (!$exists || !$writable) {
+                    $errors[] = sprintf('Backups directory "%s" must exist and be writable by the backup worker user.', $dir);
+                }
+            } elseif (!$exists || !$readable) {
+                $errors[] = sprintf('Backups directory "%s" must exist and be readable by the application user.', $dir);
+            }
+            continue;
+        }
+
+        if ($checkWorker) {
+            if ($label === 'storage' && (!$exists || !$readable)) {
+                $errors[] = sprintf('Directory "%s" (%s) must exist and be readable by the backup worker.', $dir, $label);
+            }
+            continue;
+        }
+
         if (!$exists || !$writable) {
             $errors[] = sprintf('Directory "%s" (%s) must exist and be writable by the current user.', $dir, $label);
         }
     }
     $checks['directories'] = $pathStatus;
+
+    if ($checkWorker) {
+        $rcloneCfg = $config->rcloneConfigPath;
+        if ($rcloneCfg !== null) {
+            $cfgDir = dirname($rcloneCfg);
+            $dirPerms = is_dir($cfgDir) ? (@fileperms($cfgDir) & 0777) : null;
+            $filePerms = is_file($rcloneCfg) ? (@fileperms($rcloneCfg) & 0777) : null;
+            $workerReadable = is_file($rcloneCfg) && is_readable($rcloneCfg);
+            $atomicRefreshOk = is_dir($cfgDir) && is_writable($cfgDir) && (!is_file($rcloneCfg) || is_writable($rcloneCfg));
+            $posixIsolated = ($dirPerms === null || ($dirPerms & 0077) === 0)
+                && ($filePerms === null || ($filePerms & 0077) === 0);
+
+            $checks['rcloneWorker'] = [
+                'configPath' => $rcloneCfg,
+                'readable' => $workerReadable,
+                'atomicRefreshWritable' => $atomicRefreshOk,
+                'dirMode' => $dirPerms !== null ? sprintf('%04o', $dirPerms) : null,
+                'fileMode' => $filePerms !== null ? sprintf('%04o', $filePerms) : null,
+                'posixIsolated' => $posixIsolated,
+            ];
+            if (!$workerReadable || !$atomicRefreshOk) {
+                $errors[] = sprintf('RCLONE_CONFIG "%s" and its parent directory must allow atomic read/write by the worker user.', $rcloneCfg);
+            }
+            if (!$posixIsolated) {
+                $errors[] = sprintf('RCLONE_CONFIG "%s" or its directory has group/world permissions; expected 0700 dir and 0600 file owned by lunvex-backup.', $rcloneCfg);
+            }
+        } else {
+            $checks['rcloneWorker'] = ['configPath' => null, 'status' => 'not_configured'];
+        }
+    }
 }
 
 if ($config !== null && ($checkDb || $checkIngest)) {
@@ -164,6 +221,8 @@ if ($config !== null && $checkIngest) {
         $ingestPdo->query('SELECT COUNT(*) FROM system_policies')->fetchColumn();
         $ingestPdo->query('SELECT committed_bytes FROM storage_usage_counters WHERE id = 1')->fetchColumn();
         $ingestPdo->query('SELECT COUNT(*) FROM storage_reservations')->fetchColumn();
+        $ingestPdo->query('SELECT COUNT(*) FROM spam_list_entries')->fetchColumn();
+        $ingestPdo->query('SELECT COUNT(*) FROM spam_rules')->fetchColumn();
         $checks['ingestDb'] = ['ok' => true, 'visibleDomains' => $ingestCount];
     } catch (Throwable $e) {
         $checks['ingestDb'] = ['ok' => false, 'error' => $e->getMessage()];

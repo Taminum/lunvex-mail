@@ -7,7 +7,22 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ## [Unreleased]
 
-- Pending live VPS acceptance for `v1.1.0-rc.1` (real external SMTP verification and isolated Google Drive `rclone crypt` restore drill).
+- Pending live VPS acceptance for `v1.1.0-rc.2` (maintenance-window upgrade/rollback verification, real external SMTP test, and isolated Google Drive `rclone crypt` recovery drill).
+
+## [1.1.0-rc.2] - 2026-12-02
+
+### Security & Hardening
+- **Dedicated `lunvex-backup` OS User & POSIX `rclone.conf` Isolation:** Separated `lunvex-backup-worker.service` onto its own unprivileged system user `lunvex-backup` (`Group=lunvex-backup`, `SupplementaryGroups=lunvex`), moving `rclone.conf` to `/etc/lunvex-mail/rclone/rclone.conf` (`0700` dir / `0600` file owned exclusively by `lunvex-backup:lunvex-backup`). PHP-FPM (`lunvex`) has zero group/filesystem access to OAuth tokens or `rclone crypt` keys while `rclone` can atomically refresh tokens (`temp + rename`) inside `/etc/lunvex-mail/rclone`. Local `/var/backups/lunvex-mail` uses `2750 lunvex-backup:lunvex`, `staging/` uses `0700 lunvex-backup:lunvex-backup`, `.tar.gz`/`.sha256` use `0640` for PHP-FPM streaming downloads, and `lunvex-backup-worker.service` enforces `ReadOnlyPaths=/var/lib/lunvex-mail /opt/lunvex-mail/app`.
+- **Mandatory Maintenance Window & Post-Migration DDL Revocation:** Updated [UPDATE_HANDOFF.md](UPDATE_HANDOFF.md), [docs/deployment.md](docs/deployment.md), and [deploy/mariadb/grants.sql.template](deploy/mariadb/grants.sql.template) to enforce stopping `postfix`, `lunvex-cleanup.timer`, and worker timers during upgrades, issuing `lunvex_ingest` grants prior to cutover, and **explicitly revoking temporary DDL privileges (`REVOKE CREATE, ALTER, INDEX, REFERENCES, CREATE VIEW, SHOW VIEW`)** from `lunvex_app` immediately after `bin/migrate.php`.
+
+### Added
+- **Non-Destructive Quota & Reservation Reconciler (`bin/quota-reconcile.php`):** Added dedicated CLI tool and `StorageQuotaService::reconcileQuotaState()` (also wired into `POST /api/admin/storage/recalculate`) to recalculate `storage_usage_counters.committed_bytes` against disk usage and clear expired or hanging `storage_reservations` (`--purge-all-reservations`) after a temporary rollback to `v1.0.0` without deleting any messages, addresses, or attachments.
+- **Worker Preflight Mode (`bin/preflight.php --verify-worker`):** Split web/ingest preflight checks (treating `/var/backups/lunvex-mail` as read-only under `lunvex`) from `--verify-worker` checks run as `lunvex-backup` (verifying writable `backupsPath` + `0700`/`0600` atomic `rclone` directory isolation), and added `spam_list_entries` / `spam_rules` checks to `--verify-ingest`.
+- **Configurable PHP-FPM Unit (`PHP_FPM_SERVICE`):** Added validated `AppConfig::normalizePhpFpmService()` and `SystemCollectorService` auto-detection (`PHP_MAJOR_VERSION.PHP_MINOR_VERSION`) supporting PHP 8.3 through PHP 8.5 (`php8.3-fpm.service` .. `php8.5-fpm.service`) cleanly in `Administration -> System` and `Overview`, removing the hardcoded `php8.3-fpm.service` unit name.
+
+### Changed & Fixed
+- **Balanced `Administration -> Overview` Layout:** Updated `renderOverviewTab` in `public/assets/js/admin.js` and `public/assets/css/app.css` to pair `Effective mail limits` (50%) side-by-side with `Service & queue health` (50%), eliminating the empty column beside effective limits.
+- **Collector Least-Privilege & Service Split:** Restricted `lunvex-collector.service` `ReadOnlyPaths` to `/etc/postfix /etc/lunvex-mail`, removed collector telemetry execution from `bin/worker.php`, guarded `BackupCoordinator::runRestoreApplyJob()` against read-only storage under `lunvex-backup`, aligned `BackupService::createVerifiedArchive()` archive/SHA-256 group ownership (`chgrp` to `local/` `lunvex` group), added `RecursiveIteratorIterator::CATCH_GET_CHILD` in `NativeFilesystemProbe::getDirectorySizeBytes()` so PHP-FPM ignores isolated `0700` `staging/`, recorded worker local destination health (`backup_destination_local`) for `Administration -> Backups`, documented explicit timer transitions in both upgrade and rollback procedures, and bumped `public/sw.js` `SHELL_CACHE` to `lunvex-shell-v1.1.0-rc.2`.
 
 ## [1.1.0-rc.1] - 2026-12-02
 

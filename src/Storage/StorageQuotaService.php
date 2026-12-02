@@ -176,13 +176,72 @@ final class StorageQuotaService
     {
         try {
             $stmt = $this->pdo->prepare(
-                'UPDATE storage_usage_counters
-                 SET committed_bytes = :bytes, reconciled_at = UTC_TIMESTAMP()
-                 WHERE id = 1'
+                'INSERT INTO storage_usage_counters (id, committed_bytes, reconciled_at)
+                 VALUES (1, :bytes, UTC_TIMESTAMP())
+                 ON DUPLICATE KEY UPDATE committed_bytes = VALUES(committed_bytes), reconciled_at = VALUES(reconciled_at)'
             );
             $stmt->execute(['bytes' => max(0, $actualDiskUsedBytes)]);
         } catch (Throwable) {
             // Pre-migration tolerant
+        }
+    }
+
+    /**
+     * Reconciles committed storage counters with actual disk usage and clears stale/hanging
+     * in-flight reservations without deleting any messages, attachments, or address records.
+     *
+     * @return array{
+     *   previousCommittedBytes: int,
+     *   reconciledCommittedBytes: int,
+     *   clearedReservations: int,
+     *   activeReservationsRemaining: int,
+     *   deletedMessages: int
+     * }
+     */
+    public function reconcileQuotaState(int $actualDiskUsedBytes, bool $purgeAllReservations = false): array
+    {
+        $diskBytes = max(0, $actualDiskUsedBytes);
+        $ownTx = !$this->pdo->inTransaction();
+        if ($ownTx) {
+            $this->pdo->beginTransaction();
+        }
+
+        try {
+            $prevStmt = $this->pdo->query('SELECT committed_bytes FROM storage_usage_counters WHERE id = 1 FOR UPDATE');
+            $prevBytes = (int) ($prevStmt !== false ? $prevStmt->fetchColumn() : 0);
+
+            if ($purgeAllReservations) {
+                $cleared = (int) $this->pdo->exec('DELETE FROM storage_reservations');
+            } else {
+                $cleared = (int) $this->pdo->exec('DELETE FROM storage_reservations WHERE expires_at <= UTC_TIMESTAMP()');
+            }
+
+            $remStmt = $this->pdo->query('SELECT COUNT(*) FROM storage_reservations WHERE expires_at > UTC_TIMESTAMP()');
+            $remaining = (int) ($remStmt !== false ? $remStmt->fetchColumn() : 0);
+
+            $upsert = $this->pdo->prepare(
+                'INSERT INTO storage_usage_counters (id, committed_bytes, reconciled_at)
+                 VALUES (1, :bytes, UTC_TIMESTAMP())
+                 ON DUPLICATE KEY UPDATE committed_bytes = VALUES(committed_bytes), reconciled_at = VALUES(reconciled_at)'
+            );
+            $upsert->execute(['bytes' => $diskBytes]);
+
+            if ($ownTx) {
+                $this->pdo->commit();
+            }
+
+            return [
+                'previousCommittedBytes' => max(0, $prevBytes),
+                'reconciledCommittedBytes' => $diskBytes,
+                'clearedReservations' => max(0, $cleared),
+                'activeReservationsRemaining' => max(0, $remaining),
+                'deletedMessages' => 0,
+            ];
+        } catch (Throwable $e) {
+            if ($ownTx && $this->pdo->inTransaction()) {
+                $this->pdo->rollBack();
+            }
+            throw $e;
         }
     }
 }

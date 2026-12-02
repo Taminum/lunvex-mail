@@ -3,10 +3,11 @@
 ## 1. Service Control (Linux / systemd)
 
 ```bash
-sudo systemctl status nginx php8.3-fpm mariadb postfix lunvex-cleanup.timer
+sudo systemctl status nginx php8.3-fpm mariadb postfix lunvex-cleanup.timer lunvex-backup-worker.timer lunvex-collector.timer
 sudo systemctl reload nginx php8.3-fpm
 sudo systemctl restart postfix
 ```
+*(Replace `php8.3-fpm` with `php8.5-fpm` when running on PHP 8.5, and set `PHP_FPM_SERVICE` in `.env` if needed.)*
 
 To trigger cleanup manually (safe under `flock` concurrency protection):
 

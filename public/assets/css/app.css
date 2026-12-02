@@ -2062,6 +2062,19 @@ button {
     gap: 16px;
 }
 
+.admin-overview-top {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+    gap: 16px;
+}
+
+.admin-overview-mid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(380px, 1fr));
+    gap: 16px;
+    align-items: stretch;
+}
+
 .admin-stack {
     display: flex;
     flex-direction: column;
@@ -2258,7 +2271,7 @@ button {
 
 .admin-service-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
     gap: 10px;
 }
 

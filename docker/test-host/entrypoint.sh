@@ -54,6 +54,14 @@ EOF
 chown root:lunvex /etc/lunvex-mail/.env
 chmod 0640 /etc/lunvex-mail/.env
 
+mkdir -p /var/lib/lunvex-mail/storage /var/lib/lunvex-mail/sessions /var/log/lunvex-mail /var/backups/lunvex-mail/local /var/backups/lunvex-mail/staging /etc/lunvex-mail/rclone
+chown -R lunvex:lunvex /var/lib/lunvex-mail /var/log/lunvex-mail
+chown -R lunvex-backup:lunvex /var/backups/lunvex-mail
+chown -R lunvex-backup:lunvex-backup /var/backups/lunvex-mail/staging /etc/lunvex-mail/rclone
+chmod 0750 /var/lib/lunvex-mail /var/lib/lunvex-mail/storage
+chmod 2750 /var/backups/lunvex-mail /var/backups/lunvex-mail/local
+chmod 0700 /var/lib/lunvex-mail/sessions /var/backups/lunvex-mail/staging /etc/lunvex-mail/rclone
+
 export LUNVEX_ENV_FILE=/etc/lunvex-mail/.env
 
 # Run idempotent migrations BEFORE least-privilege table/view grants

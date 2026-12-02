@@ -331,7 +331,7 @@ export default {
             statusConfiguredUntested: 'Configured (not tested)',
             testRemoteBtn: 'Test Google Drive',
             remoteQuota: 'Drive quota used / total',
-            rcloneSecurityHint: 'OAuth tokens and crypt passwords stay outside the webroot (/etc/lunvex-mail/rclone.conf); background worker executes all rclone jobs.',
+            rcloneSecurityHint: 'OAuth tokens and crypt passwords stay strictly isolated outside the webroot (/etc/lunvex-mail/rclone/rclone.conf, 0600 lunvex-backup); PHP-FPM cannot read them and only queues jobs for the dedicated backup worker.',
             runNowTitle: 'Manual backup & worker queue',
             runEssentialBtn: 'Run Essential backup',
             runFullBtn: 'Run Full backup',

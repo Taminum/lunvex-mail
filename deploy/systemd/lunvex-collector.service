@@ -12,5 +12,4 @@ Nice=10
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
-ReadOnlyPaths=/etc/postfix
-ReadWritePaths=/var/log/lunvex-mail
+ReadOnlyPaths=/etc/postfix /etc/lunvex-mail

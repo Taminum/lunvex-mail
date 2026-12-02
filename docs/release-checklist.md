@@ -1,6 +1,6 @@
 # Public Release Checklist
 
-Private baseline `v1.0.0` has been accepted in production, and release candidate **`v1.1.0-rc.1`** has been implemented, locally verified, packaged, and pushed to the private repository (`origin/main`) pending live VPS acceptance. Complete these remaining items before making the `lunvex-mail` GitHub repository public or publishing a public GitHub Release:
+Private baseline `v1.0.0` has been accepted in production, and release candidate **`v1.1.0-rc.2`** has been implemented, locally verified, packaged, and pushed to the private repository (`origin/main`) pending live VPS acceptance. Complete these remaining items before making the `lunvex-mail` GitHub repository public or publishing a public GitHub Release:
 
 1. **Confirm License Copyright Holder:** Replace `[Copyright holder name to be finalized prior to public release]` in [LICENSE](../LICENSE) with the agreed copyright notice.
 2. **Secret & Provenance Audit:**

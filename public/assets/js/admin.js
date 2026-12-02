@@ -109,96 +109,100 @@ function renderOverviewTab(state) {
             : 'is-ok';
 
     return `
-        <div class="admin-grid">
-            <section class="admin-card">
-                <div class="admin-card-head">
-                    <h2 class="admin-card-title">${escapeHtml(t('admin.overview.addressesTitle'))}</h2>
-                    <span class="domain-chip">${escapeHtml(state.primaryDomain)}</span>
-                </div>
-                <div class="admin-stat-grid">
-                    <div class="admin-stat">
-                        <span class="admin-stat-label">${escapeHtml(t('admin.overview.activeAddresses'))}</span>
-                        <span class="admin-stat-value">${Number(c.activeAddresses || 0)}</span>
+        <div class="admin-stack">
+            <div class="admin-overview-top">
+                <section class="admin-card">
+                    <div class="admin-card-head">
+                        <h2 class="admin-card-title">${escapeHtml(t('admin.overview.addressesTitle'))}</h2>
+                        <span class="domain-chip">${escapeHtml(state.primaryDomain)}</span>
                     </div>
-                    <div class="admin-stat">
-                        <span class="admin-stat-label">${escapeHtml(t('admin.overview.permanentAddresses'))}</span>
-                        <span class="admin-stat-value">${Number(c.permanentAddresses || 0)}</span>
+                    <div class="admin-stat-grid">
+                        <div class="admin-stat">
+                            <span class="admin-stat-label">${escapeHtml(t('admin.overview.activeAddresses'))}</span>
+                            <span class="admin-stat-value">${Number(c.activeAddresses || 0)}</span>
+                        </div>
+                        <div class="admin-stat">
+                            <span class="admin-stat-label">${escapeHtml(t('admin.overview.permanentAddresses'))}</span>
+                            <span class="admin-stat-value">${Number(c.permanentAddresses || 0)}</span>
+                        </div>
+                        <div class="admin-stat">
+                            <span class="admin-stat-label">${escapeHtml(t('admin.overview.pausedAddresses'))}</span>
+                            <span class="admin-stat-value">${Number(c.pausedAddresses || 0)}</span>
+                        </div>
+                        <div class="admin-stat">
+                            <span class="admin-stat-label">${escapeHtml(t('admin.overview.expiredAddresses'))}</span>
+                            <span class="admin-stat-value">${Number(c.expiredAddresses || 0)}</span>
+                        </div>
                     </div>
-                    <div class="admin-stat">
-                        <span class="admin-stat-label">${escapeHtml(t('admin.overview.pausedAddresses'))}</span>
-                        <span class="admin-stat-value">${Number(c.pausedAddresses || 0)}</span>
+                </section>
+
+                <section class="admin-card">
+                    <div class="admin-card-head">
+                        <h2 class="admin-card-title">${escapeHtml(t('admin.overview.messagesTitle'))}</h2>
                     </div>
-                    <div class="admin-stat">
-                        <span class="admin-stat-label">${escapeHtml(t('admin.overview.expiredAddresses'))}</span>
-                        <span class="admin-stat-value">${Number(c.expiredAddresses || 0)}</span>
+                    <div class="admin-stat-grid">
+                        <div class="admin-stat">
+                            <span class="admin-stat-label">${escapeHtml(t('admin.overview.totalMessages'))}</span>
+                            <span class="admin-stat-value">${Number(c.totalMessages || 0)}</span>
+                        </div>
+                        <div class="admin-stat">
+                            <span class="admin-stat-label">${escapeHtml(t('admin.overview.unreadMessages'))}</span>
+                            <span class="admin-stat-value">${Number(c.unreadMessages || 0)}</span>
+                        </div>
+                        <div class="admin-stat">
+                            <span class="admin-stat-label">${escapeHtml(t('admin.overview.pinnedMessages'))}</span>
+                            <span class="admin-stat-value">${Number(c.pinnedMessages || 0)}</span>
+                        </div>
+                        <div class="admin-stat">
+                            <span class="admin-stat-label">${escapeHtml(t('admin.overview.spamMessages'))}</span>
+                            <span class="admin-stat-value">${Number(c.spamMessages || 0)}</span>
+                        </div>
                     </div>
-                </div>
-            </section>
+                </section>
+
+                <section class="admin-card">
+                    <div class="admin-card-head">
+                        <h2 class="admin-card-title">${escapeHtml(t('admin.overview.storageTitle'))}</h2>
+                        <span class="admin-badge ${statusBadgeClass}">${escapeHtml(t('admin.storage.status' + capitalize(st.quotaStatus || 'ok')))}</span>
+                    </div>
+                    <div class="quota-meter-track">
+                        <div class="quota-meter-fill ${statusBadgeClass}" style="width: ${pct}%;"></div>
+                    </div>
+                    <div class="admin-kv-list" style="margin-top:12px;">
+                        <div class="admin-kv-row"><span>${escapeHtml(t('admin.storage.usedMail'))}</span><strong>${escapeHtml(formatBytes(st.usedBytes))}</strong></div>
+                        <div class="admin-kv-row"><span>${escapeHtml(t('admin.storage.effectiveQuota'))}</span><strong>${escapeHtml(formatBytes(st.quotaBytes))} (${pct.toFixed(1)}%)</strong></div>
+                        <div class="admin-kv-row"><span>${escapeHtml(t('admin.storage.hostDiskFree'))}</span><strong>${st.diskFreeBytes !== null && st.diskFreeBytes !== undefined ? escapeHtml(formatBytes(st.diskFreeBytes)) : escapeHtml(t('admin.storage.unknown'))}</strong></div>
+                    </div>
+                </section>
+            </div>
+
+            <div class="admin-overview-mid">
+                <section class="admin-card">
+                    <div class="admin-card-head">
+                        <h2 class="admin-card-title">${escapeHtml(t('admin.overview.mailSummaryTitle'))}</h2>
+                        <span class="domain-chip">v${escapeHtml(ov.version || state.appVersion || '1.1.0')}</span>
+                    </div>
+                    <div class="admin-kv-list">
+                        <div class="admin-kv-row"><span>${escapeHtml(t('admin.mail.appLimit'))}</span><strong>${escapeHtml(formatBytes(mailPol.maxMessageBytes || 0))}</strong></div>
+                        <div class="admin-kv-row"><span>${escapeHtml(t('admin.mail.storeRawEml'))}</span><strong>${mailPol.storeRawEml ? 'ON' : 'OFF'}</strong></div>
+                        <div class="admin-kv-row"><span>${escapeHtml(t('admin.overview.lastReceived'))}</span><strong>${ov.system?.lastReceivedAtUtc ? escapeHtml(formatLocalDateTime(ov.system.lastReceivedAtUtc)) : escapeHtml(t('admin.overview.noneYet'))}</strong></div>
+                        <div class="admin-kv-row"><span>${escapeHtml(t('admin.overview.lastBackup'))}</span><strong>${ov.system?.lastBackup ? `${escapeHtml(ov.system.lastBackup.mode)} · ${escapeHtml(ov.system.lastBackup.localStatus)} / ${escapeHtml(ov.system.lastBackup.remoteStatus)}` : escapeHtml(t('admin.overview.noneYet'))}</strong></div>
+                        <div class="admin-kv-row"><span>${escapeHtml(t('admin.overview.lastCleanup'))}</span><strong>${ov.system?.lastCleanup?.ranAtUtc ? escapeHtml(formatLocalDateTime(ov.system.lastCleanup.ranAtUtc)) : escapeHtml(t('admin.overview.noneYet'))}</strong></div>
+                        <div class="admin-kv-row"><span>${escapeHtml(t('admin.overview.postfixQueue'))}</span><strong>${ov.system?.postfixQueue?.count !== null && ov.system?.postfixQueue?.count !== undefined ? escapeHtml(`${ov.system.postfixQueue.count} (${t('admin.system.status' + capitalize(ov.system.postfixQueue.status || 'ok'))})`) : escapeHtml(t('admin.system.statusUnknown'))}</strong></div>
+                    </div>
+                </section>
+
+                <section class="admin-card">
+                    <div class="admin-card-head">
+                        <h2 class="admin-card-title">${escapeHtml(t('admin.overview.servicesTitle'))}</h2>
+                    </div>
+                    <div class="admin-service-grid">
+                        ${renderServiceChips(ov.system?.services || {})}
+                    </div>
+                </section>
+            </div>
 
             <section class="admin-card">
-                <div class="admin-card-head">
-                    <h2 class="admin-card-title">${escapeHtml(t('admin.overview.messagesTitle'))}</h2>
-                </div>
-                <div class="admin-stat-grid">
-                    <div class="admin-stat">
-                        <span class="admin-stat-label">${escapeHtml(t('admin.overview.totalMessages'))}</span>
-                        <span class="admin-stat-value">${Number(c.totalMessages || 0)}</span>
-                    </div>
-                    <div class="admin-stat">
-                        <span class="admin-stat-label">${escapeHtml(t('admin.overview.unreadMessages'))}</span>
-                        <span class="admin-stat-value">${Number(c.unreadMessages || 0)}</span>
-                    </div>
-                    <div class="admin-stat">
-                        <span class="admin-stat-label">${escapeHtml(t('admin.overview.pinnedMessages'))}</span>
-                        <span class="admin-stat-value">${Number(c.pinnedMessages || 0)}</span>
-                    </div>
-                    <div class="admin-stat">
-                        <span class="admin-stat-label">${escapeHtml(t('admin.overview.spamMessages'))}</span>
-                        <span class="admin-stat-value">${Number(c.spamMessages || 0)}</span>
-                    </div>
-                </div>
-            </section>
-
-            <section class="admin-card">
-                <div class="admin-card-head">
-                    <h2 class="admin-card-title">${escapeHtml(t('admin.overview.storageTitle'))}</h2>
-                    <span class="admin-badge ${statusBadgeClass}">${escapeHtml(t('admin.storage.status' + capitalize(st.quotaStatus || 'ok')))}</span>
-                </div>
-                <div class="quota-meter-track">
-                    <div class="quota-meter-fill ${statusBadgeClass}" style="width: ${pct}%;"></div>
-                </div>
-                <div class="admin-kv-list" style="margin-top:12px;">
-                    <div class="admin-kv-row"><span>${escapeHtml(t('admin.storage.usedMail'))}</span><strong>${escapeHtml(formatBytes(st.usedBytes))}</strong></div>
-                    <div class="admin-kv-row"><span>${escapeHtml(t('admin.storage.effectiveQuota'))}</span><strong>${escapeHtml(formatBytes(st.quotaBytes))} (${pct.toFixed(1)}%)</strong></div>
-                    <div class="admin-kv-row"><span>${escapeHtml(t('admin.storage.hostDiskFree'))}</span><strong>${st.diskFreeBytes !== null && st.diskFreeBytes !== undefined ? escapeHtml(formatBytes(st.diskFreeBytes)) : escapeHtml(t('admin.storage.unknown'))}</strong></div>
-                </div>
-            </section>
-
-            <section class="admin-card">
-                <div class="admin-card-head">
-                    <h2 class="admin-card-title">${escapeHtml(t('admin.overview.mailSummaryTitle'))}</h2>
-                    <span class="domain-chip">v${escapeHtml(ov.version || state.appVersion || '1.1.0')}</span>
-                </div>
-                <div class="admin-kv-list">
-                    <div class="admin-kv-row"><span>${escapeHtml(t('admin.mail.appLimit'))}</span><strong>${escapeHtml(formatBytes(mailPol.maxMessageBytes || 0))}</strong></div>
-                    <div class="admin-kv-row"><span>${escapeHtml(t('admin.mail.storeRawEml'))}</span><strong>${mailPol.storeRawEml ? 'ON' : 'OFF'}</strong></div>
-                    <div class="admin-kv-row"><span>${escapeHtml(t('admin.overview.lastReceived'))}</span><strong>${ov.system?.lastReceivedAtUtc ? escapeHtml(formatLocalDateTime(ov.system.lastReceivedAtUtc)) : escapeHtml(t('admin.overview.noneYet'))}</strong></div>
-                    <div class="admin-kv-row"><span>${escapeHtml(t('admin.overview.lastBackup'))}</span><strong>${ov.system?.lastBackup ? `${escapeHtml(ov.system.lastBackup.mode)} · ${escapeHtml(ov.system.lastBackup.localStatus)} / ${escapeHtml(ov.system.lastBackup.remoteStatus)}` : escapeHtml(t('admin.overview.noneYet'))}</strong></div>
-                    <div class="admin-kv-row"><span>${escapeHtml(t('admin.overview.lastCleanup'))}</span><strong>${ov.system?.lastCleanup?.ranAtUtc ? escapeHtml(formatLocalDateTime(ov.system.lastCleanup.ranAtUtc)) : escapeHtml(t('admin.overview.noneYet'))}</strong></div>
-                    <div class="admin-kv-row"><span>${escapeHtml(t('admin.overview.postfixQueue'))}</span><strong>${ov.system?.postfixQueue?.count !== null && ov.system?.postfixQueue?.count !== undefined ? escapeHtml(`${ov.system.postfixQueue.count} (${t('admin.system.status' + capitalize(ov.system.postfixQueue.status || 'ok'))})`) : escapeHtml(t('admin.system.statusUnknown'))}</strong></div>
-                </div>
-            </section>
-
-            <section class="admin-card" style="grid-column: 1 / -1;">
-                <div class="admin-card-head">
-                    <h2 class="admin-card-title">${escapeHtml(t('admin.overview.servicesTitle'))}</h2>
-                </div>
-                <div class="admin-service-grid">
-                    ${renderServiceChips(ov.system?.services || {})}
-                </div>
-            </section>
-
-            <section class="admin-card" style="grid-column: 1 / -1;">
                 <div class="admin-card-head">
                     <h2 class="admin-card-title">${escapeHtml(t('admin.overview.warningsTitle'))}</h2>
                     <span class="admin-badge ${(ov.warnings || []).length > 0 ? 'is-warning' : 'is-ok'}">${(ov.warnings || []).length}</span>
@@ -1047,7 +1051,7 @@ function renderSystemTab(state) {
                 <div class="admin-kv-list">
                     <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.appVersion'))}</span><strong>v${escapeHtml(sys.version || '1.1.0')}</strong></div>
                     <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.gitCommit'))}</span><strong class="meta-mono">${escapeHtml(sys.gitCommit || '—')}</strong></div>
-                    <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.phpVersion'))}</span><strong class="meta-mono">${escapeHtml(sys.phpVersion || '—')}</strong></div>
+                    <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.phpVersion'))}</span><strong class="meta-mono">${escapeHtml(sys.phpVersion || '—')}${sys.phpFpmUnit ? ` (${escapeHtml(sys.phpFpmUnit)})` : ''}</strong></div>
                     <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.dbVersion'))}</span><strong class="meta-mono">${escapeHtml(sys.dbVersion || t('admin.system.statusUnknown'))}</strong></div>
                     <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.dbSize'))}</span><strong>${sys.dbSizeBytes !== null && sys.dbSizeBytes !== undefined ? escapeHtml(formatBytes(sys.dbSizeBytes)) : escapeHtml(t('admin.system.statusUnknown'))}</strong></div>
                     <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.collectedAt'))}</span><strong>${sys.collectedAtUtc ? escapeHtml(formatLocalDateTime(sys.collectedAtUtc)) : escapeHtml(t('admin.overview.noneYet'))}</strong></div>

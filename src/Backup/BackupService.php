@@ -168,10 +168,15 @@ final class BackupService
 
         $root = rtrim($backupsRoot, '/\\');
         $localDir = $root . DIRECTORY_SEPARATOR . 'local';
-        $stageDir = $root . DIRECTORY_SEPARATOR . 'staging' . DIRECTORY_SEPARATOR . $backupUid . '-' . bin2hex(random_bytes(4));
+        $stagingRoot = $root . DIRECTORY_SEPARATOR . 'staging';
+        $stageDir = $stagingRoot . DIRECTORY_SEPARATOR . $backupUid . '-' . bin2hex(random_bytes(4));
         if (!is_dir($localDir) && !mkdir($localDir, 0750, true) && !is_dir($localDir)) {
             throw new RuntimeException(sprintf('Cannot create local backup directory "%s".', $localDir));
         }
+        if (!is_dir($stagingRoot) && !mkdir($stagingRoot, 0700, true) && !is_dir($stagingRoot)) {
+            throw new RuntimeException(sprintf('Cannot create backup staging directory "%s".', $stagingRoot));
+        }
+        @chmod($stagingRoot, 0700);
 
         try {
             $bundleRes = $this->createBackup($stageDir, $mode);
@@ -199,12 +204,20 @@ final class BackupService
                 }
                 @unlink($gzStagePath);
             }
+            $localGroup = @filegroup($localDir);
+            if ($localGroup !== false) {
+                @chgrp($finalPath, $localGroup);
+            }
             @chmod($finalPath, 0640);
 
             $sha = (string) hash_file('sha256', $finalPath);
             $bytes = (int) filesize($finalPath);
-            file_put_contents($finalPath . '.sha256', $sha . '  ' . basename($finalPath) . "\n", LOCK_EX);
-            @chmod($finalPath . '.sha256', 0640);
+            $shaPath = $finalPath . '.sha256';
+            file_put_contents($shaPath, $sha . '  ' . basename($finalPath) . "\n", LOCK_EX);
+            if ($localGroup !== false) {
+                @chgrp($shaPath, $localGroup);
+            }
+            @chmod($shaPath, 0640);
 
             // Re-verify archive readability and inner manifest checksums
             $this->inspectArchive($finalPath, true);
@@ -217,6 +230,8 @@ final class BackupService
                 'counts' => $bundleRes['counts'],
             ];
         } finally {
+            @unlink($stageDir . '.tar');
+            @unlink($stageDir . '.tar.gz');
             $this->removeDirectoryTree($stageDir);
         }
     }

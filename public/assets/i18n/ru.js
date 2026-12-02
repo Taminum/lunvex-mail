@@ -331,7 +331,7 @@ export default {
             statusConfiguredUntested: 'Настроено (не проверено)',
             testRemoteBtn: 'Проверить Google Drive',
             remoteQuota: 'Квота Drive (занято / всего)',
-            rcloneSecurityHint: 'Токены OAuth и ключи crypt хранятся вне webroot (/etc/lunvex-mail/rclone.conf); веб-процесс только ставит задания в очередь фонового worker.',
+            rcloneSecurityHint: 'Токены OAuth и ключи crypt изолированы вне webroot (/etc/lunvex-mail/rclone/rclone.conf, 0600 lunvex-backup); PHP-FPM не имеет к ним доступа и только ставит задания в очередь фонового worker.',
             runNowTitle: 'Ручной запуск и очередь заданий',
             runEssentialBtn: 'Создать Essential бэкап',
             runFullBtn: 'Создать Full бэкап',

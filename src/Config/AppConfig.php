@@ -54,6 +54,7 @@ final readonly class AppConfig
         public ?string $rcloneRemote = null,
         public ?string $rcloneConfigPath = null,
         public ?string $rspamdUrl = null,
+        public ?string $phpFpmService = null,
     ) {
     }
 
@@ -151,7 +152,25 @@ final readonly class AppConfig
             rcloneRemote: $optionalStr('RCLONE_REMOTE'),
             rcloneConfigPath: $optionalStr('RCLONE_CONFIG'),
             rspamdUrl: $optionalStr('RSPAMD_URL'),
+            phpFpmService: self::normalizePhpFpmService($optionalStr('PHP_FPM_SERVICE')),
         );
+    }
+
+    public static function normalizePhpFpmService(?string $raw): ?string
+    {
+        if ($raw === null) {
+            return null;
+        }
+        $trimmed = strtolower(trim($raw));
+        if ($trimmed === '') {
+            return null;
+        }
+        if (strlen($trimmed) > 64 || preg_match('/^(?:php(?:\d+\.\d+)?-fpm|php-fpm)(?:\.service)?$/', $trimmed) !== 1) {
+            throw new RuntimeException(
+                'Configuration key "PHP_FPM_SERVICE" must name a valid PHP-FPM systemd unit (e.g. php8.3-fpm.service or php8.5-fpm.service).'
+            );
+        }
+        return str_ends_with($trimmed, '.service') ? $trimmed : $trimmed . '.service';
     }
 
     /**
