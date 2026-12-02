@@ -6,15 +6,22 @@ import { getLocale, setLocale, t } from '/assets/js/i18n.js';
 import { copyToClipboard, notifyNewMessages, showToast } from '/assets/js/notifications.js';
 import {
     clampWidth,
+    clearAllSavedReaderHeights,
+    clearSavedReaderHeight,
     createInitialState,
+    normalizeDensity,
+    normalizeFontSize,
     normalizeReaderWidth,
     PREF_KEYS,
     resetPrivateSessionState,
+    saveReaderHeight,
     saveUiPref,
 } from '/assets/js/state.js';
 import {
     applyReaderWidthUi,
+    clampReaderHeightForViewport,
     escapeHtml,
+    estimateHtmlFrameHeight,
     formatLocalDateTime,
     iconSvg,
     renderAddressesPane,
@@ -78,6 +85,75 @@ function applyReaderWidth(widthMode) {
     state.settings.readerWidth = normalized;
     saveUiPref(PREF_KEYS.READER_WIDTH, normalized);
     applyReaderWidthUi(state);
+}
+
+function applyTypographyAndDensity(fontSize, density) {
+    const normFont = normalizeFontSize(fontSize);
+    const normDensity = normalizeDensity(density);
+    state.settings.fontSize = normFont;
+    state.settings.density = normDensity;
+    saveUiPref(PREF_KEYS.FONT_SIZE, normFont);
+    saveUiPref(PREF_KEYS.DENSITY, normDensity);
+    document.documentElement.dataset.fontSize = normFont;
+    document.documentElement.dataset.density = normDensity;
+    if (state.authenticated && state.selectedMessageDetail) {
+        renderReaderPane(state, resolveTheme(state.settings.theme), state.selectedMessageDetail._hydratedHtml || null);
+    }
+}
+
+let activeHeightResizeObserver = null;
+let observedWrapEl = null;
+
+function syncReaderWrapCustomHeight(wrap) {
+    if (!wrap || !state.selectedMessageId) return;
+    const msgId = Number(wrap.dataset.msgId || 0);
+    if (!msgId || msgId !== state.selectedMessageId) return;
+    const stamp = Number(wrap.dataset.programmaticStamp || 0);
+    if (stamp > 0 && Date.now() - stamp < 250) return;
+
+    const inlineH = parseInt(wrap.style.height || '0', 10);
+    const autoH = parseInt(wrap.dataset.autoHeight || '0', 10);
+    const measuredH = Math.round(wrap.getBoundingClientRect().height);
+    if (inlineH >= 48 && Math.abs(inlineH - autoH) > 4) {
+        const clamped = clampReaderHeightForViewport(measuredH || inlineH);
+        const paneEl = document.querySelector('.pane-reader');
+        saveReaderHeight(msgId, clamped, paneEl ? paneEl.clientWidth : window.innerWidth);
+        wrap.dataset.customHeight = '1';
+        const resetBtn = document.getElementById('reader-reset-height-btn');
+        if (resetBtn) resetBtn.hidden = false;
+    }
+}
+
+function attachReaderWrapHeightPersistence() {
+    const articleEl = document.getElementById('reader-article');
+    if (!articleEl || articleEl.dataset.heightObserverBound === '1') return;
+    articleEl.dataset.heightObserverBound = '1';
+
+    if (typeof ResizeObserver === 'function') {
+        activeHeightResizeObserver = new ResizeObserver((entries) => {
+            for (const entry of entries) {
+                syncReaderWrapCustomHeight(entry.target);
+            }
+        });
+    }
+
+    const bindCurrentWrap = () => {
+        const wrap = document.getElementById('reader-iframe-wrap');
+        if (wrap === observedWrapEl) return;
+        if (observedWrapEl && activeHeightResizeObserver) {
+            activeHeightResizeObserver.unobserve(observedWrapEl);
+        }
+        observedWrapEl = wrap;
+        if (wrap && activeHeightResizeObserver) {
+            activeHeightResizeObserver.observe(wrap);
+        }
+    };
+
+    if (typeof MutationObserver === 'function') {
+        const mo = new MutationObserver(() => bindCurrentWrap());
+        mo.observe(articleEl, { childList: true });
+    }
+    bindCurrentWrap();
 }
 
 async function toggleReaderWidth() {
@@ -146,6 +222,7 @@ async function boot() {
     applyTheme(state.settings.theme);
     applyLocale(state.settings.locale);
     applyReaderWidth(state.settings.readerWidth);
+    applyTypographyAndDensity(state.settings.fontSize, state.settings.density);
     applySavedPaneWidths();
     registerServiceWorker();
 
@@ -280,6 +357,7 @@ function hydrateAuthenticatedSession(session) {
         applyLocale(state.settings.locale);
         applyTheme(state.settings.theme);
         applyReaderWidth(state.settings.readerWidth);
+        applyTypographyAndDensity(state.settings.fontSize, state.settings.density);
         state.uiRefs.createTtl = session.defaultTtlPreset || state.settings.defaultTtl || '24h';
     }
 }
@@ -419,6 +497,7 @@ async function openMessage(messageId, { markRead = true, navigateMobile = true }
     state.readerViewMode = 'auto';
     if (isDifferentMessage) {
         state.readerOriginalHtml = false;
+        state.readerCleanMode = false;
     }
 
     try {
@@ -545,6 +624,21 @@ function openSettingsPopover(anchorEl) {
                 <button type="button" class="seg-btn ${state.settings.theme === 'dark' ? 'is-active' : ''}" data-set-theme="dark">${escapeHtml(t('settings.themeDark'))}</button>
                 <button type="button" class="seg-btn ${state.settings.theme === 'light' ? 'is-active' : ''}" data-set-theme="light">${escapeHtml(t('settings.themeLight'))}</button>
                 <button type="button" class="seg-btn ${state.settings.theme === 'system' ? 'is-active' : ''}" data-set-theme="system">${escapeHtml(t('settings.themeSystem'))}</button>
+            </div>
+        </div>
+        <div class="popover-section">
+            <span class="popover-label">${escapeHtml(t('settings.fontSize'))}</span>
+            <div class="segmented-3">
+                <button type="button" class="seg-btn ${(state.settings.fontSize || 'default') === 'small' ? 'is-active' : ''}" data-set-font-size="small">${escapeHtml(t('settings.fontSmall'))}</button>
+                <button type="button" class="seg-btn ${(state.settings.fontSize || 'default') === 'default' ? 'is-active' : ''}" data-set-font-size="default">${escapeHtml(t('settings.fontDefault'))}</button>
+                <button type="button" class="seg-btn ${(state.settings.fontSize || 'default') === 'large' ? 'is-active' : ''}" data-set-font-size="large">${escapeHtml(t('settings.fontLarge'))}</button>
+            </div>
+        </div>
+        <div class="popover-section">
+            <span class="popover-label">${escapeHtml(t('settings.density'))}</span>
+            <div class="segmented-2">
+                <button type="button" class="seg-btn ${(state.settings.density || 'comfortable') === 'compact' ? 'is-active' : ''}" data-set-density="compact">${escapeHtml(t('settings.densityCompact'))}</button>
+                <button type="button" class="seg-btn ${(state.settings.density || 'comfortable') === 'comfortable' ? 'is-active' : ''}" data-set-density="comfortable">${escapeHtml(t('settings.densityComfortable'))}</button>
             </div>
         </div>
         <div class="popover-section">
@@ -717,6 +811,19 @@ function getCommands() {
             run: () => toggleReaderWidth(),
         },
         {
+            id: 'cleanMode',
+            label: t('commands.toggleCleanMode'),
+            shortcut: '',
+            icon: 'book-open',
+            run: () => {
+                if (!state.selectedMessageDetail?.htmlSanitized) return;
+                state.readerViewMode = 'auto';
+                state.readerCleanMode = !state.readerCleanMode;
+                if (state.readerCleanMode) state.readerOriginalHtml = false;
+                renderReaderPane(state, resolveTheme(state.settings.theme), state.selectedMessageDetail?._hydratedHtml || null);
+            },
+        },
+        {
             id: 'search',
             label: t('commands.focusSearch'),
             shortcut: '/',
@@ -765,9 +872,15 @@ function renderCommands() {
 async function updateOwnerSetting(patch) {
     if (patch.theme) applyTheme(patch.theme);
     if (patch.locale) applyLocale(patch.locale);
+    if (patch.fontSize || patch.density) {
+        applyTypographyAndDensity(patch.fontSize || state.settings.fontSize, patch.density || state.settings.density);
+    }
     try {
         const res = await enqueueSettingsPatch(patch);
         state.settings = { ...state.settings, ...res.settings };
+        if (patch.fontSize || patch.density) {
+            applyTypographyAndDensity(state.settings.fontSize, state.settings.density);
+        }
         if (patch.locale) {
             renderWorkspaceShell(root, state);
             bindWorkspaceEvents();
@@ -817,6 +930,7 @@ async function selectScope(scope) {
 }
 
 function bindWorkspaceEvents() {
+    attachReaderWrapHeightPersistence();
     document.getElementById('all-inbox-btn')?.addEventListener('click', () => selectScope('all'));
     document.getElementById('spam-folder-btn')?.addEventListener('click', () => selectScope('spam'));
     document.getElementById('offline-retry-btn')?.addEventListener('click', () => refreshAll({ isPoll: false }));
@@ -1038,6 +1152,30 @@ document.addEventListener('click', async (e) => {
         if (pop && !pop.hidden) {
             document.querySelectorAll('[data-set-theme]').forEach((b) => {
                 b.classList.toggle('is-active', b.dataset.setTheme === state.settings.theme);
+            });
+        }
+        return;
+    }
+
+    const setFontSizeBtn = target.closest('[data-set-font-size]');
+    if (setFontSizeBtn) {
+        await updateOwnerSetting({ fontSize: setFontSizeBtn.dataset.setFontSize });
+        const pop = document.getElementById('settings-popover');
+        if (pop && !pop.hidden) {
+            document.querySelectorAll('[data-set-font-size]').forEach((b) => {
+                b.classList.toggle('is-active', b.dataset.setFontSize === state.settings.fontSize);
+            });
+        }
+        return;
+    }
+
+    const setDensityBtn = target.closest('[data-set-density]');
+    if (setDensityBtn) {
+        await updateOwnerSetting({ density: setDensityBtn.dataset.setDensity });
+        const pop = document.getElementById('settings-popover');
+        if (pop && !pop.hidden) {
+            document.querySelectorAll('[data-set-density]').forEach((b) => {
+                b.classList.toggle('is-active', b.dataset.setDensity === state.settings.density);
             });
         }
         return;
@@ -1437,6 +1575,10 @@ document.addEventListener('click', async (e) => {
 
     if (target.closest('#reader-mode-btn')) {
         state.readerViewMode = state.readerViewMode === 'plain' ? 'auto' : 'plain';
+        if (state.readerViewMode === 'plain') {
+            state.readerCleanMode = false;
+            state.readerOriginalHtml = false;
+        }
         const msg = state.selectedMessageDetail;
         let hydrated = msg?.htmlSanitized || null;
         if (state.readerViewMode !== 'plain' && hydrated && msg?.attachments?.some((a) => a.isSafeInlineImage && a.contentId)) {
@@ -1447,9 +1589,44 @@ document.addEventListener('click', async (e) => {
         return;
     }
 
+    if (target.closest('#reader-clean-btn')) {
+        state.readerCleanMode = !state.readerCleanMode;
+        if (state.readerCleanMode) {
+            state.readerViewMode = 'auto';
+            state.readerOriginalHtml = false;
+        }
+        const msg = state.selectedMessageDetail;
+        let hydrated = msg?.htmlSanitized || null;
+        if (hydrated && !msg?._hydratedHtml && msg?.attachments?.some((a) => a.isSafeInlineImage && a.contentId)) {
+            hydrated = await hydrateSafeInlineCidImages(hydrated, msg.attachments);
+            msg._hydratedHtml = hydrated;
+        }
+        renderReaderPane(state, resolveTheme(state.settings.theme), msg?._hydratedHtml || hydrated);
+        return;
+    }
+
     if (target.closest('#reader-original-btn')) {
         state.readerOriginalHtml = !state.readerOriginalHtml;
+        if (state.readerOriginalHtml) {
+            state.readerCleanMode = false;
+            state.readerViewMode = 'auto';
+        }
         renderReaderPane(state, resolveTheme(state.settings.theme), state.selectedMessageDetail?._hydratedHtml || null);
+        return;
+    }
+
+    if (target.closest('#reader-reset-height-btn')) {
+        const wrap = document.getElementById('reader-iframe-wrap');
+        const msgId = state.selectedMessageId;
+        if (msgId) clearSavedReaderHeight(msgId);
+        if (wrap) {
+            delete wrap.dataset.customHeight;
+            wrap.dataset.programmaticStamp = String(Date.now());
+            const autoH = wrap.dataset.autoHeight || `${estimateHtmlFrameHeight(state.selectedMessageDetail?._hydratedHtml || state.selectedMessageDetail?.htmlSanitized || '', state.settings.readerWidth === 'full')}px`;
+            wrap.style.height = autoH;
+        }
+        const resetBtn = document.getElementById('reader-reset-height-btn');
+        if (resetBtn) resetBtn.hidden = true;
         return;
     }
 
@@ -1484,6 +1661,7 @@ document.addEventListener('click', async (e) => {
         const msgId = state.selectedMessageDetail.id;
         try {
             await api.deleteMessage(msgId);
+            clearSavedReaderHeight(msgId);
             state.selectedMessageId = null;
             state.selectedMessageDetail = null;
             showToast(t('reader.deletedToast'));
@@ -1918,7 +2096,10 @@ document.addEventListener('keydown', (e) => {
 
 function registerServiceWorker() {
     if ('serviceWorker' in navigator) {
-        navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
+        navigator.serviceWorker
+            .register('/sw.js', { scope: '/' })
+            .then((reg) => reg.update().catch(() => {}))
+            .catch(() => {});
     }
 }
 

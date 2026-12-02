@@ -303,7 +303,7 @@ final class OwnerAuthService
     }
 
     /**
-     * @return array{locale: string, theme: string, readerWidth: string, defaultTtl: string, soundEnabled: bool, desktopNotifications: bool}
+     * @return array{locale: string, theme: string, readerWidth: string, fontSize: string, density: string, defaultTtl: string, soundEnabled: bool, desktopNotifications: bool}
      */
     public function getSettings(int $ownerId): array
     {
@@ -317,6 +317,8 @@ final class OwnerAuthService
         $locale = in_array($map['locale'] ?? '', ['en', 'ru'], true) ? $map['locale'] : self::DEFAULT_LOCALE;
         $theme = in_array($map['theme'] ?? '', ['dark', 'light', 'system'], true) ? $map['theme'] : self::DEFAULT_THEME;
         $readerWidth = in_array($map['reader_width'] ?? '', ['compact', 'full'], true) ? $map['reader_width'] : 'compact';
+        $fontSize = in_array($map['font_size'] ?? '', ['small', 'default', 'large'], true) ? $map['font_size'] : 'default';
+        $density = in_array($map['density'] ?? '', ['compact', 'comfortable'], true) ? $map['density'] : 'comfortable';
         $defaultTtl = $map['default_ttl'] ?? $this->config->defaultTtlPreset->value;
         try {
             $defaultTtl = TtlPreset::fromInput($defaultTtl)->value;
@@ -328,6 +330,8 @@ final class OwnerAuthService
             'locale' => $locale,
             'theme' => $theme,
             'readerWidth' => $readerWidth,
+            'fontSize' => $fontSize,
+            'density' => $density,
             'defaultTtl' => $defaultTtl,
             'soundEnabled' => ($map['sound_enabled'] ?? '0') === '1',
             'desktopNotifications' => ($map['desktop_notifications'] ?? '0') === '1',
@@ -336,7 +340,7 @@ final class OwnerAuthService
 
     /**
      * @param array<string, mixed> $input
-     * @return array{locale: string, theme: string, readerWidth: string, defaultTtl: string, soundEnabled: bool, desktopNotifications: bool}
+     * @return array{locale: string, theme: string, readerWidth: string, fontSize: string, density: string, defaultTtl: string, soundEnabled: bool, desktopNotifications: bool}
      */
     public function updateSettings(int $ownerId, array $input): array
     {
@@ -350,6 +354,12 @@ final class OwnerAuthService
         }
         if (isset($input['readerWidth']) && in_array($input['readerWidth'], ['compact', 'full'], true)) {
             $current['readerWidth'] = (string) $input['readerWidth'];
+        }
+        if (isset($input['fontSize']) && in_array($input['fontSize'], ['small', 'default', 'large'], true)) {
+            $current['fontSize'] = (string) $input['fontSize'];
+        }
+        if (isset($input['density']) && in_array($input['density'], ['compact', 'comfortable'], true)) {
+            $current['density'] = (string) $input['density'];
         }
         if (isset($input['defaultTtl']) && is_string($input['defaultTtl'])) {
             $current['defaultTtl'] = TtlPreset::fromInput($input['defaultTtl'])->value;
@@ -365,6 +375,8 @@ final class OwnerAuthService
             'locale' => $current['locale'],
             'theme' => $current['theme'],
             'reader_width' => $current['readerWidth'],
+            'font_size' => $current['fontSize'],
+            'density' => $current['density'],
             'default_ttl' => $current['defaultTtl'],
             'sound_enabled' => $current['soundEnabled'] ? '1' : '0',
             'desktop_notifications' => $current['desktopNotifications'] ? '1' : '0',

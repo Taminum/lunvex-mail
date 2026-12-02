@@ -86,6 +86,13 @@ final class Migrator
 
     private function ensureMigrationsTable(): void
     {
+        try {
+            $this->pdo->query('SELECT 1 FROM schema_migrations LIMIT 1');
+            return;
+        } catch (\Throwable) {
+            // Table absent on fresh installation; create when DDL privileges are present
+        }
+
         $this->pdo->exec(
             'CREATE TABLE IF NOT EXISTS schema_migrations (
                 version VARCHAR(64) NOT NULL PRIMARY KEY,

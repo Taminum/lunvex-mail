@@ -1,10 +1,11 @@
 /* Lunvex Mail Service Worker — Static Application Shell Only */
 
-const SHELL_CACHE = 'lunvex-shell-v1.0.0-rc.2';
+const SHELL_CACHE = 'lunvex-shell-v1.1.0-rc.1';
 
 const ALLOWED_SHELL_ASSETS = new Set([
     '/assets/css/app.css',
     '/assets/js/app.js',
+    '/assets/js/admin.js',
     '/assets/js/api.js',
     '/assets/js/i18n.js',
     '/assets/js/notifications.js',
@@ -43,7 +44,7 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
     const req = event.request;
-    if (req.method !== 'GET') {
+    if (req.method !== 'GET' || req.mode === 'navigate') {
         return;
     }
 

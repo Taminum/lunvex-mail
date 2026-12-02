@@ -98,9 +98,11 @@ final class DeliveryService
             ? $this->htmlSanitizer->sanitize($parsed->rawHtmlBody)
             : ['html' => '', 'remoteResourcesBlocked' => false];
 
-        $htmlTextFallback = $sanitized['html'] !== ''
-            ? html_entity_decode(strip_tags($sanitized['html']), ENT_QUOTES | ENT_HTML5, 'UTF-8')
-            : null;
+        $htmlTextFallback = null;
+        if ($sanitized['html'] !== '') {
+            $withBreaks = preg_replace('/<(?:br|hr|\/?(?:p|div|h[1-6]|li|tr|td|th|blockquote))\b[^>]*>/i', "\n", $sanitized['html']) ?? $sanitized['html'];
+            $htmlTextFallback = html_entity_decode(strip_tags($withBreaks), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        }
 
         $otp = $this->otpExtractor->extract($parsed->subject, $parsed->textBody, $htmlTextFallback);
         $category = $this->classifier->classify(

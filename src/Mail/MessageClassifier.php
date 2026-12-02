@@ -22,12 +22,16 @@ final class MessageClassifier
         }
 
         $haystack = mb_strtolower($subject . ' ' . mb_substr($bodyText, 0, 2000));
+        $subjectLower = mb_strtolower($subject);
 
         if (preg_match('/\b(?:order|invoice|receipt|shipment|delivery|tracking|payment|refund|purchase|subscription)\b|заказ|чек|доставк|оплат|покупк|счёт|счет|квитанц/u', $haystack) === 1) {
             return self::CATEGORY_ORDERS;
         }
 
-        if (preg_match('/\b(?:welcome|verify\s+your\s+email|confirm\s+your\s+account|password|ssh\s+key|sign\s*up|account|security\s+alert|login)\b|регистрац|подтверд.*аккаунт|парол|учётн|учетн|ключ|безопасност|вход\s+в/u', $haystack) === 1) {
+        $strongAccountSubject = preg_match('/\b(?:welcome|account|password|login|sign[-\s]?in|verify\s+your\s+email|ssh\s+key|security\s+alert)\b|аккаунт|учётн|учетн|парол|регистрац|вход\s+в/u', $subjectLower) === 1;
+        $strongAccountBody = preg_match('/\b(?:verify\s+your\s+(?:email|account)|confirm\s+your\s+(?:account|email|registration)|activate\s+your\s+account|account\s+(?:created|registered|verified|suspended|security|recovery|settings)|password\s+(?:reset|changed|expiry|expired)|reset\s+your\s+password|new\s+(?:login|sign[-\s]?in)\s+from|ssh\s+key|api\s+(?:key|token)|two[-\s]?factor|security\s+alert|unrecognized\s+(?:device|login))\b|подтверд.*(?:аккаунт|почт|email)|активац.*аккаунт|сброс.*парол|восстановлен.*парол|смен.*парол|новый\s+вход|учётн(?:ая|ой|ую)\s+запис|учетн(?:ая|ой|ую)\s+запис|ssh[-\s]?ключ/u', $haystack) === 1;
+
+        if ($strongAccountSubject || $strongAccountBody) {
             return self::CATEGORY_ACCOUNT;
         }
 

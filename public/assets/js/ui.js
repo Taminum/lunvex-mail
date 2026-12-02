@@ -1,6 +1,17 @@
 /* DOM rendering and localization-aware UI helpers for Lunvex Mail */
 
-import { t } from '/assets/js/i18n.js';
+import { getLocale, t } from '/assets/js/i18n.js';
+import { getSavedReaderHeight } from '/assets/js/state.js';
+
+function getIntlLocale() {
+    return getLocale() === 'ru' ? 'ru-RU' : 'en-US';
+}
+
+function getSpriteUrl(name) {
+    const ver = document.documentElement?.dataset?.assetVersion;
+    const base = ver ? `/assets/icons/icons-sprite.svg?v=${encodeURIComponent(ver)}` : '/assets/icons/icons-sprite.svg';
+    return `${base}#icon-${name}`;
+}
 
 export function escapeHtml(str) {
     return String(str ?? '')
@@ -12,7 +23,7 @@ export function escapeHtml(str) {
 }
 
 export function iconSvg(name, extraClass = '') {
-    return `<svg class="icon ${extraClass}" aria-hidden="true"><use href="/assets/icons/icons-sprite.svg#icon-${name}"></use></svg>`;
+    return `<svg class="icon ${extraClass}" aria-hidden="true"><use href="${getSpriteUrl(name)}"></use></svg>`;
 }
 
 export function formatBytes(bytes) {
@@ -27,7 +38,7 @@ export function formatLocalDateTime(utcIso) {
     if (!utcIso) return '';
     const d = new Date(utcIso);
     if (Number.isNaN(d.getTime())) return utcIso;
-    return d.toLocaleString(undefined, {
+    return d.toLocaleString(getIntlLocale(), {
         year: 'numeric',
         month: 'short',
         day: 'numeric',
@@ -40,13 +51,14 @@ export function formatRelativeTime(utcIso) {
     if (!utcIso) return '';
     const d = new Date(utcIso);
     if (Number.isNaN(d.getTime())) return '';
+    const intlLocale = getIntlLocale();
     const now = new Date();
     const diffSec = Math.floor((now.getTime() - d.getTime()) / 1000);
-    if (diffSec < 60) return d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+    if (diffSec < 60) return d.toLocaleTimeString(intlLocale, { hour: '2-digit', minute: '2-digit' });
     if (diffSec < 86400 && d.toDateString() === now.toDateString()) {
-        return d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+        return d.toLocaleTimeString(intlLocale, { hour: '2-digit', minute: '2-digit' });
     }
-    return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+    return d.toLocaleDateString(intlLocale, { month: 'short', day: 'numeric' });
 }
 
 export function formatAddressTtlLabel(addr) {
@@ -785,12 +797,92 @@ function hslToCssRgb(h, s, l) {
     return `rgb(${r}, ${g}, ${b})`;
 }
 
-export function adaptHtmlForDarkTheme(htmlBody) {
+function parsePixelLength(raw) {
+    if (!raw) return null;
+    const m = String(raw).trim().match(/^(\d+(?:\.\d+)?)\s*(?:px)?$/i);
+    return m ? Number(m[1]) : null;
+}
+
+function isTrackingPixelImg(img) {
+    const styleDisplay = (img.style?.display || '').toLowerCase();
+    const styleVis = (img.style?.visibility || '').toLowerCase();
+    if (styleDisplay === 'none' || styleVis === 'hidden') return true;
+    const w = parsePixelLength(img.getAttribute('width')) ?? parsePixelLength(img.style?.width);
+    const h = parsePixelLength(img.getAttribute('height')) ?? parsePixelLength(img.style?.height);
+    if (w !== null && h !== null && w <= 3 && h <= 3) return true;
+    if ((w !== null && w <= 1 && h === null) || (h !== null && h <= 1 && w === null)) {
+        const alt = (img.getAttribute('alt') || '').trim();
+        return alt === '';
+    }
+    return false;
+}
+
+export function adaptHtmlForDarkTheme(htmlBody, options = {}) {
     if (!htmlBody) return '';
+    const {
+        cleanMode = false,
+        adaptColors = true,
+        blockedImageLabel = t('reader.blockedImagePlaceholder'),
+    } = options;
     const parser = new DOMParser();
     const doc = parser.parseFromString(htmlBody, 'text/html');
     const bgLumMap = new WeakMap();
     const DARK_BASE_LUM = 0.012;
+
+    // 1. Replace blocked external images cleanly and suppress 1x1 tracking pixels
+    for (const img of Array.from(doc.body.querySelectorAll('img'))) {
+        const src = (img.getAttribute('src') || '').trim();
+        if (src && src.toLowerCase().startsWith('data:')) {
+            continue;
+        }
+        if (src) {
+            img.removeAttribute('src');
+        }
+        if (isTrackingPixelImg(img)) {
+            img.remove();
+            continue;
+        }
+        const altText = (img.getAttribute('alt') || '').trim();
+        const ph = doc.createElement('span');
+        ph.className = 'blocked-img-ph';
+        ph.setAttribute('title', blockedImageLabel);
+        ph.textContent = altText !== '' ? `[${blockedImageLabel}: ${altText}]` : `[${blockedImageLabel}]`;
+        img.replaceWith(ph);
+    }
+
+    // 2. Clean Reader mode: normalize messy Word/newsletter styling while keeping structural semantics
+    if (cleanMode) {
+        const stripAttrs = ['style', 'bgcolor', 'color', 'align', 'valign', 'width', 'height', 'cellpadding', 'cellspacing', 'border', 'face', 'size'];
+        for (const el of Array.from(doc.body.querySelectorAll('*'))) {
+            for (const attr of stripAttrs) {
+                if (el.hasAttribute(attr)) el.removeAttribute(attr);
+            }
+        }
+    }
+
+    // 3. Wrap top-level wide data tables in horizontal scroll containers without breaking outer layout
+    for (const table of Array.from(doc.body.querySelectorAll('table'))) {
+        if (table.parentElement && table.parentElement.closest('table')) {
+            continue;
+        }
+        const firstRowCells = table.rows?.[0]?.cells?.length || 0;
+        const maxRowCols = Array.from(table.rows || []).reduce((acc, r) => Math.max(acc, r.cells?.length || 0), 0);
+        const hasHeaderCells = Boolean(table.querySelector('thead, th'));
+        const attrWidth = parsePixelLength(table.getAttribute('width')) ?? 0;
+        if (hasHeaderCells || maxRowCols >= 3 || firstRowCells >= 3 || (!cleanMode && attrWidth > 340)) {
+            table.classList.add('mail-data-table');
+            const scrollWrap = doc.createElement('div');
+            scrollWrap.className = 'mail-table-scroll';
+            table.parentNode.insertBefore(scrollWrap, table);
+            scrollWrap.appendChild(table);
+        } else {
+            table.classList.add('mail-layout-table');
+        }
+    }
+
+    if (!adaptColors || cleanMode) {
+        return doc.body.innerHTML;
+    }
 
     const all = Array.from(doc.body.querySelectorAll('*'));
     for (const el of all) {
@@ -958,9 +1050,13 @@ export function estimateHtmlFrameHeight(htmlBody, fullWidth = false) {
     return Math.min(maxViewportCap, Math.max(48, rawEstimate));
 }
 
-export function buildSandboxedSrcdoc(htmlBody, resolvedTheme, { originalLook = false } = {}) {
-    const useDarkAdapted = resolvedTheme === 'dark' && !originalLook;
-    const processedHtml = useDarkAdapted ? adaptHtmlForDarkTheme(htmlBody) : htmlBody;
+export function buildSandboxedSrcdoc(htmlBody, resolvedTheme, { originalLook = false, cleanMode = false, fontSize = 'default' } = {}) {
+    const effectiveOriginal = Boolean(originalLook) && !cleanMode;
+    const useDarkAdapted = resolvedTheme === 'dark' && !effectiveOriginal;
+    const processedHtml = adaptHtmlForDarkTheme(htmlBody, {
+        cleanMode: Boolean(cleanMode),
+        adaptColors: useDarkAdapted,
+    });
     const bgCol = useDarkAdapted ? '#14161a' : '#ffffff';
     const fgCol = useDarkAdapted ? '#e6e9ef' : '#111827';
     const linkCol = useDarkAdapted ? '#2dd4bf' : '#0f766e';
@@ -968,7 +1064,12 @@ export function buildSandboxedSrcdoc(htmlBody, resolvedTheme, { originalLook = f
     const codeFg = useDarkAdapted ? '#f3f4f6' : '#0f172a';
     const borderCol = useDarkAdapted ? '#252932' : '#dbe1e8';
     const quoteCol = useDarkAdapted ? '#c5cbd5' : '#3f4a5a';
-    const pad = !useDarkAdapted && resolvedTheme === 'dark' ? '16px' : '2px 0';
+    const mutCol = useDarkAdapted ? '#9ba4b4' : '#5b6576';
+    const pad = !useDarkAdapted && resolvedTheme === 'dark' ? '16px' : (cleanMode ? '6px 4px' : '2px 0');
+    const baseFontSize = fontSize === 'small' ? '13.5px' : fontSize === 'large' ? '17px' : '15px';
+    const cleanCss = cleanMode
+        ? 'body { max-width: 66ch; line-height: 1.68; } h1,h2,h3 { line-height: 1.3; margin-top: 1.1em; }'
+        : '';
 
     return `<!doctype html>
 <html>
@@ -977,26 +1078,38 @@ export function buildSandboxedSrcdoc(htmlBody, resolvedTheme, { originalLook = f
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';">
 <style>
   html, body { margin: 0; padding: 0; background: ${bgCol}; color: ${fgCol}; }
-  body { padding: ${pad}; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; font-size: 15px; line-height: 1.6; max-width: 100%; overflow-wrap: anywhere; }
+  body { padding: ${pad}; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; font-size: ${baseFontSize}; line-height: 1.6; max-width: 100%; overflow-wrap: break-word; box-sizing: border-box; }
   p:first-child { margin-top: 0; }
   p:last-child { margin-bottom: 0; }
   a { color: ${linkCol}; }
   img { max-width: 100%; height: auto; }
-  table { max-width: 100%; border-collapse: collapse; }
-  th, td { border-color: ${borderCol}; }
+  table.mail-layout-table { max-width: 100%; border-collapse: collapse; }
+  .mail-table-scroll { width: 100%; max-width: 100%; overflow-x: auto; margin: 10px 0; border-radius: 6px; }
+  table.mail-data-table { width: max-content; min-width: 100%; border-collapse: collapse; }
+  table.mail-data-table th, table.mail-data-table td { border: 1px solid ${borderCol}; padding: 6px 10px; vertical-align: top; white-space: normal; word-break: normal; }
+  table.mail-data-table th { background: ${codeBg}; font-weight: 600; text-align: left; }
+  .blocked-img-ph { display: inline-block; padding: 3px 8px; margin: 2px 0; border-radius: 5px; border: 1px dashed ${borderCol}; background: ${codeBg}; color: ${mutCol}; font-size: 0.85em; }
   blockquote { margin: 10px 0; padding-left: 12px; border-left: 3px solid ${borderCol}; color: ${quoteCol}; }
   hr { border: 0; border-top: 1px solid ${borderCol}; margin: 14px 0; }
   code, pre { background: ${codeBg}; color: ${codeFg}; padding: 1px 5px; border-radius: 4px; font-size: 0.9em; }
-  pre { padding: 10px 12px; overflow-x: auto; }
+  pre { padding: 10px 12px; overflow-x: auto; max-width: 100%; }
+  ${cleanCss}
 </style>
 </head>
 <body>${processedHtml}</body>
 </html>`;
 }
 
+export function clampReaderHeightForViewport(desiredPx) {
+    const maxViewportH = Math.max(240, (window.innerHeight || 900) - 140);
+    return Math.min(maxViewportH, Math.max(48, Math.round(Number(desiredPx) || 48)));
+}
+
 export function applyReaderWidthUi(state) {
     const mode = state.settings.readerWidth === 'full' ? 'full' : 'compact';
     document.documentElement.dataset.readerWidth = mode;
+    document.documentElement.dataset.fontSize = state.settings.fontSize || 'default';
+    document.documentElement.dataset.density = state.settings.density || 'comfortable';
 
     const btn = document.getElementById('reader-width-toggle-btn');
     if (btn) {
@@ -1009,19 +1122,29 @@ export function applyReaderWidthUi(state) {
         btn.setAttribute('aria-label', tip);
         const useEl = btn.querySelector('use');
         if (useEl) {
-            useEl.setAttribute('href', `/assets/icons/icons-sprite.svg#icon-${isFull ? 'minimize-2' : 'maximize-2'}`);
+            useEl.setAttribute('href', getSpriteUrl(isFull ? 'minimize-2' : 'maximize-2'));
         }
         const spanEl = btn.querySelector('.toolbar-label-desktop');
         if (spanEl) spanEl.textContent = label;
     }
 
     const wrap = document.getElementById('reader-iframe-wrap');
-    if (wrap && wrap.dataset.rawHtmlLen && (!wrap.dataset.autoHeight || wrap.style.height === wrap.dataset.autoHeight)) {
-        const htmlForSize = state.selectedMessageDetail?._hydratedHtml || state.selectedMessageDetail?.htmlSanitized || '';
-        if (htmlForSize) {
-            const nextH = `${estimateHtmlFrameHeight(htmlForSize, mode === 'full')}px`;
-            wrap.style.height = nextH;
-            wrap.dataset.autoHeight = nextH;
+    if (wrap && wrap.dataset.rawHtmlLen) {
+        if (wrap.dataset.customHeight === '1') {
+            const curH = parseInt(wrap.style.height || '0', 10);
+            if (curH > 0) {
+                const clamped = clampReaderHeightForViewport(curH);
+                if (clamped !== curH) {
+                    wrap.style.height = `${clamped}px`;
+                }
+            }
+        } else if (!wrap.dataset.autoHeight || wrap.style.height === wrap.dataset.autoHeight) {
+            const htmlForSize = state.selectedMessageDetail?._hydratedHtml || state.selectedMessageDetail?.htmlSanitized || '';
+            if (htmlForSize) {
+                const nextH = `${estimateHtmlFrameHeight(htmlForSize, mode === 'full')}px`;
+                wrap.style.height = nextH;
+                wrap.dataset.autoHeight = nextH;
+            }
         }
     }
 }
@@ -1051,9 +1174,12 @@ export function renderReaderPane(state, resolvedTheme, hydratedHtml = null) {
         Boolean(msg.isRead),
         state.readerViewMode,
         Boolean(state.readerOriginalHtml),
+        Boolean(state.readerCleanMode),
         Boolean(state.showTechDetails),
         resolvedTheme,
         state.settings.locale,
+        state.settings.fontSize || 'default',
+        state.settings.density || 'comfortable',
         Boolean(hydratedHtml),
     ]);
 
@@ -1083,6 +1209,7 @@ export function renderReaderPane(state, resolvedTheme, hydratedHtml = null) {
     const widthBtnLabel = t(isFullWidth ? 'reader.compactWidth' : 'reader.expandWidth');
     const widthBtnTip = t(isFullWidth ? 'reader.compactWidthTooltip' : 'reader.expandWidthTooltip');
     const origBtnTip = t(state.readerOriginalHtml ? 'reader.originalLookTooltipOn' : 'reader.originalLookTooltipOff');
+    const cleanBtnTip = t(state.readerCleanMode ? 'reader.cleanModeTooltipOn' : 'reader.cleanModeTooltipOff');
 
     articleEl.innerHTML = `
         <div class="reader-toolbar">
@@ -1097,15 +1224,19 @@ export function renderReaderPane(state, resolvedTheme, hydratedHtml = null) {
                 </button>
                 ${
                     hasHtml
-                        ? `<button type="button" class="btn btn-secondary btn-sm" id="reader-mode-btn" title="${escapeHtml(t(useHtml ? 'reader.viewText' : 'reader.viewHtml'))}" aria-label="${escapeHtml(t(useHtml ? 'reader.viewText' : 'reader.viewHtml'))}">
+                        ? `<button type="button" class="btn btn-secondary btn-sm ${state.readerViewMode === 'plain' ? 'is-active' : ''}" id="reader-mode-btn" title="${escapeHtml(t(useHtml ? 'reader.viewText' : 'reader.viewHtml'))}" aria-label="${escapeHtml(t(useHtml ? 'reader.viewText' : 'reader.viewHtml'))}">
                                ${iconSvg('file-code', 'icon-sm')}
                                <span class="toolbar-label-desktop">${escapeHtml(t(useHtml ? 'reader.viewText' : 'reader.viewHtml'))}</span>
+                           </button>
+                           <button type="button" class="btn btn-secondary btn-sm ${useHtml && state.readerCleanMode ? 'is-active' : ''}" id="reader-clean-btn" aria-pressed="${useHtml && state.readerCleanMode ? 'true' : 'false'}" title="${escapeHtml(cleanBtnTip)}" aria-label="${escapeHtml(cleanBtnTip)}">
+                               ${iconSvg('book-open', 'icon-sm')}
+                               <span class="toolbar-label-desktop">${escapeHtml(t('reader.cleanMode'))}</span>
                            </button>`
                         : ''
                 }
                 ${
                     useHtml
-                        ? `<button type="button" class="btn btn-secondary btn-sm ${state.readerOriginalHtml ? 'is-active' : ''}" id="reader-original-btn" aria-pressed="${state.readerOriginalHtml ? 'true' : 'false'}" title="${escapeHtml(origBtnTip)}" aria-label="${escapeHtml(origBtnTip)}">
+                        ? `<button type="button" class="btn btn-secondary btn-sm ${state.readerOriginalHtml && !state.readerCleanMode ? 'is-active' : ''}" id="reader-original-btn" aria-pressed="${state.readerOriginalHtml && !state.readerCleanMode ? 'true' : 'false'}" title="${escapeHtml(origBtnTip)}" aria-label="${escapeHtml(origBtnTip)}">
                                ${iconSvg('eye', 'icon-sm')}
                                <span class="toolbar-label-desktop">${escapeHtml(t('reader.originalLook'))}</span>
                            </button>`
@@ -1124,6 +1255,10 @@ export function renderReaderPane(state, resolvedTheme, hydratedHtml = null) {
                 <button type="button" class="btn btn-secondary btn-sm ${msg.isSpam ? 'is-active' : ''}" id="reader-spam-btn" title="${escapeHtml(t(msg.isSpam ? 'reader.notSpam' : 'reader.markSpam'))}" aria-label="${escapeHtml(t(msg.isSpam ? 'reader.notSpam' : 'reader.markSpam'))}">
                     ${iconSvg(msg.isSpam ? 'shield-check' : 'shield-alert', 'icon-sm')}
                     <span class="toolbar-label-desktop">${escapeHtml(t(msg.isSpam ? 'reader.notSpam' : 'reader.markSpam'))}</span>
+                </button>
+                <button type="button" class="btn btn-secondary btn-sm" id="reader-reset-height-btn" hidden title="${escapeHtml(t('reader.resetHeightTooltip'))}" aria-label="${escapeHtml(t('reader.resetHeightTooltip'))}">
+                    ${iconSvg('rotate-ccw', 'icon-sm')}
+                    <span class="toolbar-label-desktop">${escapeHtml(t('reader.resetHeight'))}</span>
                 </button>
                 <button type="button" class="btn btn-secondary btn-sm desktop-only ${isFullWidth ? 'is-active' : ''}" id="reader-width-toggle-btn" aria-pressed="${isFullWidth ? 'true' : 'false'}" title="${escapeHtml(widthBtnTip)}" aria-label="${escapeHtml(widthBtnTip)}">
                     ${iconSvg(isFullWidth ? 'minimize-2' : 'maximize-2', 'icon-sm')}
@@ -1259,14 +1394,30 @@ export function renderReaderPane(state, resolvedTheme, hydratedHtml = null) {
         const htmlToRender = hydratedHtml ?? msg.htmlSanitized;
         const wrap = document.getElementById('reader-iframe-wrap');
         const iframe = document.getElementById('reader-iframe');
+        const resetBtn = document.getElementById('reader-reset-height-btn');
         if (wrap) {
-            const initialH = `${estimateHtmlFrameHeight(htmlToRender, isFullWidth)}px`;
-            wrap.style.height = initialH;
-            wrap.dataset.autoHeight = initialH;
+            const fontScale = state.settings.fontSize === 'large' ? 1.12 : state.settings.fontSize === 'small' ? 0.92 : 1;
+            const autoH = Math.round(estimateHtmlFrameHeight(htmlToRender, isFullWidth) * fontScale);
+            const savedHeight = getSavedReaderHeight(msg.id);
+            wrap.dataset.msgId = String(msg.id);
+            wrap.dataset.autoHeight = `${autoH}px`;
+            wrap.dataset.programmaticStamp = String(Date.now());
+            if (savedHeight) {
+                const clampedH = clampReaderHeightForViewport(savedHeight.h);
+                wrap.style.height = `${clampedH}px`;
+                wrap.dataset.customHeight = '1';
+                if (resetBtn) resetBtn.hidden = false;
+            } else {
+                wrap.style.height = `${autoH}px`;
+                delete wrap.dataset.customHeight;
+                if (resetBtn) resetBtn.hidden = true;
+            }
         }
         if (iframe) {
             iframe.srcdoc = buildSandboxedSrcdoc(htmlToRender, resolvedTheme, {
                 originalLook: Boolean(state.readerOriginalHtml),
+                cleanMode: Boolean(state.readerCleanMode),
+                fontSize: state.settings.fontSize || 'default',
             });
         }
     }

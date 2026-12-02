@@ -780,4 +780,62 @@ final class DatabaseWorkflowTest extends TestCase
         self::assertSame(2, $newEpoch);
         self::assertSame(2, $auth->getOwnerAuthEpoch($ownerId));
     }
+
+    public function testStageEReaderSettingsHtmlOtpDeliveryAndCrudOnlyMigrator(): void
+    {
+        $pdo = $this->pdo;
+        self::assertNotNull($pdo);
+
+        // Routine re-run of Migrator when up-to-date must succeed without CREATE/ALTER/DROP DDL
+        $migrationsDir = dirname(__DIR__, 2) . '/migrations';
+        $migrator = new Migrator($pdo, $migrationsDir);
+        self::assertSame([], $migrator->migrate());
+
+        $auth = new OwnerAuthService($pdo, $this->config);
+        $ownerId = $auth->createOrResetOwner('owner', 'TestOwner#2026!');
+        $updatedSettings = $auth->updateSettings($ownerId, [
+            'fontSize' => 'large',
+            'density' => 'compact',
+            'readerWidth' => 'full',
+        ]);
+        self::assertSame('large', $updatedSettings['fontSize']);
+        self::assertSame('compact', $updatedSettings['density']);
+        self::assertSame('full', $updatedSettings['readerWidth']);
+
+        // HTML-only OTP delivery with block heading break and bare "Use code" must extract 619402 cleanly
+        $addrRepo = new AddressRepository($pdo);
+        $addr = $addrRepo->create($ownerId, 'example.test', false, 'stage-e', TtlPreset::Never, null);
+        $audit = new AuditLogService($pdo);
+        $events = new EventLogger($pdo);
+        $policyService = new PolicyService($pdo, $this->config, $audit, $events);
+        $storage = new FileStorage($this->config->storagePath, $this->config->maxStorageBytes);
+        $msgRepo = new MessageRepository($pdo);
+        $delivery = new DeliveryService(
+            $pdo,
+            $this->config,
+            $storage,
+            new MimeParserAdapter(),
+            new HtmlSanitizerService(),
+            new OtpExtractor(),
+            new MessageClassifier(),
+            $policyService,
+            new StorageQuotaService($pdo, $this->config->storagePath),
+            $events,
+            new SpamFilterService($pdo),
+            null,
+        );
+
+        $htmlOtpEml = "From: sec@service.example\r\nTo: stage-e@example.test\r\nSubject: RC2 Dark Theme Short HTML — 619402\r\nMessage-ID: <stage-e-otp@service.example>\r\nContent-Type: text/html; charset=UTF-8\r\n\r\n<html><body><h2>Security Code</h2><p>Use code 619402 to sign in.</p></body></html>\r\n";
+        $otpRes = $delivery->deliver('stage-e@example.test', 'sec@service.example', $htmlOtpEml);
+        self::assertSame('delivered', $otpRes['status']);
+        $otpMsg = $msgRepo->getMessage($ownerId, (int) $otpRes['messageId']);
+        self::assertSame('619402', $otpMsg['otpCode']);
+        self::assertSame('otp', $otpMsg['category']);
+
+        $contractEml = "From: legal@vendor.example\r\nTo: stage-e@example.test\r\nSubject: Commercial Service Agreement\r\nMessage-ID: <stage-e-contract@vendor.example>\r\n\r\nAttached is our commercial agreement referencing your vendor account code 5654161 for archival review.\r\n";
+        $contractRes = $delivery->deliver('stage-e@example.test', 'legal@vendor.example', $contractEml);
+        $contractMsg = $msgRepo->getMessage($ownerId, (int) $contractRes['messageId']);
+        self::assertNull($contractMsg['otpCode']);
+        self::assertSame('other', $contractMsg['category']);
+    }
 }

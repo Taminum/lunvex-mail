@@ -14,8 +14,9 @@ final class OtpExtractor
     private const CONTEXT_KEYWORDS =
         '(?:verification\s+code|security\s+code|confirmation\s+code|one[-\s]?time\s+(?:password|code|pin)|'
         . 'auth(?:entication)?\s+code|login\s+code|sign[-\s]?in\s+code|passcode|pin\s*code|\botp\b|\b2fa\b|\bmfa\b|'
+        . '(?:use|enter|your)\s+code\b|'
         . 'код\s+подтверждения|проверочный\s+код|одноразовый\s+код|код\s+доступа|код\s+безопасности|код\s+входа|'
-        . 'код\s+активации|код\s+авторизации|пин[-\s]?код|введите\s+код|ваш\s+код|code\s*(?:is|:)|код\s*(?::|—|-))';
+        . 'код\s+активации|код\s+авторизации|пин[-\s]?код|введите\s+код|ваш\s+код|code\s*(?:is|:|—|-)|код\s*(?::|—|-))';
 
     /**
      * @return array{code: string, context: string}|null
@@ -37,9 +38,11 @@ final class OtpExtractor
             return $fromBody;
         }
 
-        // 3. Check standalone short code lines only when overall text already establishes OTP intent
-        if (preg_match('/' . self::CONTEXT_KEYWORDS . '/iu', $cleanSubject . ' ' . $cleanText) === 1) {
-            foreach (preg_split('/\R+/', $textBody ?? '') ?: [] as $line) {
+        // 3. Check standalone short code lines or separator-marked subject OTP only when overall message carries OTP intent
+        $overall = $cleanSubject . ' ' . $cleanText;
+        if (preg_match('/' . self::CONTEXT_KEYWORDS . '/iu', $overall) === 1) {
+            $rawForLines = ($textBody !== null && trim($textBody) !== '') ? $textBody : ($htmlTextFallback ?? '');
+            foreach (preg_split('/\R+/', $rawForLines) ?: [] as $line) {
                 $trimmed = trim($line);
                 if (preg_match('/^([0-9]{4,8}|[0-9]{3}[-\s][0-9]{3})$/', $trimmed, $m) === 1) {
                     $normalized = preg_replace('/[\s-]+/', '', $m[1]) ?? $m[1];
@@ -49,6 +52,16 @@ final class OtpExtractor
                             'context' => 'Verification code',
                         ];
                     }
+                }
+            }
+
+            if (preg_match('/(?:—|-|:)\s*((?:\d{3}[-\s]\d{3})|\d{4,8})\s*$/u', $cleanSubject, $sm) === 1) {
+                $normalized = preg_replace('/[\s-]+/', '', $sm[1]) ?? $sm[1];
+                if (!$this->looksLikeYearOrNoise($normalized, $sm[1])) {
+                    return [
+                        'code' => $normalized,
+                        'context' => 'Subject verification code',
+                    ];
                 }
             }
         }
@@ -65,13 +78,13 @@ final class OtpExtractor
             return null;
         }
 
-        // Pattern A: context phrase followed within 48 chars by numeric/hyphenated or uppercase alphanumeric 5-8 char token containing a digit
+        // Pattern A: context phrase followed within 64 chars (allowing short line breaks) by numeric/hyphenated or uppercase alphanumeric token
         $patternForward = '/'
             . '(' . self::CONTEXT_KEYWORDS . ')'
-            . '[^\r\n]{0,48}?'
-            . '(?<![#№@+\dA-Za-zА-Яа-яЁё._-])'
+            . '[\s\S]{0,64}?'
+            . '(?<![#№@+\dA-Za-zА-Яа-яЁё_-]|\d\.)'
             . '((?:\d{3}[-\s]\d{3})|\d{4,8}|(?-i:(?=[A-Z0-9]*\d)[A-Z0-9]{5,8}))'
-            . '(?![\dA-Za-zА-Яа-яЁё._-])'
+            . '(?![\dA-Za-zА-Яа-яЁё_-]|\.\d)'
             . '/iu';
 
         if (preg_match_all($patternForward, $text, $matches, PREG_OFFSET_CAPTURE | PREG_SET_ORDER) > 0) {
@@ -95,10 +108,10 @@ final class OtpExtractor
 
         // Pattern B: code followed shortly by context (e.g. "847291 — ваш код подтверждения")
         $patternReverse = '/'
-            . '(?<![#№@+\dA-Za-zА-Яа-яЁё._-])'
+            . '(?<![#№@+\dA-Za-zА-Яа-яЁё_-]|\d\.)'
             . '((?:\d{3}[-\s]\d{3})|\d{4,8})'
-            . '(?![\dA-Za-zА-Яа-яЁё._-])'
-            . '[^\r\n]{0,32}?'
+            . '(?![\dA-Za-zА-Яа-яЁё_-]|\.\d)'
+            . '[\s\S]{0,40}?'
             . '(' . self::CONTEXT_KEYWORDS . ')'
             . '/iu';
 

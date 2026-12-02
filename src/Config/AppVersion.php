@@ -16,6 +16,7 @@ final class AppVersion
         $tracked = [
             $projectRoot . '/public/assets/css/app.css',
             $projectRoot . '/public/assets/js/app.js',
+            $projectRoot . '/public/assets/js/admin.js',
             $projectRoot . '/public/assets/js/ui.js',
             $projectRoot . '/public/assets/js/state.js',
             $projectRoot . '/public/assets/js/api.js',
@@ -24,6 +25,7 @@ final class AppVersion
             $projectRoot . '/public/assets/i18n/en.js',
             $projectRoot . '/public/assets/i18n/ru.js',
             $projectRoot . '/public/assets/icons/icons-sprite.svg',
+            $projectRoot . '/public/sw.js',
         ];
 
         $parts = [self::VERSION];
