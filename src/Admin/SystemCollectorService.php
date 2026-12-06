@@ -18,9 +18,15 @@ final class SystemCollectorService
 {
     /** @var null|(\Closure(list<string>): array{exitCode: int, stdout: string, stderr: string}) */
     private ?\Closure $commandRunner;
+    /** @var null|(\Closure(): ?bool) */
+    private ?\Closure $smtpProbe;
+    /** @var null|(\Closure(): int) */
+    private ?\Closure $clock;
 
     /**
      * @param null|callable(list<string>): array{exitCode: int, stdout: string, stderr: string} $commandRunner
+     * @param null|callable(): ?bool $smtpProbe
+     * @param null|callable(): int $clock
      */
     public function __construct(
         private readonly PDO $pdo,
@@ -29,8 +35,12 @@ final class SystemCollectorService
         private readonly ?RspamdAdapterInterface $rspamd = null,
         ?callable $commandRunner = null,
         private readonly ?string $runtimeMajorMinor = null,
+        ?callable $smtpProbe = null,
+        ?callable $clock = null,
     ) {
         $this->commandRunner = $commandRunner !== null ? \Closure::fromCallable($commandRunner) : null;
+        $this->smtpProbe = $smtpProbe !== null ? \Closure::fromCallable($smtpProbe) : null;
+        $this->clock = $clock !== null ? \Closure::fromCallable($clock) : null;
     }
 
     public function resolvePhpFpmUnit(): string
@@ -57,6 +67,7 @@ final class SystemCollectorService
             'mariadb' => 'mariadb.service',
             'cleanupTimer' => 'lunvex-cleanup.timer',
             'backupWorkerTimer' => 'lunvex-backup-worker.timer',
+            'queueProbeTimer' => 'lunvex-queue-probe.timer',
             'rspamd' => 'rspamd.service',
         ];
     }
@@ -70,7 +81,7 @@ final class SystemCollectorService
     {
         $postfixLimit = $this->readPostfixMessageSizeLimit();
         $queue = $this->readPostfixQueueSummary();
-        $services = $this->probeServiceStates();
+        $serviceProbe = $this->probeServiceDetails();
         $gitCommit = $this->readGitCommitShort();
         $phpFpmUnit = $this->resolvePhpFpmUnit();
 
@@ -79,11 +90,15 @@ final class SystemCollectorService
             'gitCommit' => $gitCommit,
             'phpVersion' => PHP_VERSION,
             'phpFpmUnit' => $phpFpmUnit,
+            'systemdAvailable' => $serviceProbe['systemdAvailable'],
+            'postfixUnit' => $serviceProbe['postfixUnit'],
+            'postfixSubState' => $serviceProbe['postfixSubState'],
+            'smtpPort25Listening' => $serviceProbe['smtpPort25Listening'],
             'dbVersion' => $this->readDbVersion(),
             'postfixMessageSizeLimitBytes' => $postfixLimit,
             'postfixQueue' => $queue,
-            'services' => $services,
-            'collectedAtUtc' => gmdate('Y-m-d\TH:i:s\Z'),
+            'services' => $serviceProbe['services'],
+            'collectedAtUtc' => gmdate('Y-m-d\TH:i:s\Z', $this->nowUnix()),
         ];
 
         $stmt = $this->pdo->prepare(
@@ -113,36 +128,73 @@ final class SystemCollectorService
                 $decoded = json_decode((string) $row['payload_json'], true);
                 if (is_array($decoded)) {
                     $host = $decoded;
-                    $collectedAtUtc = str_replace(' ', 'T', (string) $row['collected_at']) . 'Z';
+                    $collectedAtUtc = (string) ($decoded['collectedAtUtc'] ?? (str_replace(' ', 'T', (string) $row['collected_at']) . 'Z'));
                 }
             }
         } catch (\Throwable) {
             // Fall through cleanly
         }
 
+        $now = $this->nowUnix();
+        $collectedTs = $collectedAtUtc !== null ? strtotime($collectedAtUtc) : false;
+        $collectorAvailable = $host !== null;
+        $collectorAgeSeconds = ($collectorAvailable && $collectedTs !== false) ? max(0, $now - $collectedTs) : null;
+        $collectorStale = $collectorAvailable && ($collectorTsInvalid = ($collectedTs === false) || ($collectorAgeSeconds ?? 0) > $this->config->telemetryStaleSeconds);
+        unset($collectorTsInvalid);
+        $systemdAvailable = $collectorAvailable
+            ? (array_key_exists('systemdAvailable', $host) ? (bool) $host['systemdAvailable'] : true)
+            : false;
+
         $dbSizeBytes = $this->queryDatabaseSizeBytes();
         $dbVersion = $this->readDbVersion();
+
+        $services = $host['services'] ?? [
+            'mariadb' => $dbVersion !== null ? 'active' : 'unavailable',
+            'nginx' => 'unknown',
+            'phpFpm' => 'active', // Serving the current request
+            'postfix' => 'unknown',
+            'cleanupTimer' => 'unknown',
+            'backupWorkerTimer' => 'unknown',
+            'queueProbeTimer' => 'unknown',
+            'rspamd' => $this->rspamd !== null ? $this->rspamd->probeHealth()['status'] : 'not_configured',
+        ];
+        if (is_array($services) && !array_key_exists('queueProbeTimer', $services)) {
+            $services['queueProbeTimer'] = 'unknown';
+        }
+        if ($dbVersion === null) {
+            $services['mariadb'] = 'unavailable';
+        }
+
+        // Read fresher atomic queue-probe JSON if available on host (zero subprocess spawning!)
+        $liveQueueProbe = $this->readPostfixQueueProbeFile();
+        $queue = $liveQueueProbe ?? ($host['postfixQueue'] ?? [
+            'count' => null,
+            'oldestAgeSeconds' => null,
+            'status' => 'unknown',
+            'source' => 'unavailable',
+            'collectedAtUtc' => null,
+            'error' => null,
+        ]);
 
         return [
             'version' => AppVersion::VERSION,
             'gitCommit' => $host['gitCommit'] ?? $this->readGitCommitShort(),
             'phpVersion' => PHP_VERSION,
             'phpFpmUnit' => $host['phpFpmUnit'] ?? $this->resolvePhpFpmUnit(),
+            'systemdAvailable' => $systemdAvailable,
+            'postfixUnit' => $host['postfixUnit'] ?? 'postfix@-.service',
+            'postfixSubState' => $host['postfixSubState'] ?? null,
+            'smtpPort25Listening' => $host['smtpPort25Listening'] ?? null,
             'dbVersion' => $dbVersion,
             'dbSizeBytes' => $dbSizeBytes,
-            'collectorAvailable' => $host !== null,
+            'collectorAvailable' => $collectorAvailable,
+            'collectorStale' => $collectorStale,
+            'collectorAgeSeconds' => $collectorAgeSeconds,
+            'telemetryStatus' => !$collectorAvailable ? 'unavailable' : ($collectorStale ? 'stale' : ($systemdAvailable ? 'healthy' : 'partial')),
             'collectedAtUtc' => $collectedAtUtc,
             'postfixMessageSizeLimitBytes' => $host['postfixMessageSizeLimitBytes'] ?? $this->config->postfixMessageSizeLimitBytes,
-            'postfixQueue' => $host['postfixQueue'] ?? ['count' => null, 'oldestAgeSeconds' => null, 'status' => 'unknown'],
-            'services' => $host['services'] ?? [
-                'mariadb' => $dbVersion !== null ? 'active' : 'unavailable',
-                'nginx' => 'unknown',
-                'phpFpm' => 'active', // Serving the current request
-                'postfix' => 'unknown',
-                'cleanupTimer' => 'unknown',
-                'backupWorkerTimer' => 'unknown',
-                'rspamd' => $this->rspamd !== null ? $this->rspamd->probeHealth()['status'] : 'not_configured',
-            ],
+            'postfixQueue' => $queue,
+            'services' => $services,
             'paths' => [
                 'storagePath' => $this->config->storagePath,
                 'backupsPath' => $this->config->backupsPath,
@@ -150,6 +202,157 @@ final class SystemCollectorService
                 'rcloneConfigured' => $this->config->rcloneRemote !== null,
                 'rspamdConfigured' => $this->config->rspamdUrl !== null,
             ],
+        ];
+    }
+
+    /**
+     * Canonical health & active warning evaluator shared across Overview and System telemetry endpoints.
+     * Distinguishes telemetry unavailability (or non-systemd container hosts) from stopped mandatory services
+     * and optional unconfigured integrations (rclone, rspamd). Missing/stale telemetry never reports Healthy.
+     *
+     * @param array<string, mixed>      $sysSummary
+     * @param array<string, mixed>      $policy
+     * @param array<string, mixed>|null $storageMetrics
+     * @param array<string, mixed>|null $lastBackup
+     * @return array{healthStatus: string, healthDetail: string, warnings: list<string>, warningItems: list<array<string, mixed>>}
+     */
+    public function buildHealthAssessment(
+        array $sysSummary,
+        array $policy,
+        ?array $storageMetrics = null,
+        ?array $lastBackup = null,
+    ): array {
+        $warnings = [];
+        $warningItems = [];
+        $severityRank = 0; // 0=healthy, 1=warning, 2=critical
+        $hasTelemetryGap = false;
+        $hasServiceIssue = false;
+
+        $addWarning = static function (string $code, string $sev, string $message, array $meta = [], bool $isTelemetryGap = false) use (&$warnings, &$warningItems, &$severityRank, &$hasTelemetryGap, &$hasServiceIssue): void {
+            $warnings[] = $message;
+            $warningItems[] = ['code' => $code, 'severity' => $sev, 'message' => $message, 'meta' => $meta];
+            $rank = $sev === 'critical' ? 2 : 1;
+            if ($rank > $severityRank) {
+                $severityRank = $rank;
+            }
+            if ($isTelemetryGap) {
+                $hasTelemetryGap = true;
+            } else {
+                $hasServiceIssue = true;
+            }
+        };
+
+        if ($storageMetrics !== null) {
+            if (($storageMetrics['quotaStatus'] ?? '') === 'exceeded') {
+                $addWarning('STORAGE_QUOTA_EXCEEDED', 'critical', 'Storage quota exceeded: new incoming mail is deferred via EX_TEMPFAIL.');
+            } elseif (in_array((string) ($storageMetrics['quotaStatus'] ?? ''), ['warning', 'critical'], true)) {
+                $pct = (float) ($storageMetrics['usagePercent'] ?? 0);
+                $addWarning('STORAGE_QUOTA_HIGH', 'warning', sprintf('Storage usage at %.1f%% of effective quota.', $pct), ['usagePercent' => $pct]);
+            }
+        }
+
+        if (!empty($policy['constraints']['requiresServerConfiguration'])) {
+            $addWarning('POSTFIX_LIMIT_MISMATCH', 'warning', 'App max message size exceeds host Postfix message_size_limit (Requires server configuration).');
+        }
+
+        if ($lastBackup !== null) {
+            if (($lastBackup['remoteStatus'] ?? '') === 'failed') {
+                $addWarning('BACKUP_REMOTE_FAILED', 'warning', 'Last backup remote upload failed (local verified copy remains intact).');
+            }
+            if (($lastBackup['verifyStatus'] ?? '') === 'failed') {
+                $addWarning('BACKUP_VERIFY_FAILED', 'warning', 'Latest backup integrity/completeness verification failed.');
+            }
+        }
+
+        $collectorAvailable = !empty($sysSummary['collectorAvailable']);
+        $collectorStale = !empty($sysSummary['collectorStale']);
+        $systemdAvailable = array_key_exists('systemdAvailable', $sysSummary)
+            ? (bool) $sysSummary['systemdAvailable']
+            : true;
+
+        if (!$collectorAvailable) {
+            $addWarning('TELEMETRY_UNAVAILABLE', 'warning', 'Host telemetry snapshot unavailable; run lunvex-collector.timer to verify live services.', [], true);
+        } elseif ($collectorStale) {
+            $addWarning('TELEMETRY_STALE', 'warning', 'Host telemetry snapshot is stale (lunvex-collector.timer may be stopped or delayed).', [], true);
+        } elseif (!$systemdAvailable) {
+            $addWarning('SYSTEMD_UNAVAILABLE', 'warning', 'Systemd service telemetry is unavailable in this environment (non-systemd container or restricted host); live DB and SMTP checks remain active.', [], true);
+        }
+
+        $services = is_array($sysSummary['services'] ?? null) ? $sysSummary['services'] : [];
+        $serviceLabels = [
+            'nginx' => 'Nginx',
+            'phpFpm' => 'PHP-FPM',
+            'postfix' => 'Postfix',
+            'mariadb' => 'MariaDB',
+            'cleanupTimer' => 'Cleanup timer',
+            'backupWorkerTimer' => 'Backup worker timer',
+            'queueProbeTimer' => 'Queue probe timer',
+            'rspamd' => 'Rspamd',
+        ];
+        $coreMandatory = ['mariadb', 'nginx', 'phpFpm', 'postfix'];
+        $timerMandatory = ['cleanupTimer', 'backupWorkerTimer', 'queueProbeTimer'];
+        foreach ($coreMandatory as $svcKey) {
+            $st = (string) ($services[$svcKey] ?? 'unknown');
+            $svcLabel = $serviceLabels[$svcKey] ?? $svcKey;
+            if (in_array($st, ['inactive', 'failed', 'unavailable', 'deactivating', 'degraded'], true)) {
+                $addWarning('SERVICE_DOWN', 'critical', sprintf('Core service %s is %s.', $svcLabel, $st), ['service' => $svcKey, 'status' => $st]);
+            } elseif ($st === 'unknown' && $collectorAvailable && $systemdAvailable) {
+                $addWarning('SERVICE_UNKNOWN', 'warning', sprintf('Telemetry for core service %s is unavailable.', $svcLabel), ['service' => $svcKey, 'status' => $st], true);
+            }
+        }
+        if (($sysSummary['smtpPort25Listening'] ?? null) === false && ($services['postfix'] ?? '') !== 'degraded') {
+            $addWarning('SMTP_DOWN', 'critical', 'Local SMTP :25 listener is unreachable.', ['port' => 25]);
+        }
+        foreach ($timerMandatory as $timerKey) {
+            $st = (string) ($services[$timerKey] ?? 'unknown');
+            $timerLabel = $serviceLabels[$timerKey] ?? $timerKey;
+            if (in_array($st, ['inactive', 'failed', 'unavailable', 'deactivating', 'degraded'], true)) {
+                $addWarning('TIMER_INACTIVE', 'warning', sprintf('Scheduled timer %s is %s.', $timerLabel, $st), ['service' => $timerKey, 'status' => $st]);
+            } elseif ($st === 'unknown' && $collectorAvailable && $systemdAvailable) {
+                $addWarning('TIMER_UNKNOWN', 'warning', sprintf('Telemetry for scheduled timer %s is unavailable.', $timerLabel), ['service' => $timerKey, 'status' => $st], true);
+            }
+        }
+
+        $queue = is_array($sysSummary['postfixQueue'] ?? null) ? $sysSummary['postfixQueue'] : [];
+        $qStatus = (string) ($queue['status'] ?? 'unknown');
+        if (in_array($qStatus, ['error', 'stale', 'unknown'], true)) {
+            $qDetail = is_string($queue['error'] ?? null) && $queue['error'] !== '' ? ' (' . $queue['error'] . ')' : '';
+            $addWarning('QUEUE_TELEMETRY_' . strtoupper($qStatus), 'warning', sprintf('Postfix queue telemetry is %s%s.', $qStatus, $qDetail), ['status' => $qStatus], true);
+        } elseif ($qStatus === 'queued') {
+            $qCount = (int) ($queue['count'] ?? 0);
+            $qAge = (int) ($queue['oldestAgeSeconds'] ?? 0);
+            if ($qCount >= 50 || $qAge >= 1800) {
+                $addWarning('QUEUE_BACKLOG', 'warning', sprintf('Postfix mail queue backlog detected (%d queued, oldest %ds).', $qCount, $qAge), ['count' => $qCount, 'oldestAgeSeconds' => $qAge]);
+            }
+        }
+
+        // Optional integration: Rspamd is alarmed ONLY when explicitly enabled/configured
+        $rspamdNeeded = !empty($policy['spam']['rspamdEnabled']) || !empty($sysSummary['paths']['rspamdConfigured']);
+        if ($rspamdNeeded) {
+            $rState = (string) ($services['rspamd'] ?? 'not_configured');
+            if (in_array($rState, ['degraded', 'unavailable', 'failed', 'inactive', 'unknown'], true)) {
+                $addWarning('RSPAMD_DEGRADED', 'warning', sprintf('Configured Rspamd integration is %s.', $rState), ['status' => $rState]);
+            }
+        }
+
+        $healthStatus = match ($severityRank) {
+            2 => 'critical',
+            1 => 'warning',
+            default => 'healthy',
+        };
+        $healthDetail = match (true) {
+            $severityRank === 2 => 'critical',
+            $severityRank === 1 && !$collectorAvailable => 'telemetry_unavailable',
+            $severityRank === 1 && $hasTelemetryGap && !$hasServiceIssue => 'partial_telemetry',
+            $severityRank === 1 => 'degraded',
+            default => 'healthy',
+        };
+
+        return [
+            'healthStatus' => $healthStatus,
+            'healthDetail' => $healthDetail,
+            'warnings' => $warnings,
+            'warningItems' => $warningItems,
         ];
     }
 
@@ -164,18 +367,124 @@ final class SystemCollectorService
     }
 
     /**
-     * @return array{count: int|null, oldestAgeSeconds: int|null, status: string}
+     * @return array<string, mixed>|null
+     */
+    private function readPostfixQueueProbeFile(): ?array
+    {
+        $path = $this->config->postfixQueueProbePath;
+        if ($path === '' || !is_file($path)) {
+            return null;
+        }
+        if (!is_readable($path)) {
+            return [
+                'count' => null,
+                'oldestAgeSeconds' => null,
+                'status' => 'error',
+                'source' => 'queue_probe',
+                'collectedAtUtc' => null,
+                'error' => 'Queue probe output file is not readable.',
+            ];
+        }
+
+        $raw = @file_get_contents($path);
+        $decoded = is_string($raw) ? json_decode($raw, true) : null;
+        if (!is_array($decoded)) {
+            return [
+                'count' => null,
+                'oldestAgeSeconds' => null,
+                'status' => 'error',
+                'source' => 'queue_probe',
+                'collectedAtUtc' => null,
+                'error' => 'Invalid queue probe JSON payload.',
+            ];
+        }
+
+        $collectedAtUtc = is_string($decoded['collectedAtUtc'] ?? null) ? (string) $decoded['collectedAtUtc'] : null;
+        $ts = $collectedAtUtc !== null ? strtotime($collectedAtUtc) : false;
+        $now = $this->nowUnix();
+        $isStale = $ts === false || ($now - $ts) > $this->config->telemetryStaleSeconds;
+
+        $count = isset($decoded['count']) && is_int($decoded['count']) && $decoded['count'] >= 0 ? (int) $decoded['count'] : null;
+        $oldestAge = isset($decoded['oldestAgeSeconds']) && is_int($decoded['oldestAgeSeconds']) && $decoded['oldestAgeSeconds'] >= 0
+            ? (int) $decoded['oldestAgeSeconds']
+            : null;
+        $rawStatus = (string) ($decoded['status'] ?? 'error');
+
+        if ($rawStatus === 'error') {
+            return [
+                'count' => null,
+                'oldestAgeSeconds' => null,
+                'status' => $isStale ? 'stale' : 'error',
+                'source' => 'queue_probe',
+                'collectedAtUtc' => $collectedAtUtc,
+                'error' => is_string($decoded['error'] ?? null) ? (string) $decoded['error'] : 'Postfix queue probe failed.',
+            ];
+        }
+
+        if ($isStale) {
+            return [
+                'count' => $count,
+                'oldestAgeSeconds' => $oldestAge,
+                'status' => 'stale',
+                'source' => 'queue_probe',
+                'collectedAtUtc' => $collectedAtUtc,
+                'error' => 'Postfix queue probe telemetry is stale.',
+            ];
+        }
+
+        if ($count === null) {
+            return [
+                'count' => null,
+                'oldestAgeSeconds' => null,
+                'status' => 'error',
+                'source' => 'queue_probe',
+                'collectedAtUtc' => $collectedAtUtc,
+                'error' => 'Queue probe output is missing integer count.',
+            ];
+        }
+
+        return [
+            'count' => $count,
+            'oldestAgeSeconds' => $oldestAge,
+            'status' => $count > 0 ? 'queued' : 'empty',
+            'source' => 'queue_probe',
+            'collectedAtUtc' => $collectedAtUtc,
+            'error' => null,
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
      */
     private function readPostfixQueueSummary(): array
     {
+        $fromProbe = $this->readPostfixQueueProbeFile();
+        if ($fromProbe !== null) {
+            return $fromProbe;
+        }
+
         $res = $this->runSafeCommand(['postqueue', '-j']);
         if ($res['exitCode'] !== 0) {
-            return ['count' => null, 'oldestAgeSeconds' => null, 'status' => 'unknown'];
+            return [
+                'count' => null,
+                'oldestAgeSeconds' => null,
+                'status' => 'unknown',
+                'source' => 'unavailable',
+                'collectedAtUtc' => null,
+                'error' => trim($res['stderr']) !== '' ? mb_substr(trim($res['stderr']), 0, 180) : 'Postfix queue telemetry requires lunvex-queue-probe.timer.',
+            ];
         }
 
         $trimmed = trim($res['stdout']);
         if ($trimmed === '') {
-            return ['count' => 0, 'oldestAgeSeconds' => null, 'status' => 'empty'];
+            return [
+                'count' => 0,
+                'oldestAgeSeconds' => null,
+                'status' => 'empty',
+                'source' => 'direct_postqueue',
+                'collectedAtUtc' => gmdate('Y-m-d\TH:i:s\Z', $this->nowUnix()),
+                'error' => null,
+            ];
         }
 
         $count = 0;
@@ -198,17 +507,28 @@ final class SystemCollectorService
             }
         }
 
-        $age = $oldestArrival !== null ? max(0, time() - $oldestArrival) : null;
-        return ['count' => $count, 'oldestAgeSeconds' => $age, 'status' => $count > 0 ? 'queued' : 'empty'];
+        $age = $oldestArrival !== null ? max(0, $this->nowUnix() - $oldestArrival) : null;
+        return [
+            'count' => $count,
+            'oldestAgeSeconds' => $age,
+            'status' => $count > 0 ? 'queued' : 'empty',
+            'source' => 'direct_postqueue',
+            'collectedAtUtc' => gmdate('Y-m-d\TH:i:s\Z', $this->nowUnix()),
+            'error' => null,
+        ];
     }
 
     /**
-     * @return array<string, string>
+     * @return array{services: array<string, string>, postfixUnit: string, postfixSubState: ?string, smtpPort25Listening: ?bool, systemdAvailable: bool}
      */
-    private function probeServiceStates(): array
+    private function probeServiceDetails(): array
     {
         $states = [];
-        $hasSystemctl = $this->runSafeCommand(['systemctl', '--version'])['exitCode'] === 0;
+        $hasSystemctl = ($this->commandRunner !== null || is_dir('/run/systemd/system'))
+            && $this->runSafeCommand(['systemctl', '--version'])['exitCode'] === 0;
+        $postfixUnit = 'postfix@-.service';
+        $postfixSubState = null;
+        $smtpListening = $this->probeLocalSmtpPort25IfAvailable();
 
         foreach ($this->getAllowlistedUnits() as $key => $unit) {
             if ($key === 'mariadb') {
@@ -217,6 +537,13 @@ final class SystemCollectorService
             }
             if ($key === 'rspamd') {
                 $states[$key] = $this->rspamd !== null ? $this->rspamd->probeHealth()['status'] : 'not_configured';
+                continue;
+            }
+            if ($key === 'postfix') {
+                $pf = $this->probePostfixUnit($hasSystemctl, $smtpListening);
+                $states[$key] = $pf['status'];
+                $postfixUnit = $pf['unit'];
+                $postfixSubState = $pf['subState'];
                 continue;
             }
             if (!$hasSystemctl) {
@@ -234,7 +561,98 @@ final class SystemCollectorService
             }
         }
 
-        return $states;
+        return [
+            'services' => $states,
+            'postfixUnit' => $postfixUnit,
+            'postfixSubState' => $postfixSubState,
+            'smtpPort25Listening' => $smtpListening,
+            'systemdAvailable' => $hasSystemctl,
+        ];
+    }
+
+    /**
+     * Checks both postfix@-.service and postfix.service with SubState & optional local SMTP :25 verification
+     * without raising false errors on an absent alternative unit template.
+     *
+     * @return array{status: string, unit: string, subState: ?string}
+     */
+    private function probePostfixUnit(bool $hasSystemctl, ?bool $smtpListening): array
+    {
+        if (!$hasSystemctl) {
+            return ['status' => 'unknown', 'unit' => 'postfix@-.service', 'subState' => null];
+        }
+
+        $fallbackCandidate = null;
+        foreach (['postfix@-.service', 'postfix.service'] as $unit) {
+            $res = $this->runSafeCommand(['systemctl', 'is-active', $unit]);
+            $activeOut = strtolower(trim($res['stdout']));
+
+            $showRes = $this->runSafeCommand(['systemctl', 'show', $unit, '--property=LoadState,ActiveState,SubState', '--no-pager']);
+            $loadState = null;
+            $subState = null;
+            if ($showRes['exitCode'] === 0) {
+                foreach (preg_split('/\R+/', trim($showRes['stdout'])) ?: [] as $line) {
+                    if (str_starts_with($line, 'LoadState=')) {
+                        $loadState = strtolower(trim(substr($line, strlen('LoadState='))));
+                    } elseif (str_starts_with($line, 'SubState=')) {
+                        $subState = strtolower(trim(substr($line, strlen('SubState='))));
+                    }
+                }
+            }
+
+            if ($loadState === 'not-found') {
+                continue;
+            }
+
+            if ($res['exitCode'] === 0 && $activeOut === 'active') {
+                // On Ubuntu, postfix.service is an 'exited' wrapper even if postfix@-.service crashed
+                if ($unit === 'postfix.service' && $subState === 'exited' && $smtpListening === false) {
+                    $fallbackCandidate ??= ['status' => 'degraded', 'unit' => $unit, 'subState' => $subState];
+                    continue;
+                }
+                if ($smtpListening === false && $subState !== null) {
+                    return ['status' => 'degraded', 'unit' => $unit, 'subState' => $subState];
+                }
+                return ['status' => 'active', 'unit' => $unit, 'subState' => $subState];
+            }
+
+            if (in_array($activeOut, ['inactive', 'failed', 'deactivating'], true)) {
+                $fallbackCandidate ??= ['status' => $activeOut, 'unit' => $unit, 'subState' => $subState];
+            }
+        }
+
+        return $fallbackCandidate ?? ['status' => 'unknown', 'unit' => 'postfix@-.service', 'subState' => null];
+    }
+
+    private function probeLocalSmtpPort25IfAvailable(): ?bool
+    {
+        if ($this->smtpProbe !== null) {
+            $res = ($this->smtpProbe)();
+            return is_bool($res) ? $res : null;
+        }
+        // Keep pure commandRunner unit mocks deterministic unless running live host collection
+        if ($this->commandRunner !== null) {
+            return null;
+        }
+        $errno = 0;
+        $errstr = '';
+        $sock = @stream_socket_client('tcp://127.0.0.1:25', $errno, $errstr, 1.0);
+        if (!is_resource($sock)) {
+            return false;
+        }
+        try {
+            stream_set_timeout($sock, 1);
+            $banner = (string) @fgets($sock, 256);
+            @fwrite($sock, "QUIT\r\n");
+            return str_starts_with($banner, '220');
+        } finally {
+            @fclose($sock);
+        }
+    }
+
+    private function nowUnix(): int
+    {
+        return $this->clock !== null ? (int) ($this->clock)() : time();
     }
 
     private function readDbVersion(): ?string

@@ -799,8 +799,14 @@ final class DatabaseWorkflowTest extends TestCase
             'readerWidth' => 'full',
         ]);
         self::assertSame('large', $updatedSettings['fontSize']);
+        self::assertSame('125', $updatedSettings['uiScale']);
         self::assertSame('compact', $updatedSettings['density']);
         self::assertSame('full', $updatedSettings['readerWidth']);
+
+        $scaledSettings = $auth->updateSettings($ownerId, ['uiScale' => '150']);
+        self::assertSame('150', $scaledSettings['uiScale']);
+        self::assertSame('compact', $scaledSettings['density']);
+        $auth->updateSettings($ownerId, ['uiScale' => '100', 'density' => 'comfortable', 'readerWidth' => 'compact']);
 
         // HTML-only OTP delivery with block heading break and bare "Use code" must extract 619402 cleanly
         $addrRepo = new AddressRepository($pdo);
@@ -1058,5 +1064,239 @@ final class DatabaseWorkflowTest extends TestCase
         self::assertNotContains('php8.3-fpm.service', $seenUnits);
         self::assertSame('active', $payload85['services']['phpFpm']);
         self::assertSame('php8.5-fpm.service', $collector85->getSystemSummary()['phpFpmUnit']);
+    }
+
+    public function testBackupCompletenessSafetyAndLegacyProtection(): void
+    {
+        $pdo = $this->pdo;
+        self::assertNotNull($pdo);
+        self::assertFalse((bool) $pdo->getAttribute(PDO::ATTR_EMULATE_PREPARES));
+
+        $storage = new FileStorage($this->config->storagePath, $this->config->maxStorageBytes);
+        $storage->ensureDirectoryStructure();
+        $auth = new OwnerAuthService($pdo, $this->config);
+        $ownerId = $auth->createOrResetOwner('owner', 'StrongPass#2026!');
+
+        $events = new EventLogger($pdo);
+        $audit = new AuditLogService($pdo);
+        $policySvc = new PolicyService($pdo, $this->config, $audit, $events);
+        $policySvc->updateSection($ownerId, PolicyService::SECTION_RETENTION, ['enabledTtlPresets' => ['10m', '1h', '24h', '7d', 'never']], '127.0.0.1');
+        $policySvc->updateSection($ownerId, PolicyService::SECTION_SPAM, ['quarantineThreshold' => 6.0, 'rejectThreshold' => 11.5], '127.0.0.1');
+
+        $spamSvc = new SpamFilterService($pdo);
+        $rule = $spamSvc->createRule([
+            'name' => 'Custom Invoice Phish',
+            'targetField' => 'subject',
+            'matchMode' => 'contains',
+            'pattern' => 'urgent wire',
+            'action' => 'quarantine',
+            'priority' => 10,
+            'isEnabled' => true,
+        ]);
+        $listEntry = $spamSvc->addListEntry('allow', 'domain', 'trusted.example.org', true, 'both', 'Known vendor');
+        self::assertGreaterThan(0, (int) $rule['id']);
+        self::assertSame('trusted.example.org', $listEntry['pattern']);
+
+        $addrRepo = new AddressRepository($pdo);
+        $msgRepo = new MessageRepository($pdo);
+        $delivery = new DeliveryService(
+            $pdo,
+            $this->config,
+            $storage,
+            new MimeParserAdapter(),
+            new HtmlSanitizerService(),
+            new OtpExtractor(),
+            new MessageClassifier(),
+            $policySvc,
+            null,
+            $events,
+            $spamSvc,
+        );
+        $addrRepo->create($ownerId, 'example.test', false, 'archive', TtlPreset::Never, 'https://archive.example.org');
+        $addrRepo->create($ownerId, 'example.test', false, 'tempbox', TtlPreset::OneHour, null);
+
+        // Seed host events/audit logs to verify explicit exclusion policy
+        $events->log(EventLogger::CHANNEL_ADMIN, EventLogger::SEVERITY_INFO, 'TEST_HOST_EVENT', 'Host local event must not be exported');
+        $audit->record($ownerId, 'test.action', 'system', 'local', null, ['k' => 'v'], '127.0.0.1');
+
+        $attBytes = "%PDF-1.4\nSample attachment bytes";
+        $boundary = 'bnd_' . bin2hex(random_bytes(4));
+        $emlPinned = "From: a@trusted.example.org\r\n"
+            . "To: archive@example.test\r\n"
+            . "Subject: Pinned Doc\r\n"
+            . "MIME-Version: 1.0\r\n"
+            . "Content-Type: multipart/mixed; boundary=\"{$boundary}\"\r\n\r\n"
+            . "--{$boundary}\r\n"
+            . "Content-Type: text/plain; charset=UTF-8\r\n\r\n"
+            . "Pinned OTP 123456\r\n"
+            . "--{$boundary}\r\n"
+            . "Content-Type: application/pdf; name=\"doc.pdf\"\r\n"
+            . "Content-Disposition: attachment; filename=\"doc.pdf\"\r\n"
+            . "Content-Transfer-Encoding: base64\r\n\r\n"
+            . chunk_split(base64_encode($attBytes))
+            . "--{$boundary}--\r\n";
+        $emlTemp = "From: b@example.org\r\nTo: tempbox@example.test\r\nSubject: Temp Note\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\nTemporary body\r\n";
+
+        $delPinned = $delivery->deliver('archive@example.test', 'a@trusted.example.org', $emlPinned);
+        self::assertSame(DeliveryService::STATUS_DELIVERED, $delPinned['status']);
+        $msgRepo->setPinned($ownerId, (int) $delPinned['messageId'], true);
+
+        $delTemp = $delivery->deliver('tempbox@example.test', 'b@example.org', $emlTemp);
+        self::assertSame(DeliveryService::STATUS_DELIVERED, $delTemp['status']);
+
+        $pinnedMsg = $msgRepo->getMessage($ownerId, (int) $delPinned['messageId']);
+        self::assertNotNull($pinnedMsg);
+        self::assertCount(1, $pinnedMsg['attachments']);
+        $attStorageKey = (string) $pdo->query('SELECT storage_key FROM message_attachments WHERE message_id = ' . (int) $delPinned['messageId'])->fetchColumn();
+        self::assertNotSame('', $attStorageKey);
+
+        $backupSvc = new BackupService($pdo, $storage);
+
+        // 1. Essential archive includes all 10 required tables & excludes host audit/security logs
+        $essential = $backupSvc->createVerifiedArchive($this->config->backupsPath, 'test-ess-v3', BackupService::MODE_ESSENTIAL);
+        $essInspect = $backupSvc->inspectArchive($essential['archivePath'], true);
+        self::assertTrue($essInspect['completenessVerified']);
+        self::assertTrue($essInspect['bytesIntegrityVerified']);
+        self::assertFalse($essInspect['legacyFormat']);
+        self::assertSame([], $essInspect['missingTables']);
+        self::assertSame([], $essInspect['warnings']);
+        self::assertSame(3, $essInspect['manifestVersion']);
+        self::assertGreaterThanOrEqual(2, $essInspect['counts']['policies']);
+        self::assertSame(1, $essInspect['counts']['spamRules']);
+        self::assertSame(1, $essInspect['counts']['spamListEntries']);
+        self::assertSame(1, $essInspect['counts']['messages']);
+        self::assertSame(1, $essInspect['counts']['attachments']);
+        self::assertArrayHasKey('system_events', $essInspect['policy']['excludedTables'] ?? []);
+        self::assertArrayHasKey('admin_audit_logs', $essInspect['policy']['excludedTables'] ?? []);
+
+        // 2. Full archive captures unpinned messages too + clean wipe restore preserves policies & spam rules
+        $full = $backupSvc->createVerifiedArchive($this->config->backupsPath, 'test-full-v3', BackupService::MODE_FULL);
+        $fullInspect = $backupSvc->inspectArchive($full['archivePath'], true);
+        self::assertTrue($fullInspect['completenessVerified']);
+        self::assertSame(2, $fullInspect['counts']['messages']);
+
+        // Mutate DB after backup and restore full archive with --wipe
+        $pdo->exec('DELETE FROM spam_rules');
+        $pdo->exec('DELETE FROM spam_list_entries');
+        $pdo->exec('DELETE FROM system_policies');
+        $restored = $backupSvc->restoreBackup($full['archivePath'], true);
+        self::assertSame(2, $restored['messages']);
+        self::assertSame(1, $restored['spamRules']);
+        self::assertSame(1, $restored['spamListEntries']);
+        self::assertGreaterThanOrEqual(2, $restored['policies']);
+        self::assertSame(1, (int) $pdo->query("SELECT COUNT(*) FROM spam_rules WHERE pattern = 'urgent wire'")->fetchColumn());
+        self::assertSame(11.5, (float) $policySvc->getEffectivePolicy()['spam']['rejectThreshold']);
+        self::assertSame($attBytes, $storage->readByKey($attStorageKey));
+
+        // 3. Corrupted payload or stray file must fail inspectArchive(..., true)
+        $badBundle = $this->tmpDir . '/corrupt_bundle';
+        $backupSvc->createBackup($badBundle, BackupService::MODE_ESSENTIAL);
+        file_put_contents($badBundle . '/files/stray.txt', 'unexpected');
+        try {
+            $backupSvc->inspectArchive($badBundle, true);
+            self::fail('Expected unmanifested stray file to fail inspection.');
+        } catch (RuntimeException $e) {
+            self::assertStringContainsString('Unmanifested stray file', $e->getMessage());
+        }
+
+        // 4. Legacy v1/v2 incomplete archive: never Verified, --wipe blocked by default, existing policies preserved when --allow-incomplete used
+        $legacyDir = $this->tmpDir . '/legacy_v2_bundle';
+        $backupSvc->createBackup($legacyDir, BackupService::MODE_ESSENTIAL);
+        $legacyManifest = json_decode((string) file_get_contents($legacyDir . '/manifest.json'), true, 512, JSON_THROW_ON_ERROR);
+        unset($legacyManifest['manifestVersion'], $legacyManifest['requiredTables']);
+        $legacyManifest['manifestVersion'] = 2;
+        $legacyManifest['data']['system_policies'] = [];
+        $legacyManifest['data']['spam_rules'] = [];
+        $legacyManifest['data']['spam_list_entries'] = [];
+        file_put_contents($legacyDir . '/manifest.json', json_encode($legacyManifest, JSON_THROW_ON_ERROR));
+
+        $legacyArchive = $this->config->backupsPath . '/local/legacy-v2.tar.gz';
+        $tarPath = $this->tmpDir . '/legacy-v2.tar';
+        $phar = new \PharData($tarPath);
+        $phar->buildFromDirectory($legacyDir);
+        $phar->compress(\Phar::GZ);
+        unset($phar);
+        rename($tarPath . '.gz', $legacyArchive);
+        @unlink($tarPath);
+
+        $legacyInspect = $backupSvc->inspectArchive($legacyArchive, true);
+        self::assertFalse($legacyInspect['completenessVerified']);
+        self::assertTrue($legacyInspect['bytesIntegrityVerified']);
+        self::assertTrue($legacyInspect['legacyFormat']);
+        self::assertSame(['system_policies', 'spam_rules', 'spam_list_entries'], $legacyInspect['legacyUnverifiedTables']);
+
+        // Refuses --wipe by default
+        try {
+            $backupSvc->restoreBackup($legacyArchive, true);
+            self::fail('Expected --wipe on legacy incomplete archive to be refused.');
+        } catch (RuntimeException $e) {
+            self::assertStringContainsString('Refusing --wipe', $e->getMessage());
+        }
+
+        // Coordinator runVerifyJob MUST NOT mark legacy incomplete archive as passed/Verified!
+        $pdo->prepare(
+            "INSERT INTO backup_runs (backup_uid, trigger_type, mode, schedule_tier, local_status, local_rel_path, archive_bytes, archive_sha256, created_at)
+             VALUES ('legacy-v2', 'manual', 'essential', 'manual', 'verified', 'local/legacy-v2.tar.gz', :sz, :sha, UTC_TIMESTAMP())"
+        )->execute([
+            'sz' => filesize($legacyArchive),
+            'sha' => hash_file('sha256', $legacyArchive),
+        ]);
+        $legacyRunId = (int) $pdo->lastInsertId();
+
+        $coordinator = new BackupCoordinator($pdo, $this->config, $storage, $policySvc, $backupSvc, null, $events, $audit);
+        $verifyJobId = $coordinator->enqueueJob(BackupCoordinator::JOB_VERIFY_BACKUP, ['backupId' => $legacyRunId], $ownerId, 1);
+        $processed = $coordinator->processPendingJobs(5);
+        self::assertSame('failed', $processed[0]['status']);
+        self::assertSame('failed', (string) $pdo->query("SELECT verify_status FROM backup_runs WHERE id = {$legacyRunId}")->fetchColumn());
+        self::assertSame($verifyJobId, $processed[0]['jobId']);
+
+        // Dry-run reports completeness=false and restoreDrillTested=false distinctly
+        $dryJobId = $coordinator->enqueueJob(BackupCoordinator::JOB_RESTORE_DRY_RUN, ['backupId' => $legacyRunId], $ownerId, 1);
+        $dryRes = $coordinator->processPendingJobs(5);
+        self::assertSame('succeeded', $dryRes[0]['status']);
+        $dryJson = json_decode((string) $pdo->query("SELECT result_json FROM admin_jobs WHERE id = {$dryJobId}")->fetchColumn(), true);
+        self::assertTrue($dryJson['bytesIntegrityVerified']);
+        self::assertFalse($dryJson['completenessVerified']);
+        self::assertFalse($dryJson['restoreDrillTested']);
+
+        // Preserves existing target policies & anti-spam rules when --allow-incomplete is explicitly specified
+        $allowRes = $backupSvc->restoreBackup($legacyArchive, true, ['allowIncomplete' => true]);
+        self::assertSame(['system_policies', 'spam_rules', 'spam_list_entries'], $allowRes['preservedExistingPolicies']);
+        self::assertSame(1, (int) $pdo->query("SELECT COUNT(*) FROM spam_rules WHERE pattern = 'urgent wire'")->fetchColumn());
+        self::assertSame(1, (int) $pdo->query("SELECT COUNT(*) FROM spam_list_entries WHERE pattern = 'trusted.example.org'")->fetchColumn());
+        self::assertSame(11.5, (float) $policySvc->getEffectivePolicy()['spam']['rejectThreshold']);
+
+        // 5. Collector freshness & unified health consistency (missing/stale telemetry never reports Healthy)
+        $clockTime = time();
+        $staleProbeCollector = new SystemCollectorService(
+            $pdo,
+            $this->config,
+            dirname(__DIR__, 2),
+            null,
+            static fn (array $cmd): array => match ($cmd[1] ?? '') {
+                '--version' => ['exitCode' => 0, 'stdout' => "systemd 255\n", 'stderr' => ''],
+                'is-active' => ['exitCode' => 0, 'stdout' => "active\n", 'stderr' => ''],
+                default => ['exitCode' => 1, 'stdout' => '', 'stderr' => 'unsupported'],
+            },
+            '8.3',
+            static fn (): bool => true,
+            static function () use (&$clockTime): int {
+                return $clockTime;
+            }
+        );
+        $staleProbeCollector->collectAndSave();
+        $freshSum = $staleProbeCollector->getSystemSummary();
+        self::assertTrue($freshSum['collectorAvailable']);
+        self::assertFalse($freshSum['collectorStale']);
+        self::assertSame('healthy', $freshSum['telemetryStatus']);
+
+        // Advance virtual clock beyond TELEMETRY_STALE_SECONDS (300s) -> collectorStale = true, healthStatus != healthy
+        $clockTime += 601;
+        $staleSum = $staleProbeCollector->getSystemSummary();
+        self::assertTrue($staleSum['collectorStale']);
+        self::assertSame('stale', $staleSum['telemetryStatus']);
+        $healthStale = $staleProbeCollector->buildHealthAssessment($staleSum, $policySvc->getEffectivePolicy());
+        self::assertSame('warning', $healthStale['healthStatus']);
+        self::assertNotEmpty($healthStale['warnings']);
     }
 }

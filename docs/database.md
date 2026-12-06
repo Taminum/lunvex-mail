@@ -16,8 +16,14 @@ Migrations live in `migrations/` and are tracked idempotently in `schema_migrati
 | `address_tombstones` | Permanent record of issued/expired/deleted/reserved addresses to prevent random re-issuance |
 | `messages` | Delivered mail bound to `address_id` and `owner_id`, deduplicated per `(address_id, delivery_fingerprint)` |
 | `message_attachments` | Attachment metadata, SHA-256, `storage_key`, `content_id`, and `is_safe_inline_image` flag |
-| `app_settings` | Owner UI/retention preferences (`default_ttl_preset`, sound/desktop notification flags) |
+| `app_settings` | Owner UI/retention preferences (`default_ttl_preset`, `ui_scale`, `density`, `reader_width`, sound/desktop notification flags) |
 | `v_active_postfix_recipients` | Read-only SQL view exposing active, non-expired `full_address` rows for Postfix `RCPT TO` verification |
+
+## Administration, Policy & Operational Tables (`migrations/002..004`)
+
+- **Included in manifest v3 backups:** `system_policies`, `storage_usage_counters`, `spam_list_entries`, `spam_rules`, `backup_runs` (metadata for verified snapshot tracking).
+- **Transient / worker-only:** `storage_reservations` (atomic ingest locks), `backup_jobs`, `collector_snapshots`.
+- **Excluded from application backups by policy:** `system_events` and `admin_audit_logs` (high-volume diagnostic and audit trails rotate independently from application recovery snapshots; preserve separately at OS/DB layer if required).
 
 ## Least-Privilege Database Users
 

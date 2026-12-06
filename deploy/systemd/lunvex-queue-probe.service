@@ -1,0 +1,23 @@
+[Unit]
+Description=Lunvex Mail Postfix queue summary probe (aggregate counts only)
+After=postfix.service postfix@-.service
+
+[Service]
+Type=oneshot
+User=postfix
+Group=lunvex
+SupplementaryGroups=postdrop
+UMask=0027
+RuntimeDirectory=lunvex-mail
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+Environment=LUNVEX_QUEUE_PROBE_PATH=/run/lunvex-mail/postfix-queue.json
+ExecStart=/usr/bin/php /opt/lunvex-mail/app/bin/queue-probe.php --output=/run/lunvex-mail/postfix-queue.json
+Nice=15
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadOnlyPaths=/etc/postfix /opt/lunvex-mail/app
+ReadWritePaths=/var/spool/postfix/public
+InaccessiblePaths=/etc/lunvex-mail /var/lib/lunvex-mail /var/backups/lunvex-mail

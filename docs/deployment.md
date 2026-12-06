@@ -81,22 +81,28 @@ The root domain `@` (`example.test`) remains free for any separate website hoste
 4. Ensure inbound TCP `25`, `80`, `443`, and your SSH port are open in the host firewall, and block outbound TCP `25` at the firewall level as defense-in-depth alongside Postfix `default_transport = error:...`.
 5. Restart services: `sudo systemctl restart php8.3-fpm nginx postfix`.
 
-## 7. Scheduled Cleanup, Collector, Backup Worker, Logs & Restore
+## 7. Scheduled Cleanup, Collector, Queue Probe, Backup Worker, Logs & Restore
 
-Enable the systemd timers and logrotate rules (`lunvex-backup-worker.service` runs strictly as `lunvex-backup` while `lunvex-cleanup` and `lunvex-collector` run as `lunvex`):
+Enable the systemd timers and logrotate rules (`lunvex-backup-worker.service` runs strictly as `lunvex-backup`, `lunvex-queue-probe.service` runs as `postfix:lunvex` with `SupplementaryGroups=postdrop` and `NoNewPrivileges=true` to publish aggregate queue counts without giving PHP-FPM `sudo`, and `lunvex-cleanup` + `lunvex-collector` run as `lunvex`):
 
 ```bash
 sudo cp deploy/systemd/lunvex-cleanup.* /etc/systemd/system/
 sudo cp deploy/systemd/lunvex-backup-worker.* /etc/systemd/system/
 sudo cp deploy/systemd/lunvex-collector.* /etc/systemd/system/
+sudo cp deploy/systemd/lunvex-queue-probe.* /etc/systemd/system/
 sudo cp deploy/logrotate/lunvex-mail /etc/logrotate.d/lunvex-mail
 sudo systemctl daemon-reload
-sudo systemctl enable --now lunvex-cleanup.timer lunvex-backup-worker.timer lunvex-collector.timer
+sudo systemctl enable --now lunvex-cleanup.timer lunvex-backup-worker.timer lunvex-collector.timer lunvex-queue-probe.timer
+```
+
+Ensure committed storage files remain `2750` (directories) / `0640` (files) group-readable by `lunvex-backup` (`staging/` strictly `0700 lunvex:lunvex`):
+```bash
+sudo -u lunvex LUNVEX_ENV_FILE=/etc/lunvex-mail/.env php /opt/lunvex-mail/app/bin/storage-permissions.php --apply --group=lunvex --json
 ```
 
 ### Backups & Retention Composition
-- **Essential backup (`bin/backup.php --mode=essential`, default):** preserves the owner account, domains, addresses, tombstones, settings, and **pinned archive messages + attachments/EMLs**. Transient unpinned temporary mail is intentionally excluded so expired temp mail is not retained indefinitely in backups.
-- **Full snapshot (`bin/backup.php --mode=full`):** includes currently existing unpinned messages in addition to essential data for short-lived maintenance or migration cutovers.
+- **Essential backup (`bin/backup.php --mode=essential`, default):** preserves the owner account, domains, addresses, tombstones, settings, `system_policies`, anti-spam lists/rules, and **pinned archive messages + attachments/EMLs** under manifest **v3**. Transient unpinned temporary mail and volatile `system_events` / `admin_audit_logs` are intentionally excluded.
+- **Full snapshot (`bin/backup.php --mode=full`):** includes currently existing unpinned messages in addition to essential data for short-lived maintenance or migration cutovers (excluding diagnostic/audit logs, which rotate separately).
 - Store backups off-host with restricted permissions (`2750` `lunvex-backup:lunvex` locally + `0700`/`0600` `lunvex-backup:lunvex-backup` encrypted `rclone crypt`), and verify restore periodically into an isolated test database using `bin/restore.php --from=<dir>`.
 
 ## 8. Upgrading Without Data Loss

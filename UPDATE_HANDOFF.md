@@ -1,111 +1,91 @@
-# Lunvex Mail `v1.1.0-rc.2` — VPS Upgrade & Rollback Handoff (`v1.0.0` / `v1.0.0-rc.2` -> `v1.1.0-rc.2`)
+# Lunvex Mail `v1.1.0-rc.3` — VPS Upgrade & Rollback Handoff (`v1.1.0-rc.2` / `v1.0.0` -> `v1.1.0-rc.3`)
 
-This handoff guides an existing clean **`v1.0.0`** (or **`v1.0.0-rc.2`**) production VPS installation through upgrading to **`v1.1.0-rc.2`** while preserving all active/permanent mail addresses, messages, attachments, pinned archive data, tombstones, settings, TLS certificates, Postfix configuration, and co-hosted websites.
+This handoff guides an existing clean **`v1.1.0-rc.2`** (or **`v1.0.0`**) production VPS installation through upgrading to **`v1.1.0-rc.3`** while preserving all active/permanent mail addresses, messages, attachments, pinned archive data, tombstones, settings, policies, anti-spam rules, TLS certificates, Postfix configuration, and co-hosted websites.
 
-> **Do NOT deploy `v1.1.0-rc.1`**. This **`v1.1.0-rc.2`** release incorporates all security, isolation, maintenance-window, systemd-timer, PHP 8.3–8.5, and quota-reconciliation fixes.
+> **Do NOT deploy `v1.1.0-rc.1`**. **`v1.1.0-rc.3`** supersedes `rc.2` cleanly with backup completeness v3, deterministic POSIX storage permissions under Postfix `umask 0077` (`bin/storage-permissions.php`), unprivileged Postfix queue monitoring (`lunvex-queue-probe.{service,timer}`), honest telemetry distinction, and UI/Admin/mobile refinements.
 >
-> **Summary of Critical Changes (`v1.0.0` -> `v1.1.0-rc.2`)**
-> 1. **Explicit Maintenance Window & Ordering:** Stop `postfix`, `lunvex-cleanup.timer`, and `php*-fpm` before schema changes, grant temporary DDL privileges on `lunvex_mail.*` to `lunvex_app`, switch the release symlink and run `bin/migrate.php` (creating `002..004` tables), then **MANDATORILY `REVOKE` DDL from `lunvex_app` and `GRANT` `lunvex_ingest` table rights on the newly created `002..004` tables** before running `preflight --verify-ingest` and resuming `postfix`.
-> 2. **Dedicated Unprivileged `lunvex-backup` OS User & POSIX Isolation:** `lunvex-backup-worker.service` now runs strictly as `lunvex-backup` (`Group=lunvex-backup`, `SupplementaryGroups=lunvex`). `/etc/lunvex-mail/rclone/` (`0700`) and `/etc/lunvex-mail/rclone/rclone.conf` (`0600`) belong exclusively to `lunvex-backup:lunvex-backup`, allowing atomic OAuth token refresh (`temp + rename`) while guaranteeing PHP-FPM (`lunvex`) has zero POSIX access (no shared `lunvex-backup` group on `lunvex`).
-> 3. **Non-Destructive Re-Upgrade Quota Reconciler (`bin/quota-reconcile.php`):** If you ever roll back to `v1.0.0` and later re-upgrade to `v1.1.0-rc.2` after mail arrived or was deleted on `v1.0.0`, run `bin/quota-reconcile.php --purge-all-reservations --json` in the maintenance window to resync counters and clear stale reservations with zero message deletion.
-> 4. **PHP 8.3–8.5 Monitoring:** `SystemCollectorService` automatically detects `php<MAJOR>.<MINOR>-fpm.service` or uses `PHP_FPM_SERVICE` in `.env` (no hardcoded `php8.3-fpm.service`).
+> **Upgrading from `v1.1.0-rc.2` -> `v1.1.0-rc.3` requires NO schema changes** (migrations stay at `001..004`, so no temporary `lunvex_app` DDL grants are needed when coming from `rc.2`). Upgrading directly from `v1.0.0` follows the Section 4.3 maintenance-window DDL grant + mandatory `REVOKE` step.
 
 ---
 
-## 1. Mandatory Pre-Upgrade Backup & State Check
+## 1. Mandatory Pre-Upgrade Snapshot & Temporary Wrapper Audit
 
-Capture a full verified pre-upgrade backup and record the current release symlink (or Git commit) before entering maintenance:
+Inspect the current release symlink, list any temporary hotfix scripts/wrappers introduced during prior triage, and create a pre-upgrade local backup:
 
 ```bash
 readlink -f /opt/lunvex-mail/app
 
-sudo -u lunvex LUNVEX_ENV_FILE=/etc/lunvex-mail/.env \
-  php /opt/lunvex-mail/app/bin/backup.php --mode=full --output=/var/backups/lunvex-mail/pre-v110-rc2-$(date -u +%Y%m%d-%H%M%S)
+# Verify backup cleanly under dedicated worker user
+sudo -u lunvex-backup LUNVEX_ENV_FILE=/etc/lunvex-mail/.env \
+  php /opt/lunvex-mail/app/bin/backup.php --mode=full \
+  --output=/var/backups/lunvex-mail/local/pre-v110-rc3-$(date -u +%Y%m%d-%H%M%S)
 ```
 
-Verify the backup directory exists and contains `manifest.json` + `.sha256` before proceeding.
+> **Audit & Security Logs Exclusion Policy:** Regular `essential` and `full` Lunvex Mail backups archive application configuration (`app_settings`, `system_policies`), `owners`, `mail_domains`, `mail_addresses`, `address_tombstones`, messages/attachments, and anti-spam rules/lists. High-volume diagnostic and audit tables (`system_events`, `admin_audit_logs`) are intentionally **excluded** from application archive bundles so operational logs can rotate independently without inflating backups or stalling disaster recovery. If your host compliance requires immutable archival of historical security/audit rows, schedule separate `mysqldump` or `journalctl` / logrotate retention for `/var/log/lunvex-mail` outside application backups.
 
 ---
 
-## 2. Maintenance Window: Pause Concurrent Writers
+## 2. Maintenance Window: Pause Concurrent Writers & Remove Temporary Workarounds
 
-To eliminate concurrent writes to MariaDB and `/var/lib/lunvex-mail/storage` during schema migration, OS permission transitions, and code cutover, stop incoming mail delivery, cleanup jobs, and workers before touching releases or database grants:
+Stop incoming delivery, cleanup, backup worker, collector, and PHP-FPM briefly before switching code and normalizing POSIX storage permissions:
 
 ```bash
-# 1. Pause cleanup timer/service and incoming Postfix delivery cleanly
-#    (Remote senders receive 4xx / deferred retry naturally during the brief maintenance window.)
-sudo systemctl stop lunvex-cleanup.timer lunvex-cleanup.service
 sudo systemctl stop postfix
-
-# 2. If upgrading from an earlier test RC, also ensure v1.1 worker/collector timers are stopped
+sudo systemctl stop lunvex-cleanup.timer lunvex-cleanup.service
 sudo systemctl stop lunvex-backup-worker.timer lunvex-backup-worker.service 2>/dev/null || true
 sudo systemctl stop lunvex-collector.timer lunvex-collector.service 2>/dev/null || true
-
-# 3. Stop PHP-FPM during schema migration + symlink cutover so v1.0.0 and v1.1.0 code never mix
-#    (Replace php8.3-fpm with php8.5-fpm if running on PHP 8.5.)
-sudo systemctl stop php8.3-fpm
+sudo systemctl stop php8.3-fpm   # or php8.5-fpm if using PHP 8.5
 ```
+
+If any temporary umask/chmod wrapper script or `master.cf` workaround (for example a temporary `chmod`/`chgrp` wrapper around `bin/ingest.php`) was placed on the VPS during `rc.2` triage:
+1. Restore `/etc/postfix/master.cf` to invoke `/usr/bin/php /opt/lunvex-mail/app/bin/ingest.php` directly as `user=lunvex` cleanly.
+2. Remove the temporary wrapper script once verified. (`FileStorage` in `v1.1.0-rc.3` sets `2750`/`0640` explicitly at runtime regardless of Postfix's `umask 0077`!)
 
 ---
 
-## 3. Unpack Release, Create `lunvex-backup`, & Isolate Permissions
-
-Verify SHA-256 and install dependencies into a sibling release directory:
+## 3. Unpack `v1.1.0-rc.3`, Install Dependencies & Verify Isolation
 
 ```bash
-sha256sum -c lunvex-mail-v1.1.0-rc.2.tar.gz.sha256
+sha256sum -c lunvex-mail-v1.1.0-rc.3.tar.gz.sha256
 sudo mkdir -p /opt/lunvex-mail/releases
-sudo tar -xzf lunvex-mail-v1.1.0-rc.2.tar.gz -C /opt/lunvex-mail/releases
+sudo tar -xzf lunvex-mail-v1.1.0-rc.3.tar.gz -C /opt/lunvex-mail/releases
 
-cd /opt/lunvex-mail/releases/lunvex-mail-v1.1.0-rc.2
+cd /opt/lunvex-mail/releases/lunvex-mail-v1.1.0-rc.3
 sudo composer install --no-dev --optimize-autoloader --no-interaction
 composer check-platform-reqs --no-dev
 
-sudo chown -R root:lunvex /opt/lunvex-mail/releases/lunvex-mail-v1.1.0-rc.2
-sudo chmod 0755 /opt/lunvex-mail/releases/lunvex-mail-v1.1.0-rc.2 /opt/lunvex-mail/releases/lunvex-mail-v1.1.0-rc.2/public
-sudo chmod -R a+rX /opt/lunvex-mail/releases/lunvex-mail-v1.1.0-rc.2/public
+sudo chown -R root:lunvex /opt/lunvex-mail/releases/lunvex-mail-v1.1.0-rc.3
+sudo chmod 0755 /opt/lunvex-mail/releases/lunvex-mail-v1.1.0-rc.3 /opt/lunvex-mail/releases/lunvex-mail-v1.1.0-rc.3/public
+sudo chmod -R a+rX /opt/lunvex-mail/releases/lunvex-mail-v1.1.0-rc.3/public
 ```
 
-Create the dedicated unprivileged `lunvex-backup` user and harden backup / rclone directories:
+Verify/ensure OS user isolation (required both for `rc.2 -> rc.3` verification and fresh `v1.0.0 -> rc.3` upgrades):
 
 ```bash
-# Worker reads .env (0640 root:lunvex) and storage (ReadOnlyPaths in systemd) via supplementary group lunvex.
-# NEVER add user 'lunvex' to group 'lunvex-backup'!
+# Ensure lunvex-backup exists and belongs to supplementary group lunvex (NEVER add lunvex to lunvex-backup!)
 sudo useradd --system --home-dir /var/backups/lunvex-mail --shell /usr/sbin/nologin lunvex-backup 2>/dev/null || true
 sudo usermod -aG lunvex lunvex-backup
 
 sudo mkdir -p /var/backups/lunvex-mail/local /var/backups/lunvex-mail/staging /etc/lunvex-mail/rclone
-
-# Shared read-only group access (setgid 2750) for PHP-FPM archive downloads; private 0700 staging & rclone secrets
 sudo chown -R lunvex-backup:lunvex /var/backups/lunvex-mail
 sudo chown -R lunvex-backup:lunvex-backup /var/backups/lunvex-mail/staging /etc/lunvex-mail/rclone
 sudo chmod 2750 /var/backups/lunvex-mail /var/backups/lunvex-mail/local
 sudo chmod 0700 /var/backups/lunvex-mail/staging /etc/lunvex-mail/rclone
-
-# Normalize pre-existing backup subdirectories/archives so PHP-FPM (group lunvex) can read them cleanly
-sudo find /var/backups/lunvex-mail -maxdepth 2 -type d -not -path '/var/backups/lunvex-mail/staging*' -exec chmod 2750 {} +
-sudo find /var/backups/lunvex-mail/local -type f -exec chmod 0640 {} + 2>/dev/null || true
+sudo chmod 0600 /etc/lunvex-mail/rclone/rclone.conf 2>/dev/null || true
 ```
-
-*(Confirm `id -nG lunvex` does **not** include `lunvex-backup`.)*
 
 ---
 
-## 4. Update `.env`, PHP-FPM Pool, and Pre-Cutover MariaDB Grants
+## 4. Environment Configuration & Schema Migration
 
-### 4.1. Update `/etc/lunvex-mail/.env`
+### 4.1. Check `/etc/lunvex-mail/.env`
 
-Keep `APP_SECRET`, DB credentials, `MAIL_PRIMARY_DOMAIN`, and `MAIL_HOST` intact. Add/update the `v1.1.0` keys (note the updated `RCLONE_CONFIG` path and optional `PHP_FPM_SERVICE`):
+Keep `APP_SECRET`, DB credentials, `MAIL_PRIMARY_DOMAIN`, and `MAIL_HOST` intact. Ensure `v1.1.0-rc.3` settings include:
 
 ```ini
-BACKUPS_PATH=/var/backups/lunvex-mail
-STORAGE_QUOTA_CEILING_BYTES=0
-DISK_RESERVE_BYTES=1073741824
-DISK_RESERVE_MIN_BYTES=134217728
-MAIL_MAX_MESSAGE_CEILING_BYTES=104857600
-STORE_RAW_EML=true
-
-# Optional integrations (leave disabled/commented until provisioned)
+BACKUP_GROUP=lunvex
+POSTFIX_QUEUE_PROBE_PATH=/run/lunvex-mail/postfix-queue.json
+TELEMETRY_STALE_SECONDS=300
 # PHP_FPM_SERVICE=php8.3-fpm.service
 # POSTFIX_MESSAGE_SIZE_LIMIT=10485760
 # RCLONE_REMOTE=gdrive-crypt:Lunvex-Mail/backups
@@ -113,178 +93,129 @@ STORE_RAW_EML=true
 # RSPAMD_URL=http://127.0.0.1:11333
 ```
 
-*(Ensure `/etc/lunvex-mail/.env` remains `0640 root:lunvex`, never world-readable and never group `lunvex-backup`.)*
+### 4.2. Switch Symlink & Apply Storage Permissions Repair
 
-### 4.2. Update PHP-FPM `open_basedir`
+```bash
+# Switch release symlink
+sudo ln -sfn /opt/lunvex-mail/releases/lunvex-mail-v1.1.0-rc.3 /opt/lunvex-mail/app
 
-Edit `/etc/php/8.3/fpm/pool.d/lunvex-mail.conf` (or `/etc/php/8.5/fpm/pool.d/lunvex-mail.conf`) so `php_admin_value[open_basedir]` includes `:/var/backups/lunvex-mail`:
-
-```ini
-php_admin_value[open_basedir] = /opt/lunvex-mail:/var/lib/lunvex-mail:/var/backups/lunvex-mail:/var/log/lunvex-mail:/etc/lunvex-mail:/tmp
+# Audit and repair any pre-existing storage permission drift under STORAGE_PATH (keeps staging/ 0700, sets eml/attachments 2750/0640)
+sudo -u lunvex LUNVEX_ENV_FILE=/etc/lunvex-mail/.env \
+  php /opt/lunvex-mail/app/bin/storage-permissions.php --apply --group=lunvex --json
 ```
 
-*(Keep `disable_functions` intact; `php-fpm` stays blocked from `exec`/`shell_exec`/`proc_open`/`mail`, and `/etc/lunvex-mail/rclone` is POSIX-blocked `0700 lunvex-backup:lunvex-backup`.)*
+### 4.3. Database Migration (`rc.2 -> rc.3` vs `v1.0.0 -> rc.3`)
 
-### 4.3. Enable Temporary `lunvex_app` DDL Window (BEFORE Migration)
+- **From `v1.1.0-rc.2`:** No new SQL migrations exist beyond `004`. Verify cleanly under regular CRUD grants (`appliedMigrations: []`):
+  ```bash
+  sudo -u lunvex LUNVEX_ENV_FILE=/etc/lunvex-mail/.env php /opt/lunvex-mail/app/bin/migrate.php
+  ```
+- **From `v1.0.0` (skipped `rc.2`):**
+  1. Ensure PHP-FPM `open_basedir` includes `:/var/backups/lunvex-mail` (`deploy/php-fpm/lunvex-mail.conf.template`).
+  2. Temporarily grant DDL on `lunvex_mail.*` to `lunvex_app`, run `bin/migrate.php`, then **MANDATORILY `REVOKE` DDL from `lunvex_app` and `GRANT` `lunvex_ingest` rights on `002..004` tables**:
+     ```sql
+     GRANT CREATE, ALTER, DROP, INDEX, REFERENCES, CREATE VIEW, SHOW VIEW ON lunvex_mail.* TO 'lunvex_app'@'127.0.0.1';
+     FLUSH PRIVILEGES;
+     ```
+     ```bash
+     sudo -u lunvex LUNVEX_ENV_FILE=/etc/lunvex-mail/.env php /opt/lunvex-mail/app/bin/migrate.php
+     ```
+     ```sql
+     REVOKE CREATE, ALTER, DROP, INDEX, REFERENCES, CREATE VIEW, SHOW VIEW ON lunvex_mail.* FROM 'lunvex_app'@'127.0.0.1';
+     GRANT SELECT, INSERT ON lunvex_mail.messages TO 'lunvex_ingest'@'127.0.0.1';
+     GRANT SELECT ON lunvex_mail.system_policies TO 'lunvex_ingest'@'127.0.0.1';
+     GRANT SELECT, INSERT, UPDATE, DELETE ON lunvex_mail.storage_usage_counters TO 'lunvex_ingest'@'127.0.0.1';
+     GRANT SELECT, INSERT, UPDATE, DELETE ON lunvex_mail.storage_reservations TO 'lunvex_ingest'@'127.0.0.1';
+     GRANT INSERT ON lunvex_mail.system_events TO 'lunvex_ingest'@'127.0.0.1';
+     GRANT SELECT ON lunvex_mail.spam_list_entries TO 'lunvex_ingest'@'127.0.0.1';
+     GRANT SELECT, UPDATE ON lunvex_mail.spam_rules TO 'lunvex_ingest'@'127.0.0.1';
+     FLUSH PRIVILEGES;
+     ```
 
-While `postfix`, cleanup, and PHP-FPM remain paused, grant `lunvex_app` temporary DDL privileges (table-level grants for `lunvex_ingest` follow immediately after `bin/migrate.php` creates the new tables so MariaDB does not reject grants on missing tables with `ERROR 1146`):
+Verify web/ingest readiness before bringing services back online:
 
-```sql
-GRANT CREATE, ALTER, DROP, INDEX, REFERENCES, CREATE VIEW, SHOW VIEW ON lunvex_mail.* TO 'lunvex_app'@'127.0.0.1';
-FLUSH PRIVILEGES;
+```bash
+sudo -u lunvex LUNVEX_ENV_FILE=/etc/lunvex-mail/.env php /opt/lunvex-mail/app/bin/preflight.php --verify-db --verify-ingest --json
+sudo -u lunvex-backup LUNVEX_ENV_FILE=/etc/lunvex-mail/.env php /opt/lunvex-mail/app/bin/preflight.php --verify-worker --json
 ```
+
+*(Only if re-upgrading after an earlier rollback to `v1.0.0`, also run `bin/quota-reconcile.php --purge-all-reservations --json` before starting Postfix.)*
 
 ---
 
-## 5. Cutover, DB Migration, Mandatory DDL `REVOKE`, `lunvex_ingest` Grants & Systemd Timers
+## 5. Install Hardened Systemd Units (Including `lunvex-queue-probe`) & Resume Services
 
-Run these commands inside the paused maintenance window:
-
-```bash
-# 1. Switch release symlink
-sudo ln -sfn /opt/lunvex-mail/releases/lunvex-mail-v1.1.0-rc.2 /opt/lunvex-mail/app
-
-# 2. Apply additive migrations (002, 003, 004)
-sudo -u lunvex LUNVEX_ENV_FILE=/etc/lunvex-mail/.env php /opt/lunvex-mail/app/bin/migrate.php
-```
-
-**MANDATORY:** Immediately revoke the temporary DDL privileges from `lunvex_app`, grant `lunvex_ingest` table privileges on the newly created `002..004` tables (match host `'127.0.0.1'` or `'localhost'`), verify `SHOW GRANTS`, and re-run `bin/migrate.php` to confirm clean zero-DDL operation:
+`v1.1.0-rc.3` adds `lunvex-queue-probe.{service,timer}` (`User=postfix`, `Group=lunvex`, `SupplementaryGroups=postdrop`, `NoNewPrivileges=true`) and updates `lunvex-collector.service` with `-/run/lunvex-mail` read-only access:
 
 ```bash
-sudo mariadb <<'SQL'
-REVOKE CREATE, ALTER, DROP, INDEX, REFERENCES, CREATE VIEW, SHOW VIEW ON lunvex_mail.* FROM 'lunvex_app'@'127.0.0.1';
-
-GRANT SELECT, INSERT ON lunvex_mail.messages TO 'lunvex_ingest'@'127.0.0.1';
-GRANT SELECT ON lunvex_mail.system_policies TO 'lunvex_ingest'@'127.0.0.1';
-GRANT SELECT, INSERT, UPDATE, DELETE ON lunvex_mail.storage_usage_counters TO 'lunvex_ingest'@'127.0.0.1';
-GRANT SELECT, INSERT, UPDATE, DELETE ON lunvex_mail.storage_reservations TO 'lunvex_ingest'@'127.0.0.1';
-GRANT INSERT ON lunvex_mail.system_events TO 'lunvex_ingest'@'127.0.0.1';
-GRANT SELECT ON lunvex_mail.spam_list_entries TO 'lunvex_ingest'@'127.0.0.1';
-GRANT SELECT, UPDATE ON lunvex_mail.spam_rules TO 'lunvex_ingest'@'127.0.0.1';
-
-FLUSH PRIVILEGES;
-SHOW GRANTS FOR 'lunvex_app'@'127.0.0.1';
-SHOW GRANTS FOR 'lunvex_ingest'@'127.0.0.1';
-SQL
-
-# Must succeed with CRUD-only grants now that 002..004 are applied:
-sudo -u lunvex LUNVEX_ENV_FILE=/etc/lunvex-mail/.env php /opt/lunvex-mail/app/bin/migrate.php
-
-# Verify DB schema + ingest grants BEFORE resuming Postfix:
-sudo -u lunvex LUNVEX_ENV_FILE=/etc/lunvex-mail/.env php /opt/lunvex-mail/app/bin/preflight.php --verify-db --verify-ingest --json
-```
-
-**Only if re-upgrading back to `v1.1.0-rc.2` after a previous rollback to `v1.0.0`** (where mail arrived or was deleted under `v1.0.0` without updating `v1.1` quota counters), run the non-destructive quota reconciler before starting Postfix:
-
-```bash
-sudo -u lunvex LUNVEX_ENV_FILE=/etc/lunvex-mail/.env \
-  php /opt/lunvex-mail/app/bin/quota-reconcile.php --purge-all-reservations --json
-```
-
-Install all updated systemd units (`lunvex-cleanup`, `lunvex-backup-worker` running as `lunvex-backup`, and `lunvex-collector`), validate syntax, then bring up PHP-FPM, timers, and Postfix:
-
-```bash
-sudo cp /opt/lunvex-mail/app/deploy/systemd/lunvex-cleanup.service /etc/systemd/system/
-sudo cp /opt/lunvex-mail/app/deploy/systemd/lunvex-cleanup.timer /etc/systemd/system/
-sudo cp /opt/lunvex-mail/app/deploy/systemd/lunvex-backup-worker.service /etc/systemd/system/
-sudo cp /opt/lunvex-mail/app/deploy/systemd/lunvex-backup-worker.timer /etc/systemd/system/
-sudo cp /opt/lunvex-mail/app/deploy/systemd/lunvex-collector.service /etc/systemd/system/
-sudo cp /opt/lunvex-mail/app/deploy/systemd/lunvex-collector.timer /etc/systemd/system/
+sudo cp /opt/lunvex-mail/app/deploy/systemd/lunvex-cleanup.* /etc/systemd/system/
+sudo cp /opt/lunvex-mail/app/deploy/systemd/lunvex-backup-worker.* /etc/systemd/system/
+sudo cp /opt/lunvex-mail/app/deploy/systemd/lunvex-collector.* /etc/systemd/system/
+sudo cp /opt/lunvex-mail/app/deploy/systemd/lunvex-queue-probe.* /etc/systemd/system/
 
 sudo systemctl daemon-reload
-
-# Start PHP-FPM (php8.3-fpm or php8.5-fpm) and Nginx check
 sudo php-fpm8.3 -t && sudo nginx -t
 sudo systemctl start php8.3-fpm
 sudo systemctl reload nginx
-
-# Enable and start all three timers explicitly
-sudo systemctl enable --now lunvex-cleanup.timer lunvex-backup-worker.timer lunvex-collector.timer
-
-# Populate initial host telemetry as unprivileged 'lunvex'
-sudo -u lunvex LUNVEX_ENV_FILE=/etc/lunvex-mail/.env php /opt/lunvex-mail/app/bin/collector.php --json
-
-# Resume Postfix inbound delivery
 sudo systemctl start postfix
 sudo postqueue -f
+
+sudo systemctl enable --now lunvex-cleanup.timer lunvex-backup-worker.timer lunvex-collector.timer lunvex-queue-probe.timer
+
+# Seed immediate queue + host telemetry snapshots so Administration -> System reports fresh live data at once
+sudo systemctl start lunvex-queue-probe.service
+sudo -u lunvex LUNVEX_ENV_FILE=/etc/lunvex-mail/.env php /opt/lunvex-mail/app/bin/collector.php --json
 ```
 
 ---
 
-## 6. Encrypted Google Drive (`rclone crypt`) & Optional Rspamd Setup
-
-1. Follow [docs/backups-rclone.md](docs/backups-rclone.md) to configure `/etc/lunvex-mail/rclone/rclone.conf` (`gdrive-base` + `gdrive-crypt`), enforce `chown -R lunvex-backup:lunvex-backup /etc/lunvex-mail/rclone && chmod 0700 /etc/lunvex-mail/rclone && chmod 0600 /etc/lunvex-mail/rclone/rclone.conf`, set `RCLONE_REMOTE` and `RCLONE_CONFIG=/etc/lunvex-mail/rclone/rclone.conf` in `.env`, **store `crypt` password + `password2` salt offline outside the VPS**, and verify:
-   ```bash
-   # MUST fail with Permission denied under PHP-FPM user 'lunvex':
-   sudo -u lunvex cat /etc/lunvex-mail/rclone/rclone.conf
-
-   # MUST pass under isolated worker user 'lunvex-backup':
-   sudo -u lunvex-backup LUNVEX_ENV_FILE=/etc/lunvex-mail/.env php /opt/lunvex-mail/app/bin/preflight.php --verify-worker --json
-   sudo -u lunvex-backup LUNVEX_ENV_FILE=/etc/lunvex-mail/.env php /opt/lunvex-mail/app/bin/worker.php --test-remote
-   ```
-   Then run an isolated download/decrypt/checksum verification drill before promoting `v1.1.0` stable.
-2. **Optional Rspamd (Redis-free local HTTP boundary):** Enable `RSPAMD_URL=http://127.0.0.1:11333` in `.env` only after configuring local Rspamd and verifying trusted auth headers, starting with quarantine mode enabled and `optInSmtpReject` disabled.
-
----
-
-## 7. Post-Upgrade Verification Checklist
+## 6. Post-Upgrade Verification Checklist (`rc.3`)
 
 ```bash
-# 1. Web/Ingest preflight as 'lunvex' (confirms DB schema, CRUD+ingest roles, storage/logs writable, backups readable)
+# 1. Confirm queue probe JSON exists, is readable by lunvex, and does not grant PHP-FPM any sudo/shell powers
+ls -la /run/lunvex-mail/postfix-queue.json
+sudo -u lunvex cat /run/lunvex-mail/postfix-queue.json
+
+# 2. Confirm staging remains private (0700) and committed mail remains 2750/0640 zero-drift
 sudo -u lunvex LUNVEX_ENV_FILE=/etc/lunvex-mail/.env \
-  php /opt/lunvex-mail/app/bin/preflight.php --verify-db --verify-ingest --json
+  php /opt/lunvex-mail/app/bin/storage-permissions.php --check --group=lunvex --json
 
-# 2. Worker preflight & essential snapshot as 'lunvex-backup'
-sudo -u lunvex-backup LUNVEX_ENV_FILE=/etc/lunvex-mail/.env \
-  php /opt/lunvex-mail/app/bin/preflight.php --verify-worker --json
-
+# 3. Create a fresh v3 essential backup under lunvex-backup and verify manifest completeness
 sudo -u lunvex-backup LUNVEX_ENV_FILE=/etc/lunvex-mail/.env \
   php /opt/lunvex-mail/app/bin/worker.php --run-now --mode=essential
 
-# 3. Verify all services, timers, and Postfix queue
-sudo systemctl status nginx php8.3-fpm mariadb postfix lunvex-cleanup.timer lunvex-backup-worker.timer lunvex-collector.timer
+# 4. Confirm active timers and Postfix unit (check actual systemd output on VPS!)
+sudo systemctl status nginx php8.3-fpm mariadb postfix lunvex-queue-probe.timer lunvex-collector.timer lunvex-backup-worker.timer lunvex-cleanup.timer
 postqueue -p
 ```
 
-Live browser & external MX checks:
-1. Hard-reload `https://<MAIL_WEB_HOST>/` (confirm `v1.1.0-rc.2` cache-busting `?v=...` URLs, `lunvex-shell-v1.1.0-rc.2` service worker, existing addresses/pinned mail preserved, strict locale timestamps).
-2. Inspect **Administration -> Overview** (confirm balanced 2-column layout with `Effective mail limits` beside `Service & queue health`, reporting your exact active `php8.3-fpm.service` / `php8.5-fpm.service` unit).
-3. Send a real external email from an outside mail provider -> verify live delivery, OTP extraction, and `Administration -> Storage` / `Backups` download as owner.
+Browser checks (`https://<MAIL_WEB_HOST>/`):
+1. Hard-reload (`Ctrl+Shift+R`) -> confirm `v1.1.0-rc.3` asset version cache-busting, `lunvex-shell-v1.1.0-rc.3` service worker, dark graphite theme, single-row reader toolbar with `…` secondary menu, `View` dropdown, compact Category filter dropdown, and working `Interface scale` (`90%–150%`).
+2. Check **Administration -> Overview** and **System** -> confirm active systemd services/timers, `Postfix` queue status (`Empty`, `Oldest queued age: Not applicable` when `0`), and zero false `Unknown` warnings when collector + queue-probe timers are active.
+3. Check **Administration -> Backups** -> newly created `rc.3` snapshots show `Completeness: Complete (v3)` (`completenessVerified: true`), while older pre-`v3` snapshots are never mislabeled `Verified` and stay blocked from default `--wipe`.
+4. Send a real external email from an external domain -> confirm immediate SMTP delivery (`0640` file permissions), UI display, OTP extraction, and attachment download.
 
 ---
 
-## 8. Safe Rollback Procedure (`v1.1.0-rc.2` -> `v1.0.0`) & Re-Upgrade Path
+## 7. Safe Rollback Procedure (`v1.1.0-rc.3` -> `v1.1.0-rc.2` or `v1.0.0`)
 
-Because migrations `002..004` are **additive**, rolling back application code preserves all addresses, pinned archives, and incoming messages received after the upgrade:
+Because `v1.1.0-rc.3` introduces zero breaking DB changes (`001..004` schema unchanged), rolling back to **`v1.1.0-rc.2`** (or `v1.0.0`) preserves all mailboxes, mail files, pins, policies, and anti-spam rules:
 
 ```bash
-# 1. Disable and stop all v1.1.0 workers/timers plus pause cleanup/Postfix briefly
-sudo systemctl disable --now lunvex-backup-worker.timer lunvex-collector.timer
-sudo systemctl stop lunvex-backup-worker.service lunvex-collector.service 2>/dev/null || true
-sudo systemctl stop lunvex-cleanup.timer lunvex-cleanup.service postfix php8.3-fpm
+# 1. Pause Postfix and timers briefly during symlink switch
+sudo systemctl stop postfix lunvex-queue-probe.timer lunvex-collector.timer lunvex-backup-worker.timer lunvex-cleanup.timer
+sudo systemctl stop php8.3-fpm
 
-# 2. Switch symlink back to the previous v1.0.0 release recorded in Step 1
-sudo ln -sfn /opt/lunvex-mail/releases/<previous-v1.0.0-release> /opt/lunvex-mail/app
+# 2. Switch release symlink back to previous v1.1.0-rc.2 (or v1.0.0) release directory
+sudo ln -sfn /opt/lunvex-mail/releases/<previous-release> /opt/lunvex-mail/app
 
-# 3. Restore v1.0.0 cleanup unit if needed and allow lunvex manual backups under v1.0.0
-sudo cp /opt/lunvex-mail/app/deploy/systemd/lunvex-cleanup.* /etc/systemd/system/
+# 3. If rolling back to v1.1.0-rc.2: re-sync units from rc.2 & start services
+sudo cp /opt/lunvex-mail/app/deploy/systemd/lunvex-collector.service /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo chown -R lunvex:lunvex /var/backups/lunvex-mail
-
-# 4. Restart v1.0.0 services cleanly
 sudo systemctl start php8.3-fpm
-sudo systemctl enable --now lunvex-cleanup.timer
+sudo systemctl reload nginx
+sudo systemctl enable --now lunvex-cleanup.timer lunvex-backup-worker.timer lunvex-collector.timer
 sudo systemctl start postfix
 ```
 
-**CRITICAL — When Later Re-Upgrading Back to `v1.1.0-rc.2`:**
-Because `v1.0.0` ignores `storage_usage_counters` and `storage_reservations` when receiving or deleting mail, those counters drift while rolled back to `v1.0.0`. During the subsequent re-upgrade maintenance window (with `postfix` and `lunvex-cleanup.timer` stopped, right after switching `/opt/lunvex-mail/app` back to `v1.1.0-rc.2`), run:
-
-```bash
-sudo -u lunvex LUNVEX_ENV_FILE=/etc/lunvex-mail/.env \
-  php /opt/lunvex-mail/app/bin/quota-reconcile.php --purge-all-reservations --json
-```
-
-This recalculates `committed_bytes` from actual files on disk and clears hanging reservations with **zero** message/attachment deletions (`deletedMessages: 0`), before re-enabling `lunvex-backup-worker.timer`, `lunvex-collector.timer`, and `postfix`.
-
-**Never** run `bin/restore.php --wipe` from a pre-upgrade archive unless catastrophic DB corruption occurred.
+*(If rolling back all the way to `v1.0.0`, also disable `lunvex-backup-worker.timer`/`lunvex-collector.timer` and re-run `quota-reconcile.php --purge-all-reservations --json` when later re-upgrading to `v1.1.0`.)*

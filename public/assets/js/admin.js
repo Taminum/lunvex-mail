@@ -1,7 +1,7 @@
 /* Administration Console Workspace UI renderer for Lunvex Mail */
 
 import { t } from '/assets/js/i18n.js';
-import { escapeHtml, formatBytes, formatLocalDateTime, iconSvg } from '/assets/js/ui.js';
+import { escapeHtml, formatBytes, formatDurationHuman, formatLocalDateTime, formatUtcDateTime, iconSvg } from '/assets/js/ui.js';
 
 export const ADMIN_TABS = [
     { id: 'overview', icon: 'inbox' },
@@ -108,13 +108,25 @@ function renderOverviewTab(state) {
             ? 'is-warning'
             : 'is-ok';
 
+    const healthState = ov.healthStatus || ((ov.warnings || []).length > 0 ? 'warning' : 'healthy');
+    const healthDetail = ov.healthDetail || healthState;
+    const healthBadgeCls = healthState === 'critical' ? 'is-danger' : healthState === 'warning' ? 'is-warning' : 'is-ok';
+    const healthLabel = healthDetail === 'critical'
+        ? t('admin.overview.healthCritical')
+        : healthDetail === 'telemetry_unavailable'
+            ? t('admin.overview.healthTelemetryUnavailable')
+            : healthDetail === 'partial_telemetry'
+                ? t('admin.overview.healthPartialTelemetry')
+                : healthState === 'warning'
+                    ? t('admin.overview.healthWarning')
+                    : t('admin.overview.healthHealthy');
+
     return `
         <div class="admin-stack">
             <div class="admin-overview-top">
                 <section class="admin-card">
                     <div class="admin-card-head">
                         <h2 class="admin-card-title">${escapeHtml(t('admin.overview.addressesTitle'))}</h2>
-                        <span class="domain-chip">${escapeHtml(state.primaryDomain)}</span>
                     </div>
                     <div class="admin-stat-grid">
                         <div class="admin-stat">
@@ -195,6 +207,7 @@ function renderOverviewTab(state) {
                 <section class="admin-card">
                     <div class="admin-card-head">
                         <h2 class="admin-card-title">${escapeHtml(t('admin.overview.servicesTitle'))}</h2>
+                        <span class="admin-badge ${healthBadgeCls}">${escapeHtml(healthLabel)}</span>
                     </div>
                     <div class="admin-service-grid">
                         ${renderServiceChips(ov.system?.services || {})}
@@ -209,7 +222,7 @@ function renderOverviewTab(state) {
                 </div>
                 ${(ov.warnings || []).length === 0
                     ? `<p class="field-hint" style="margin:0;">${escapeHtml(t('admin.overview.noWarnings'))}</p>`
-                    : `<div class="admin-form" style="gap:8px;">
+                    : `<div class="admin-stack" style="gap:8px;">
                         ${(ov.warnings || []).map((w) => `<div class="reader-notice is-warning" style="margin:0;">${iconSvg('shield-alert', 'icon-sm')}<span>${escapeHtml(w)}</span></div>`).join('')}
                        </div>`}
             </section>
@@ -577,7 +590,12 @@ function renderBackupsTab(state) {
                         </div>
                         <div class="form-field">
                             <label class="form-label" for="admin-bk-daily-hour">${escapeHtml(t('admin.backups.dailyHourLabel'))}</label>
-                            <input type="number" id="admin-bk-daily-hour" class="text-input" min="0" max="23" value="${Number(pol.dailyHour ?? 3)}" required>
+                            <select id="admin-bk-daily-hour" class="select-input">
+                                ${Array.from({ length: 24 }, (_, h) => {
+                                    const label = `${String(h).padStart(2, '0')}:00`;
+                                    return `<option value="${h}" ${Number(pol.dailyHour ?? 3) === h ? 'selected' : ''}>${escapeHtml(label)}</option>`;
+                                }).join('')}
+                            </select>
                         </div>
                     </div>
                     <div class="admin-form-row">
@@ -590,7 +608,9 @@ function renderBackupsTab(state) {
                         </div>
                         <div class="form-field">
                             <label class="form-label" for="admin-bk-weekly-day">${escapeHtml(t('admin.backups.weeklyDayLabel'))}</label>
-                            <input type="number" id="admin-bk-weekly-day" class="text-input" min="0" max="6" value="${Number(pol.weeklyDay ?? 0)}" required>
+                            <select id="admin-bk-weekly-day" class="select-input">
+                                ${[0, 1, 2, 3, 4, 5, 6].map((d) => `<option value="${d}" ${Number(pol.weeklyDay ?? 0) === d ? 'selected' : ''}>${escapeHtml(t('admin.backups.weekdays.' + d))}</option>`).join('')}
+                            </select>
                         </div>
                     </div>
                     <div class="admin-form-row">
@@ -708,7 +728,8 @@ function renderAntispamTab(state) {
     const rules = as.rules || [];
     const testRes = state.adminData?.spamTestResult;
 
-    const rspamdClass = rspamd.status === 'connected' ? 'is-ok' : rspamd.status === 'not_configured' ? 'is-warning' : 'is-danger';
+    const rspamdClass = serviceBadgeClass(rspamd.status || 'not_configured');
+    const rspamdLabel = t('admin.system.status' + capitalize(rspamd.status || 'not_configured'));
 
     return `
         <div class="admin-stack">
@@ -716,7 +737,7 @@ function renderAntispamTab(state) {
                 <section class="admin-card">
                     <div class="admin-card-head">
                         <h2 class="admin-card-title">${escapeHtml(t('admin.antispam.statusTitle'))}</h2>
-                        <span class="admin-badge ${rspamdClass}">${escapeHtml(rspamd.status || 'not_configured')}</span>
+                        <span class="admin-badge ${rspamdClass}">${escapeHtml(rspamdLabel)}</span>
                     </div>
                     <p class="field-hint">${escapeHtml(t('admin.antispam.precedenceHint'))}</p>
                     <form id="admin-spam-form" class="admin-form" style="margin-top:10px;">
@@ -912,7 +933,7 @@ function renderRetentionTab(state) {
                                 .map(
                                     (p) => `<label class="admin-checkbox-row" style="border:1px solid var(--border); padding:4px 8px; border-radius:6px;">
                                         <input type="checkbox" class="ret-ttl-checkbox" value="${p}" ${enabledTtls.includes(p) ? 'checked' : ''}>
-                                        <span>${escapeHtml(p)}</span>
+                                        <span>${escapeHtml(t('ttl.' + p))}</span>
                                     </label>`
                                 )
                                 .join('')}
@@ -987,12 +1008,18 @@ function serviceBadgeClass(status) {
     switch (status) {
         case 'active':
         case 'ok':
+        case 'connected':
+        case 'empty':
             return 'is-ok';
         case 'warning':
+        case 'degraded':
+        case 'stale':
+        case 'queued':
             return 'is-warning';
         case 'failed':
         case 'inactive':
         case 'unavailable':
+        case 'error':
             return 'is-danger';
         default:
             return 'is-muted';
@@ -1000,18 +1027,20 @@ function serviceBadgeClass(status) {
 }
 
 function renderServiceChips(services) {
-    const labels = [
-        ['nginx', 'Nginx'],
-        ['phpFpm', 'PHP-FPM'],
-        ['postfix', 'Postfix'],
-        ['mariadb', 'MariaDB'],
-        ['cleanupTimer', 'Cleanup timer'],
-        ['backupWorkerTimer', 'Backup worker timer'],
-        ['rspamd', 'Rspamd'],
+    const keys = [
+        'nginx',
+        'phpFpm',
+        'postfix',
+        'mariadb',
+        'cleanupTimer',
+        'backupWorkerTimer',
+        'queueProbeTimer',
+        'rspamd',
     ];
-    return labels
-        .map(([key, label]) => {
+    return keys
+        .map((key) => {
             const st = String(services?.[key] || 'unknown');
+            const label = t('admin.system.serviceNames.' + key);
             const badgeText = t('admin.system.status' + capitalize(st));
             return `
                 <div class="admin-service-row">
@@ -1034,43 +1063,79 @@ function renderSystemTab(state) {
     const queueCountText = q.count !== null && q.count !== undefined
         ? String(q.count)
         : t('admin.system.statusUnknown');
-    const queueAgeText = q.oldestAgeSeconds !== null && q.oldestAgeSeconds !== undefined
-        ? `${q.oldestAgeSeconds}s`
-        : t('admin.system.statusUnknown');
+    const queueAgeText = q.status === 'empty'
+        ? t('admin.system.notApplicable')
+        : q.oldestAgeSeconds !== null && q.oldestAgeSeconds !== undefined
+            ? formatDurationHuman(q.oldestAgeSeconds)
+            : t('admin.system.statusUnknown');
+    const isPartialTelemetry = sys.collectorAvailable && !sys.collectorStale && sys.systemdAvailable === false;
+    const collectorBadgeClass = sys.collectorAvailable && !sys.collectorStale && sys.systemdAvailable !== false ? 'is-ok' : 'is-warning';
+    const collectorBadgeLabel = !sys.collectorAvailable
+        ? t('admin.system.statusUnknown')
+        : sys.collectorStale
+            ? t('admin.system.collectorStale')
+            : isPartialTelemetry
+                ? t('admin.system.collectorPartial')
+                : t('admin.system.collectorFresh');
+    const smtpStatusText = sys.smtpPort25Listening === true
+        ? t('admin.system.smtpListening')
+        : sys.smtpPort25Listening === false
+            ? t('admin.system.smtpNotListening')
+            : t('admin.system.statusUnknown');
 
     return `
-        <div class="admin-grid">
-            <section class="admin-card">
-                <div class="admin-card-head">
-                    <h2 class="admin-card-title">${escapeHtml(t('admin.system.runtimeTitle'))}</h2>
-                    <span class="admin-badge ${sys.collectorAvailable ? 'is-ok' : 'is-warning'}">
-                        ${escapeHtml(sys.collectorAvailable ? t('admin.system.collectorFresh') : t('admin.system.statusUnknown'))}
-                    </span>
-                </div>
-                ${!sys.collectorAvailable ? `<p class="field-hint" style="margin:0 0 10px;">${escapeHtml(t('admin.system.collectorMissing'))}</p>` : ''}
-                <div class="admin-kv-list">
-                    <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.appVersion'))}</span><strong>v${escapeHtml(sys.version || '1.1.0')}</strong></div>
-                    <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.gitCommit'))}</span><strong class="meta-mono">${escapeHtml(sys.gitCommit || '—')}</strong></div>
-                    <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.phpVersion'))}</span><strong class="meta-mono">${escapeHtml(sys.phpVersion || '—')}${sys.phpFpmUnit ? ` (${escapeHtml(sys.phpFpmUnit)})` : ''}</strong></div>
-                    <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.dbVersion'))}</span><strong class="meta-mono">${escapeHtml(sys.dbVersion || t('admin.system.statusUnknown'))}</strong></div>
-                    <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.dbSize'))}</span><strong>${sys.dbSizeBytes !== null && sys.dbSizeBytes !== undefined ? escapeHtml(formatBytes(sys.dbSizeBytes)) : escapeHtml(t('admin.system.statusUnknown'))}</strong></div>
-                    <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.collectedAt'))}</span><strong>${sys.collectedAtUtc ? escapeHtml(formatLocalDateTime(sys.collectedAtUtc)) : escapeHtml(t('admin.overview.noneYet'))}</strong></div>
-                </div>
-            </section>
+        <div class="admin-stack">
+            <div class="admin-overview-top">
+                <section class="admin-card">
+                    <div class="admin-card-head">
+                        <h2 class="admin-card-title">${escapeHtml(t('admin.system.runtimeTitle'))}</h2>
+                        <span class="admin-badge ${collectorBadgeClass}">
+                            ${escapeHtml(collectorBadgeLabel)}
+                        </span>
+                    </div>
+                    ${!sys.collectorAvailable ? `<p class="field-hint" style="margin:0 0 10px;">${escapeHtml(t('admin.system.collectorMissing'))}</p>` : ''}
+                    ${sys.collectorStale ? `<p class="field-hint" style="margin:0 0 10px; color:var(--status-warning);">${escapeHtml(t('admin.system.collectorStale'))}</p>` : ''}
+                    ${isPartialTelemetry ? `<p class="field-hint" style="margin:0 0 10px;">${escapeHtml(t('admin.system.collectorSystemdUnavailable'))}</p>` : ''}
+                    <div class="admin-kv-list">
+                        <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.appVersion'))}</span><strong>v${escapeHtml(sys.version || '1.1.0')}</strong></div>
+                        <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.gitCommit'))}</span><strong class="meta-mono">${escapeHtml(sys.gitCommit || '—')}</strong></div>
+                        <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.phpVersion'))}</span><strong class="meta-mono">${escapeHtml(sys.phpVersion || '—')}${sys.phpFpmUnit ? ` (${escapeHtml(sys.phpFpmUnit)})` : ''}</strong></div>
+                        <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.dbVersion'))}</span><strong class="meta-mono">${escapeHtml(sys.dbVersion || t('admin.system.statusUnknown'))}</strong></div>
+                        <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.dbSize'))}</span><strong>${sys.dbSizeBytes !== null && sys.dbSizeBytes !== undefined ? escapeHtml(formatBytes(sys.dbSizeBytes)) : escapeHtml(t('admin.system.statusUnknown'))}</strong></div>
+                        <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.collectedAt'))}</span><strong>${sys.collectedAtUtc ? escapeHtml(formatLocalDateTime(sys.collectedAtUtc)) : escapeHtml(t('admin.overview.noneYet'))}</strong></div>
+                    </div>
+                </section>
+
+                <section class="admin-card">
+                    <div class="admin-card-head">
+                        <h2 class="admin-card-title">${escapeHtml(t('admin.system.postfixTitle'))}</h2>
+                        <span class="admin-badge ${serviceBadgeClass(q.status || 'unknown')}">${escapeHtml(t('admin.system.status' + capitalize(q.status || 'unknown')))}</span>
+                    </div>
+                    <div class="admin-kv-list">
+                        <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.postfixUnit'))}</span><strong class="meta-mono">${escapeHtml(sys.postfixUnit || 'postfix@-.service')}${sys.postfixSubState ? ` (${escapeHtml(sys.postfixSubState)})` : ''}</strong></div>
+                        <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.smtpListener'))}</span><strong>${escapeHtml(smtpStatusText)}</strong></div>
+                        <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.postfixLimit'))}</span><strong>${sys.postfixMessageSizeLimitBytes ? escapeHtml(formatBytes(sys.postfixMessageSizeLimitBytes)) : escapeHtml(t('admin.system.statusUnknown'))}</strong></div>
+                        <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.postfixQueueCount'))}</span><strong>${escapeHtml(queueCountText)}</strong></div>
+                        <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.postfixQueueAge'))}</span><strong>${escapeHtml(queueAgeText)}</strong></div>
+                    </div>
+                    ${q.error ? `<div class="reader-notice is-warning" style="margin-top:10px; border-radius:6px;">${iconSvg('shield-alert', 'icon-sm')}<span>${escapeHtml(q.error)}</span></div>` : ''}
+                </section>
+
+                <section class="admin-card">
+                    <div class="admin-card-head">
+                        <h2 class="admin-card-title">${escapeHtml(t('admin.system.pathsTitle'))}</h2>
+                    </div>
+                    <div class="admin-kv-list">
+                        <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.storagePath'))}</span><code class="meta-mono">${escapeHtml(paths.storagePath || '—')}</code></div>
+                        <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.backupsPath'))}</span><code class="meta-mono">${escapeHtml(paths.backupsPath || '—')}</code></div>
+                        <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.logPath'))}</span><code class="meta-mono">${escapeHtml(paths.logPath || '—')}</code></div>
+                        <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.rcloneConfigured'))}</span><strong>${escapeHtml(paths.rcloneConfigured ? t('admin.system.configured') : t('admin.system.notConfigured'))}</strong></div>
+                        <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.rspamdConfigured'))}</span><strong>${escapeHtml(paths.rspamdConfigured ? t('admin.system.configured') : t('admin.system.notConfigured'))}</strong></div>
+                    </div>
+                </section>
+            </div>
 
             <section class="admin-card">
-                <div class="admin-card-head">
-                    <h2 class="admin-card-title">${escapeHtml(t('admin.system.postfixTitle'))}</h2>
-                    <span class="admin-badge ${serviceBadgeClass(q.status || 'unknown')}">${escapeHtml(t('admin.system.status' + capitalize(q.status || 'unknown')))}</span>
-                </div>
-                <div class="admin-kv-list">
-                    <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.postfixLimit'))}</span><strong>${sys.postfixMessageSizeLimitBytes ? escapeHtml(formatBytes(sys.postfixMessageSizeLimitBytes)) : escapeHtml(t('admin.system.statusUnknown'))}</strong></div>
-                    <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.postfixQueueCount'))}</span><strong>${escapeHtml(queueCountText)}</strong></div>
-                    <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.postfixQueueAge'))}</span><strong>${escapeHtml(queueAgeText)}</strong></div>
-                </div>
-            </section>
-
-            <section class="admin-card" style="grid-column: 1 / -1;">
                 <div class="admin-card-head">
                     <h2 class="admin-card-title">${escapeHtml(t('admin.system.servicesTitle'))}</h2>
                 </div>
@@ -1079,18 +1144,16 @@ function renderSystemTab(state) {
                 </div>
             </section>
 
-            <section class="admin-card" style="grid-column: 1 / -1;">
+            ${Array.isArray(sys.warnings) && sys.warnings.length > 0 ? `
+            <section class="admin-card">
                 <div class="admin-card-head">
-                    <h2 class="admin-card-title">${escapeHtml(t('admin.system.pathsTitle'))}</h2>
+                    <h2 class="admin-card-title">${escapeHtml(t('admin.overview.warningsTitle'))}</h2>
+                    <span class="admin-badge is-warning">${sys.warnings.length}</span>
                 </div>
-                <div class="admin-kv-list">
-                    <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.storagePath'))}</span><code class="meta-mono">${escapeHtml(paths.storagePath || '—')}</code></div>
-                    <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.backupsPath'))}</span><code class="meta-mono">${escapeHtml(paths.backupsPath || '—')}</code></div>
-                    <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.logPath'))}</span><code class="meta-mono">${escapeHtml(paths.logPath || '—')}</code></div>
-                    <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.rcloneConfigured'))}</span><strong>${paths.rcloneConfigured ? 'Configured' : 'Not configured'}</strong></div>
-                    <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.rspamdConfigured'))}</span><strong>${paths.rspamdConfigured ? 'Configured' : 'Not configured'}</strong></div>
+                <div class="admin-stack" style="gap:8px;">
+                    ${sys.warnings.map((w) => `<div class="reader-notice is-warning" style="margin:0;">${iconSvg('shield-alert', 'icon-sm')}<span>${escapeHtml(w)}</span></div>`).join('')}
                 </div>
-            </section>
+            </section>` : ''}
         </div>
     `;
 }
@@ -1111,7 +1174,7 @@ function renderLogsSecurityTab(state) {
     const evPage = Math.max(1, Number(eventsData.page || 1));
     const audPage = Math.max(1, Number(auditData.page || 1));
 
-    const channels = ['all', 'auth', 'mail', 'backup', 'cleanup', 'antispam', 'policy', 'system'];
+    const channels = ['all', 'ingest', 'auth', 'backup', 'cleanup', 'spam', 'admin'];
     const severities = ['all', 'info', 'warning', 'error'];
 
     return `
@@ -1122,9 +1185,9 @@ function renderLogsSecurityTab(state) {
                     <span class="domain-chip">${escapeHtml(t('admin.logs.authEpoch'))}: ${Number(sec.authEpoch || 1)}</span>
                 </div>
                 <div class="admin-kv-list" style="margin-bottom:14px;">
-                    <div class="admin-kv-row"><span>${escapeHtml(t('admin.logs.sessionTtl'))}</span><strong>${Number(sec.sessionTtlSeconds || 0)}s</strong></div>
+                    <div class="admin-kv-row"><span>${escapeHtml(t('admin.logs.sessionTtl'))}</span><strong>${escapeHtml(formatDurationHuman(sec.sessionTtlSeconds || 0))}</strong></div>
                     <div class="admin-kv-row"><span>${escapeHtml(t('admin.logs.loginAttempts'))}</span><strong>${Number(sec.loginMaxAttempts || 0)}</strong></div>
-                    <div class="admin-kv-row"><span>${escapeHtml(t('admin.logs.lockoutDuration'))}</span><strong>${Number(sec.loginLockoutSeconds || 0)}s</strong></div>
+                    <div class="admin-kv-row"><span>${escapeHtml(t('admin.logs.lockoutDuration'))}</span><strong>${escapeHtml(formatDurationHuman(sec.loginLockoutSeconds || 0))}</strong></div>
                 </div>
                 <form id="admin-revoke-sessions-form" class="admin-form">
                     <div class="admin-form-row">
@@ -1182,7 +1245,7 @@ function renderLogsSecurityTab(state) {
                                     const sevCls = ev.severity === 'error' ? 'is-danger' : ev.severity === 'warning' ? 'is-warning' : 'is-muted';
                                     return `
                                         <tr>
-                                            <td class="meta-mono" style="white-space:nowrap;">${escapeHtml(formatLocalDateTime(ev.createdAtUtc))}</td>
+                                            <td class="meta-mono" style="white-space:nowrap;">${escapeHtml(formatUtcDateTime(ev.createdAtUtc))}</td>
                                             <td><span class="domain-chip">${escapeHtml(ev.channel)}</span></td>
                                             <td><span class="admin-badge ${sevCls}">${escapeHtml(ev.severity)}</span></td>
                                             <td class="meta-mono">${escapeHtml(ev.eventCode)}</td>
@@ -1226,7 +1289,7 @@ function renderLogsSecurityTab(state) {
                             <tbody>
                                 ${(auditData.items || []).map((log) => `
                                     <tr>
-                                        <td class="meta-mono" style="white-space:nowrap;">${escapeHtml(formatLocalDateTime(log.createdAtUtc))}</td>
+                                        <td class="meta-mono" style="white-space:nowrap;">${escapeHtml(formatUtcDateTime(log.createdAtUtc))}</td>
                                         <td>${escapeHtml(log.actor || 'system')}</td>
                                         <td class="meta-mono">${escapeHtml(log.action)}</td>
                                         <td class="meta-mono">${escapeHtml(log.targetType)}${log.targetId ? ':' + escapeHtml(log.targetId) : ''}</td>

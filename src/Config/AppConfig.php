@@ -55,6 +55,8 @@ final readonly class AppConfig
         public ?string $rcloneConfigPath = null,
         public ?string $rspamdUrl = null,
         public ?string $phpFpmService = null,
+        public string $postfixQueueProbePath = '/run/lunvex-mail/postfix-queue.json',
+        public int $telemetryStaleSeconds = 300,
     ) {
     }
 
@@ -153,6 +155,8 @@ final readonly class AppConfig
             rcloneConfigPath: $optionalStr('RCLONE_CONFIG'),
             rspamdUrl: $optionalStr('RSPAMD_URL'),
             phpFpmService: self::normalizePhpFpmService($optionalStr('PHP_FPM_SERVICE')),
+            postfixQueueProbePath: $optionalStr('POSTFIX_QUEUE_PROBE_PATH') ?? '/run/lunvex-mail/postfix-queue.json',
+            telemetryStaleSeconds: $toPositiveInt('TELEMETRY_STALE_SECONDS', $get('TELEMETRY_STALE_SECONDS', '300')),
         );
     }
 

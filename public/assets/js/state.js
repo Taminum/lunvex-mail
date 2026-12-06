@@ -3,6 +3,7 @@
 const UI_PREF_THEME = 'lunvex_ui_theme';
 const UI_PREF_LOCALE = 'lunvex_ui_locale';
 const UI_PREF_READER_WIDTH = 'lunvex_ui_reader_width';
+const UI_PREF_SCALE = 'lunvex_ui_scale';
 const UI_PREF_FONT_SIZE = 'lunvex_ui_font_size';
 const UI_PREF_DENSITY = 'lunvex_ui_density';
 const UI_PREF_RAIL_W = 'lunvex_rail_w';
@@ -10,12 +11,23 @@ const UI_PREF_LIST_W = 'lunvex_list_w';
 const UI_PREF_READER_HEIGHTS = 'lunvex_ui_reader_heights';
 const MAX_STORED_READER_HEIGHTS = 100;
 
+export const VALID_UI_SCALES = ['90', '100', '110', '125', '150'];
+
 export function normalizeReaderWidth(val) {
     return val === 'full' ? 'full' : 'compact';
 }
 
+export function normalizeUiScale(val) {
+    const raw = String(val ?? '').trim().toLowerCase();
+    if (raw === 'small' || raw === '90') return '90';
+    if (raw === '110') return '110';
+    if (raw === 'large' || raw === '125') return '125';
+    if (raw === '150') return '150';
+    return '100';
+}
+
 export function normalizeFontSize(val) {
-    return val === 'small' || val === 'large' ? val : 'default';
+    return normalizeUiScale(val);
 }
 
 export function normalizeDensity(val) {
@@ -144,7 +156,7 @@ export function createInitialState() {
             locale: loadUiPref(UI_PREF_LOCALE, 'en'),
             theme: loadUiPref(UI_PREF_THEME, 'dark'),
             readerWidth: normalizeReaderWidth(loadUiPref(UI_PREF_READER_WIDTH, 'compact')),
-            fontSize: normalizeFontSize(loadUiPref(UI_PREF_FONT_SIZE, 'default')),
+            uiScale: normalizeUiScale(loadUiPref(UI_PREF_SCALE, loadUiPref(UI_PREF_FONT_SIZE, '100'))),
             density: normalizeDensity(loadUiPref(UI_PREF_DENSITY, 'comfortable')),
             defaultTtl: '24h',
             soundEnabled: false,
@@ -183,8 +195,8 @@ export function createInitialState() {
         readerCleanMode: false, // per-message distraction-free Reader mode toggle
         offline: !navigator.onLine,
         knownMessageIds: null, // Initialized on first fetch to avoid notifying on page load
-        railWidth: clampWidth(loadUiPref(UI_PREF_RAIL_W, 304), 250, 380, 304),
-        listWidth: clampWidth(loadUiPref(UI_PREF_LIST_W, 432), 340, 540, 432),
+        railWidth: clampWidth(loadUiPref(UI_PREF_RAIL_W, 256), 220, 380, 256),
+        listWidth: clampWidth(loadUiPref(UI_PREF_LIST_W, 360), 320, 540, 360),
         uiRefs: {
             createMode: 'random',
             createTtl: '24h',
@@ -200,6 +212,7 @@ export const PREF_KEYS = {
     THEME: UI_PREF_THEME,
     LOCALE: UI_PREF_LOCALE,
     READER_WIDTH: UI_PREF_READER_WIDTH,
+    UI_SCALE: UI_PREF_SCALE,
     FONT_SIZE: UI_PREF_FONT_SIZE,
     DENSITY: UI_PREF_DENSITY,
     RAIL_W: UI_PREF_RAIL_W,

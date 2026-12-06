@@ -474,13 +474,19 @@ final class BackupCoordinator
         $freeSpace = $this->probe->getFreeSpace($this->config->backupsPath);
         if ($freeSpace !== null && $freeSpace < $reserveBytes) {
             $err = sprintf('Insufficient disk space in %s preserving OS reserve (%d free < %d reserve).', $this->config->backupsPath, $freeSpace, $reserveBytes);
-            $this->pdo->prepare('UPDATE backup_runs SET local_status = \'failed\', last_error = :err, completed_at = UTC_TIMESTAMP() WHERE id = :id')
+            $this->pdo->prepare('UPDATE backup_runs SET local_status = \'failed\', verify_status = \'failed\', last_error = :err, completed_at = UTC_TIMESTAMP() WHERE id = :id')
                 ->execute(['err' => $err, 'id' => $backupId]);
             throw new RuntimeException($err);
         }
 
         // 1. Build and verify local archive cleanly BEFORE attempting remote upload
-        $packed = $this->backupService->createVerifiedArchive($this->config->backupsPath, $backupUid, $mode);
+        try {
+            $packed = $this->backupService->createVerifiedArchive($this->config->backupsPath, $backupUid, $mode);
+        } catch (Throwable $e) {
+            $this->pdo->prepare('UPDATE backup_runs SET local_status = \'failed\', verify_status = \'failed\', last_error = :err, completed_at = UTC_TIMESTAMP() WHERE id = :id')
+                ->execute(['err' => mb_substr($e->getMessage(), 0, 500), 'id' => $backupId]);
+            throw $e;
+        }
         $localStatus = $keepLocalCopy ? 'verified' : 'none';
 
         $this->pdo->prepare(
@@ -613,6 +619,34 @@ final class BackupCoordinator
      * @param array<string, mixed> $payload
      * @return array<string, mixed>
      */
+    /**
+     * Resolves an existing local archive or fetches and SHA-verifies the remote archive into a temporary file.
+     *
+     * @param array<string, mixed> $run
+     * @return array{path: string, tempDownload: ?string}
+     */
+    private function acquireArchiveSource(array $run, string $tempPrefix): array
+    {
+        $localArchive = $this->resolveSafeLocalArchive($run['local_rel_path'] !== null ? (string) $run['local_rel_path'] : null);
+        if ($localArchive !== null && is_file($localArchive)) {
+            return ['path' => $localArchive, 'tempDownload' => null];
+        }
+
+        if (!empty($run['remote_object_name']) && $this->rclone !== null) {
+            $tempDownload = sys_get_temp_dir() . '/' . $tempPrefix . bin2hex(random_bytes(5)) . '.tar.gz';
+            $dl = $this->rclone->downloadAndVerify((string) $run['remote_object_name'], (string) $run['archive_sha256'], $tempDownload);
+            if (!$dl['ok']) {
+                if (is_file($tempDownload)) {
+                    @unlink($tempDownload);
+                }
+                throw new RuntimeException((string) ($dl['error'] ?? 'Remote archive download failed.'));
+            }
+            return ['path' => $tempDownload, 'tempDownload' => $tempDownload];
+        }
+
+        throw new RuntimeException('Neither local archive nor verified remote object exists for this backup run.');
+    }
+
     private function runVerifyJob(array $payload): array
     {
         $backupId = (int) ($payload['backupId'] ?? 0);
@@ -621,22 +655,11 @@ final class BackupCoordinator
             throw new RuntimeException('Backup run not found.');
         }
 
-        $localArchive = $this->resolveSafeLocalArchive($run['local_rel_path'] !== null ? (string) $run['local_rel_path'] : null);
         $tempDownload = null;
-
         try {
-            if ($localArchive !== null && is_file($localArchive)) {
-                $targetToVerify = $localArchive;
-            } elseif (!empty($run['remote_object_name']) && $this->rclone !== null) {
-                $tempDownload = sys_get_temp_dir() . '/lunvex_ver_' . bin2hex(random_bytes(5)) . '.tar.gz';
-                $dl = $this->rclone->downloadAndVerify((string) $run['remote_object_name'], (string) $run['archive_sha256'], $tempDownload);
-                if (!$dl['ok']) {
-                    throw new RuntimeException((string) ($dl['error'] ?? 'Remote verification download failed.'));
-                }
-                $targetToVerify = $tempDownload;
-            } else {
-                throw new RuntimeException('Neither local archive nor verified remote object exists for verification.');
-            }
+            $src = $this->acquireArchiveSource($run, 'lunvex_ver_');
+            $targetToVerify = $src['path'];
+            $tempDownload = $src['tempDownload'];
 
             $actualArchiveSha = (string) hash_file('sha256', $targetToVerify);
             if (!empty($run['archive_sha256']) && !hash_equals((string) $run['archive_sha256'], $actualArchiveSha)) {
@@ -644,6 +667,11 @@ final class BackupCoordinator
             }
 
             $preview = $this->backupService->inspectArchive($targetToVerify, true);
+            if (!($preview['completenessVerified'] ?? false)) {
+                $warnings = $preview['warnings'] ?? ['Backup archive failed completeness validation.'];
+                throw new RuntimeException('Archive integrity checksum matched, but completeness verification failed: ' . implode('; ', $warnings));
+            }
+
             $updSql = 'UPDATE backup_runs SET verify_status = \'passed\', verified_at = UTC_TIMESTAMP(), last_error = NULL';
             if ($tempDownload !== null && in_array((string) $run['remote_status'], ['uploaded', 'failed', 'verified'], true)) {
                 $updSql .= ', remote_status = \'verified\'';
@@ -651,8 +679,15 @@ final class BackupCoordinator
             $updSql .= ' WHERE id = :id';
             $this->pdo->prepare($updSql)->execute(['id' => $backupId]);
 
-            $this->events?->log(EventLogger::CHANNEL_BACKUP, EventLogger::SEVERITY_INFO, 'BACKUP_VERIFIED', 'Backup integrity verification passed for ' . $run['backup_uid']);
-            return ['backupUid' => (string) $run['backup_uid'], 'verified' => true, 'preview' => $preview];
+            $this->events?->log(EventLogger::CHANNEL_BACKUP, EventLogger::SEVERITY_INFO, 'BACKUP_VERIFIED', 'Backup integrity & completeness verification passed for ' . $run['backup_uid']);
+            return [
+                'backupUid' => (string) $run['backup_uid'],
+                'verified' => true,
+                'bytesIntegrityVerified' => true,
+                'completenessVerified' => true,
+                'restoreDrillTested' => false,
+                'preview' => $preview,
+            ];
         } catch (Throwable $e) {
             $this->pdo->prepare('UPDATE backup_runs SET verify_status = \'failed\', last_error = :err WHERE id = :id')
                 ->execute(['err' => mb_substr($e->getMessage(), 0, 500), 'id' => $backupId]);
@@ -665,12 +700,56 @@ final class BackupCoordinator
     }
 
     /**
+     * Validates archive byte integrity and manifest completeness cleanly without claiming live DB restore execution.
+     *
      * @param array<string, mixed> $payload
      * @return array<string, mixed>
      */
     private function runRestoreDryRunJob(array $payload): array
     {
-        return $this->runVerifyJob($payload);
+        $backupId = (int) ($payload['backupId'] ?? 0);
+        $run = $this->findRunById($backupId);
+        if ($run === null) {
+            throw new RuntimeException('Backup run not found.');
+        }
+
+        $tempDownload = null;
+        try {
+            $src = $this->acquireArchiveSource($run, 'lunvex_dry_');
+            $targetToInspect = $src['path'];
+            $tempDownload = $src['tempDownload'];
+
+            $actualArchiveSha = (string) hash_file('sha256', $targetToInspect);
+            if (!empty($run['archive_sha256']) && !hash_equals((string) $run['archive_sha256'], $actualArchiveSha)) {
+                throw new RuntimeException('Archive SHA-256 verification failed.');
+            }
+
+            $preview = $this->backupService->inspectArchive($targetToInspect, true);
+            $complete = (bool) ($preview['completenessVerified'] ?? false);
+            if (!$complete) {
+                $warnMsg = implode('; ', $preview['warnings'] ?? ['Incomplete or legacy backup archive.']);
+                $this->pdo->prepare('UPDATE backup_runs SET verify_status = \'failed\', last_error = :err WHERE id = :id')
+                    ->execute(['err' => mb_substr($warnMsg, 0, 500), 'id' => $backupId]);
+            }
+
+            return [
+                'backupUid' => (string) $run['backup_uid'],
+                'dryRun' => true,
+                'bytesIntegrityVerified' => true,
+                'completenessVerified' => $complete,
+                'legacyFormat' => (bool) ($preview['legacyFormat'] ?? false),
+                'missingTables' => $preview['missingTables'] ?? [],
+                'legacyUnverifiedTables' => $preview['legacyUnverifiedTables'] ?? [],
+                'warnings' => $preview['warnings'] ?? [],
+                'counts' => $preview['counts'] ?? [],
+                'restoreDrillTested' => false,
+                'restoreDrillNote' => 'Dry-run checks archive SHA-256 and manifest completeness; run bin/restore.php into an isolated test DB for full restore drill verification.',
+            ];
+        } finally {
+            if ($tempDownload !== null && is_file($tempDownload)) {
+                @unlink($tempDownload);
+            }
+        }
     }
 
     /**
@@ -681,6 +760,8 @@ final class BackupCoordinator
     {
         $backupId = (int) ($payload['backupId'] ?? 0);
         $wipe = (bool) ($payload['wipe'] ?? false);
+        $allowIncomplete = (bool) ($payload['allowIncomplete'] ?? false);
+        $overwritePolicies = (bool) ($payload['overwritePolicies'] ?? false);
         $run = $this->findRunById($backupId);
         if ($run === null) {
             throw new RuntimeException('Backup run not found.');
@@ -696,20 +777,14 @@ final class BackupCoordinator
         }
         $tempDownload = null;
         try {
-            if ($localArchive !== null && is_file($localArchive)) {
-                $source = $localArchive;
-            } elseif (!empty($run['remote_object_name']) && $this->rclone !== null) {
-                $tempDownload = sys_get_temp_dir() . '/lunvex_res_' . bin2hex(random_bytes(5)) . '.tar.gz';
-                $dl = $this->rclone->downloadAndVerify((string) $run['remote_object_name'], (string) $run['archive_sha256'], $tempDownload);
-                if (!$dl['ok']) {
-                    throw new RuntimeException((string) ($dl['error'] ?? 'Remote restore fetch failed.'));
-                }
-                $source = $tempDownload;
-            } else {
-                throw new RuntimeException('Backup payload unavailable for restore.');
-            }
+            $src = $this->acquireArchiveSource($run, 'lunvex_res_');
+            $source = $src['path'];
+            $tempDownload = $src['tempDownload'];
 
-            $restored = $this->backupService->restoreBackup($source, $wipe);
+            $restored = $this->backupService->restoreBackup($source, $wipe, [
+                'allowIncomplete' => $allowIncomplete,
+                'preserveExistingPolicies' => !$overwritePolicies,
+            ]);
             $this->events?->log(EventLogger::CHANNEL_BACKUP, EventLogger::SEVERITY_WARNING, 'BACKUP_RESTORED', 'Restored backup ' . $run['backup_uid'], $restored);
             return ['backupUid' => (string) $run['backup_uid'], 'restored' => $restored];
         } finally {

@@ -1,7 +1,7 @@
 /* DOM rendering and localization-aware UI helpers for Lunvex Mail */
 
 import { getLocale, t } from '/assets/js/i18n.js';
-import { getSavedReaderHeight } from '/assets/js/state.js';
+import { getSavedReaderHeight, normalizeUiScale } from '/assets/js/state.js';
 
 function getIntlLocale() {
     return getLocale() === 'ru' ? 'ru-RU' : 'en-US';
@@ -29,9 +29,40 @@ export function iconSvg(name, extraClass = '') {
 export function formatBytes(bytes) {
     const n = Number(bytes) || 0;
     if (n < 1024) return `${n} B`;
-    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-    if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
-    return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KiB`;
+    if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MiB`;
+    return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GiB`;
+}
+
+export function formatUtcDateTime(utcIso) {
+    if (!utcIso) return '';
+    const d = new Date(utcIso);
+    if (Number.isNaN(d.getTime())) return String(utcIso);
+    return `${d.toISOString().slice(0, 19).replace('T', ' ')} UTC`;
+}
+
+function pluralRu(n, one, few, many) {
+    const mod100 = Math.abs(n) % 100;
+    const mod10 = mod100 % 10;
+    if (mod100 > 10 && mod100 < 20) return many;
+    if (mod10 > 1 && mod10 < 5) return few;
+    if (mod10 === 1) return one;
+    return many;
+}
+
+export function formatDurationHuman(seconds) {
+    const s = Math.max(0, Math.round(Number(seconds) || 0));
+    const ru = getLocale() === 'ru';
+    const unit = (val, enS, enP, ru1, ru2, ru5) =>
+        ru ? `${val} ${pluralRu(val, ru1, ru2, ru5)}` : `${val} ${val === 1 ? enS : enP}`;
+
+    if (s >= 3600 && s % 3600 === 0) {
+        return unit(s / 3600, 'hour', 'hours', 'час', 'часа', 'часов');
+    }
+    if (s >= 60 && s % 60 === 0) {
+        return unit(s / 60, 'minute', 'minutes', 'минута', 'минуты', 'минут');
+    }
+    return unit(s, 'second', 'seconds', 'секунда', 'секунды', 'секунд');
 }
 
 export function formatLocalDateTime(utcIso) {
@@ -233,19 +264,17 @@ export function renderWorkspaceShell(root, state) {
                         </div>
 
                         <div class="filter-strip">
-                            <div class="filter-group">
-                                <button type="button" class="chip" data-filter-cat="all">${escapeHtml(t('list.filterAll'))}</button>
-                                <button type="button" class="chip" data-filter-cat="otp">${escapeHtml(t('list.filterOtp'))}</button>
-                                <button type="button" class="chip" data-filter-cat="account">${escapeHtml(t('list.filterAccount'))}</button>
-                                <button type="button" class="chip" data-filter-cat="orders">${escapeHtml(t('list.filterOrders'))}</button>
-                                <button type="button" class="chip" data-filter-cat="notifications">${escapeHtml(t('list.filterNotifications'))}</button>
-                                <button type="button" class="chip" data-filter-cat="other">${escapeHtml(t('list.filterOther'))}</button>
-                            </div>
-                            <div class="filter-group">
-                                <button type="button" class="chip" id="filter-unread-btn">${escapeHtml(t('list.filterUnread'))}</button>
-                                <button type="button" class="chip" id="filter-pinned-btn">${iconSvg('pin', 'icon-sm')}<span>${escapeHtml(t('list.filterPinned'))}</span></button>
-                                <button type="button" class="chip" id="filter-files-btn">${iconSvg('paperclip', 'icon-sm')}<span>${escapeHtml(t('list.filterFiles'))}</span></button>
-                            </div>
+                            <select id="filter-category-select" class="select-input filter-cat-select" aria-label="${escapeHtml(t('list.filterCategoryLabel'))}">
+                                <option value="all">${escapeHtml(t('list.filterAllCategories'))}</option>
+                                <option value="otp">${escapeHtml(t('list.filterOtp'))}</option>
+                                <option value="account">${escapeHtml(t('list.filterAccount'))}</option>
+                                <option value="orders">${escapeHtml(t('list.filterOrders'))}</option>
+                                <option value="notifications">${escapeHtml(t('list.filterNotifications'))}</option>
+                                <option value="other">${escapeHtml(t('list.filterOther'))}</option>
+                            </select>
+                            <button type="button" class="chip" id="filter-unread-btn">${escapeHtml(t('list.filterUnread'))}</button>
+                            <button type="button" class="chip" id="filter-pinned-btn">${iconSvg('pin', 'icon-sm')}<span>${escapeHtml(t('list.filterPinned'))}</span></button>
+                            <button type="button" class="chip" id="filter-files-btn">${iconSvg('paperclip', 'icon-sm')}<span>${escapeHtml(t('list.filterFiles'))}</span></button>
                         </div>
                     </div>
 
@@ -298,6 +327,12 @@ export function renderWorkspaceShell(root, state) {
 
         <!-- Address Overflow Action Menu -->
         <div class="popover-menu" id="address-menu-popover" hidden role="menu"></div>
+
+        <!-- Unified Reader View Popover Menu -->
+        <div class="popover-menu reader-dropdown-menu" id="reader-view-popover" hidden role="menu"></div>
+
+        <!-- Secondary Reader Actions Menu -->
+        <div class="popover-menu reader-dropdown-menu" id="reader-more-popover" hidden role="menu"></div>
 
         <!-- Create Address Modal -->
         <div class="modal-backdrop" id="create-modal" hidden role="dialog" aria-modal="true" aria-labelledby="create-modal-title">
@@ -372,7 +407,7 @@ export function renderWorkspaceShell(root, state) {
                     <button type="button" class="icon-mini-btn" data-close-modal="delete-address-modal" aria-label="${escapeHtml(t('common.close'))}">${iconSvg('x')}</button>
                 </div>
                 <div class="modal-body">
-                    <p id="delete-address-warning" style="margin:0; font-size:14px; color:var(--text-secondary);"></p>
+                    <p id="delete-address-warning" style="margin:0; font-size:0.875rem; color:var(--text-secondary);"></p>
                 </div>
                 <div class="modal-foot">
                     <button type="button" class="btn btn-secondary" data-close-modal="delete-address-modal">${escapeHtml(t('common.cancel'))}</button>
@@ -587,9 +622,8 @@ export function renderListPane(state) {
         }
     }
 
-    document.querySelectorAll('[data-filter-cat]').forEach((chip) => {
-        chip.classList.toggle('is-active', chip.dataset.filterCat === state.filters.category);
-    });
+    const catSelect = document.getElementById('filter-category-select');
+    if (catSelect) catSelect.value = state.filters.category || 'all';
     document.getElementById('filter-unread-btn')?.classList.toggle('is-active', state.filters.unreadOnly);
     document.getElementById('filter-pinned-btn')?.classList.toggle('is-active', state.filters.pinnedOnly);
     document.getElementById('filter-files-btn')?.classList.toggle('is-active', state.filters.attachmentsOnly);
@@ -1054,25 +1088,40 @@ export function estimateHtmlFrameHeight(htmlBody, fullWidth = false) {
     return Math.min(maxViewportCap, Math.max(48, rawEstimate));
 }
 
-export function buildSandboxedSrcdoc(htmlBody, resolvedTheme, { originalLook = false, cleanMode = false, fontSize = 'default' } = {}) {
+export function getActiveReaderViewMode(state, hasHtml) {
+    if (!hasHtml || state.readerViewMode === 'plain') {
+        return 'plain';
+    }
+    if (state.readerCleanMode) {
+        return 'reader';
+    }
+    if (state.readerOriginalHtml) {
+        return 'original';
+    }
+    return 'formatted';
+}
+
+export function buildSandboxedSrcdoc(htmlBody, resolvedTheme, { originalLook = false, cleanMode = false, uiScale = '100', fontSize = null } = {}) {
     const effectiveOriginal = Boolean(originalLook) && !cleanMode;
     const useDarkAdapted = resolvedTheme === 'dark' && !effectiveOriginal;
     const processedHtml = adaptHtmlForDarkTheme(htmlBody, {
         cleanMode: Boolean(cleanMode),
         adaptColors: useDarkAdapted,
     });
+    const scaleFactor = Number(normalizeUiScale(uiScale ?? fontSize ?? '100')) / 100;
     const bgCol = useDarkAdapted ? '#14161a' : '#ffffff';
     const fgCol = useDarkAdapted ? '#e6e9ef' : '#111827';
     const linkCol = useDarkAdapted ? '#2dd4bf' : '#0f766e';
     const codeBg = useDarkAdapted ? '#1a1d23' : '#eef1f5';
     const codeFg = useDarkAdapted ? '#f3f4f6' : '#0f172a';
-    const borderCol = useDarkAdapted ? '#252932' : '#dbe1e8';
+    const borderCol = useDarkAdapted ? '#2d333f' : '#d0d7e2';
     const quoteCol = useDarkAdapted ? '#c5cbd5' : '#3f4a5a';
-    const mutCol = useDarkAdapted ? '#9ba4b4' : '#5b6576';
+    const mutCol = useDarkAdapted ? '#9ba4b4' : '#525d6d';
     const pad = !useDarkAdapted && resolvedTheme === 'dark' ? '16px' : (cleanMode ? '6px 4px' : '2px 0');
-    const baseFontSize = fontSize === 'small' ? '13.5px' : fontSize === 'large' ? '17px' : '15px';
+    const bodyFontSize = effectiveOriginal ? '15px' : `${(16 * scaleFactor).toFixed(2)}px`;
+    const bodyLineHeight = cleanMode ? '1.68' : '1.6';
     const cleanCss = cleanMode
-        ? 'body { max-width: 66ch; line-height: 1.68; } h1,h2,h3 { line-height: 1.3; margin-top: 1.1em; }'
+        ? `body { max-width: 66ch; } h1,h2,h3 { line-height: 1.3; margin-top: 1.1em; }`
         : '';
 
     return `<!doctype html>
@@ -1082,17 +1131,17 @@ export function buildSandboxedSrcdoc(htmlBody, resolvedTheme, { originalLook = f
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';">
 <style>
   html, body { margin: 0; padding: 0; background: ${bgCol}; color: ${fgCol}; }
-  body { padding: ${pad}; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; font-size: ${baseFontSize}; line-height: 1.6; max-width: 100%; overflow-wrap: break-word; box-sizing: border-box; }
+  body { padding: ${pad}; font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: ${bodyFontSize}; line-height: ${bodyLineHeight}; max-width: 100%; overflow-wrap: anywhere; word-break: break-word; box-sizing: border-box; }
   p:first-child { margin-top: 0; }
   p:last-child { margin-bottom: 0; }
-  a { color: ${linkCol}; }
+  a { color: ${linkCol}; overflow-wrap: anywhere; }
   img { max-width: 100%; height: auto; }
   table.mail-layout-table { max-width: 100%; border-collapse: collapse; }
-  .mail-table-scroll { width: 100%; max-width: 100%; overflow-x: auto; margin: 10px 0; border-radius: 6px; }
+  .mail-table-scroll { width: 100%; max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 10px 0; border-radius: 6px; }
   table.mail-data-table { width: max-content; min-width: 100%; border-collapse: collapse; }
   table.mail-data-table th, table.mail-data-table td { border: 1px solid ${borderCol}; padding: 6px 10px; vertical-align: top; white-space: normal; word-break: normal; }
   table.mail-data-table th { background: ${codeBg}; font-weight: 600; text-align: left; }
-  .blocked-img-ph { display: inline-block; padding: 3px 8px; margin: 2px 0; border-radius: 5px; border: 1px dashed ${borderCol}; background: ${codeBg}; color: ${mutCol}; font-size: 0.85em; }
+  .blocked-img-ph { display: inline-block; padding: 3px 8px; margin: 2px 0; border-radius: 5px; border: 1px solid ${borderCol}; background: ${codeBg}; color: ${mutCol}; font-size: 0.85em; }
   blockquote { margin: 10px 0; padding-left: 12px; border-left: 3px solid ${borderCol}; color: ${quoteCol}; }
   hr { border: 0; border-top: 1px solid ${borderCol}; margin: 14px 0; }
   code, pre { background: ${codeBg}; color: ${codeFg}; padding: 1px 5px; border-radius: 4px; font-size: 0.9em; }
@@ -1111,8 +1160,10 @@ export function clampReaderHeightForViewport(desiredPx) {
 
 export function applyReaderWidthUi(state) {
     const mode = state.settings.readerWidth === 'full' ? 'full' : 'compact';
+    const scale = normalizeUiScale(state.settings.uiScale || state.settings.fontSize || '100');
     document.documentElement.dataset.readerWidth = mode;
-    document.documentElement.dataset.fontSize = state.settings.fontSize || 'default';
+    document.documentElement.dataset.uiScale = scale;
+    document.documentElement.style.setProperty('--ui-scale', String(Number(scale) / 100));
     document.documentElement.dataset.density = state.settings.density || 'comfortable';
 
     const btn = document.getElementById('reader-width-toggle-btn');
@@ -1145,7 +1196,8 @@ export function applyReaderWidthUi(state) {
         } else if (!wrap.dataset.autoHeight || wrap.style.height === wrap.dataset.autoHeight) {
             const htmlForSize = state.selectedMessageDetail?._hydratedHtml || state.selectedMessageDetail?.htmlSanitized || '';
             if (htmlForSize) {
-                const nextH = `${estimateHtmlFrameHeight(htmlForSize, mode === 'full')}px`;
+                const scaleFactor = Number(scale) / 100;
+                const nextH = `${Math.round(estimateHtmlFrameHeight(htmlForSize, mode === 'full') * scaleFactor)}px`;
                 wrap.style.height = nextH;
                 wrap.dataset.autoHeight = nextH;
             }
@@ -1171,18 +1223,18 @@ export function renderReaderPane(state, resolvedTheme, hydratedHtml = null) {
     }
 
     const hasHtml = Boolean(msg.htmlSanitized);
-    const useHtml = hasHtml && state.readerViewMode !== 'plain';
+    const activeView = getActiveReaderViewMode(state, hasHtml);
+    const useHtml = hasHtml && activeView !== 'plain';
+    const currentScale = normalizeUiScale(state.settings.uiScale || state.settings.fontSize || '100');
     const renderKey = JSON.stringify([
         msg.id,
         Boolean(msg.isPinned),
         Boolean(msg.isRead),
-        state.readerViewMode,
-        Boolean(state.readerOriginalHtml),
-        Boolean(state.readerCleanMode),
+        activeView,
         Boolean(state.showTechDetails),
         resolvedTheme,
         state.settings.locale,
-        state.settings.fontSize || 'default',
+        currentScale,
         state.settings.density || 'comfortable',
         Boolean(hydratedHtml),
     ]);
@@ -1212,8 +1264,13 @@ export function renderReaderPane(state, resolvedTheme, hydratedHtml = null) {
     const isFullWidth = state.settings.readerWidth === 'full';
     const widthBtnLabel = t(isFullWidth ? 'reader.compactWidth' : 'reader.expandWidth');
     const widthBtnTip = t(isFullWidth ? 'reader.compactWidthTooltip' : 'reader.expandWidthTooltip');
-    const origBtnTip = t(state.readerOriginalHtml ? 'reader.originalLookTooltipOn' : 'reader.originalLookTooltipOff');
-    const cleanBtnTip = t(state.readerCleanMode ? 'reader.cleanModeTooltipOn' : 'reader.cleanModeTooltipOff');
+    const activeViewLabelMap = {
+        formatted: t('reader.viewFormatted'),
+        reader: t('reader.viewReader'),
+        plain: t('reader.viewPlain'),
+        original: t('reader.viewOriginal'),
+    };
+    const viewTriggerText = activeViewLabelMap[activeView] || t('reader.viewMenu');
 
     articleEl.innerHTML = `
         <div class="reader-toolbar">
@@ -1222,55 +1279,18 @@ export function renderReaderPane(state, resolvedTheme, hydratedHtml = null) {
                     ${iconSvg(msg.isPinned ? 'pin-off' : 'pin', 'icon-sm')}
                     <span class="toolbar-label-primary">${escapeHtml(t(msg.isPinned ? 'reader.unpin' : 'reader.pin'))}</span>
                 </button>
-                <button type="button" class="btn btn-secondary btn-sm" id="reader-unread-btn" title="${escapeHtml(t(msg.isRead ? 'reader.markUnread' : 'reader.markRead'))}" aria-label="${escapeHtml(t(msg.isRead ? 'reader.markUnread' : 'reader.markRead'))}">
-                    ${iconSvg('mail-open', 'icon-sm')}
-                    <span class="toolbar-label-desktop">${escapeHtml(t(msg.isRead ? 'reader.markUnread' : 'reader.markRead'))}</span>
+                <button type="button" class="btn btn-secondary btn-sm ${activeView !== 'formatted' ? 'is-active' : ''}" id="reader-view-menu-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="reader-view-popover" title="${escapeHtml(t('reader.viewMenu'))}">
+                    ${iconSvg(activeView === 'original' ? 'eye' : activeView === 'reader' ? 'book-open' : 'file-code', 'icon-sm')}
+                    <span class="toolbar-label-primary">${escapeHtml(t('reader.viewMenu'))}: ${escapeHtml(viewTriggerText)}</span>
+                    ${iconSvg('chevron-down', 'icon-sm')}
                 </button>
-                ${
-                    hasHtml
-                        ? `<button type="button" class="btn btn-secondary btn-sm ${state.readerViewMode === 'plain' ? 'is-active' : ''}" id="reader-mode-btn" title="${escapeHtml(t(useHtml ? 'reader.viewText' : 'reader.viewHtml'))}" aria-label="${escapeHtml(t(useHtml ? 'reader.viewText' : 'reader.viewHtml'))}">
-                               ${iconSvg('file-code', 'icon-sm')}
-                               <span class="toolbar-label-desktop">${escapeHtml(t(useHtml ? 'reader.viewText' : 'reader.viewHtml'))}</span>
-                           </button>
-                           <button type="button" class="btn btn-secondary btn-sm ${useHtml && state.readerCleanMode ? 'is-active' : ''}" id="reader-clean-btn" aria-pressed="${useHtml && state.readerCleanMode ? 'true' : 'false'}" title="${escapeHtml(cleanBtnTip)}" aria-label="${escapeHtml(cleanBtnTip)}">
-                               ${iconSvg('book-open', 'icon-sm')}
-                               <span class="toolbar-label-desktop">${escapeHtml(t('reader.cleanMode'))}</span>
-                           </button>`
-                        : ''
-                }
-                ${
-                    useHtml
-                        ? `<button type="button" class="btn btn-secondary btn-sm ${state.readerOriginalHtml && !state.readerCleanMode ? 'is-active' : ''}" id="reader-original-btn" aria-pressed="${state.readerOriginalHtml && !state.readerCleanMode ? 'true' : 'false'}" title="${escapeHtml(origBtnTip)}" aria-label="${escapeHtml(origBtnTip)}">
-                               ${iconSvg('eye', 'icon-sm')}
-                               <span class="toolbar-label-desktop">${escapeHtml(t('reader.originalLook'))}</span>
-                           </button>`
-                        : ''
-                }
-                ${
-                    msg.hasRawEml
-                        ? `<a class="btn btn-secondary btn-sm" href="/api/messages/${msg.id}/eml" download title="${escapeHtml(t('reader.downloadEml'))}" aria-label="${escapeHtml(t('reader.downloadEml'))}" style="text-decoration:none;">
-                               ${iconSvg('download', 'icon-sm')}
-                               <span class="toolbar-label-desktop">${escapeHtml(t('reader.downloadEml'))}</span>
-                           </a>`
-                        : ''
-                }
             </div>
             <div class="reader-toolbar-group">
-                <button type="button" class="btn btn-secondary btn-sm ${msg.isSpam ? 'is-active' : ''}" id="reader-spam-btn" title="${escapeHtml(t(msg.isSpam ? 'reader.notSpam' : 'reader.markSpam'))}" aria-label="${escapeHtml(t(msg.isSpam ? 'reader.notSpam' : 'reader.markSpam'))}">
-                    ${iconSvg(msg.isSpam ? 'shield-check' : 'shield-alert', 'icon-sm')}
-                    <span class="toolbar-label-desktop">${escapeHtml(t(msg.isSpam ? 'reader.notSpam' : 'reader.markSpam'))}</span>
-                </button>
-                <button type="button" class="btn btn-secondary btn-sm" id="reader-reset-height-btn" hidden title="${escapeHtml(t('reader.resetHeightTooltip'))}" aria-label="${escapeHtml(t('reader.resetHeightTooltip'))}">
-                    ${iconSvg('rotate-ccw', 'icon-sm')}
-                    <span class="toolbar-label-desktop">${escapeHtml(t('reader.resetHeight'))}</span>
-                </button>
                 <button type="button" class="btn btn-secondary btn-sm desktop-only ${isFullWidth ? 'is-active' : ''}" id="reader-width-toggle-btn" aria-pressed="${isFullWidth ? 'true' : 'false'}" title="${escapeHtml(widthBtnTip)}" aria-label="${escapeHtml(widthBtnTip)}">
                     ${iconSvg(isFullWidth ? 'minimize-2' : 'maximize-2', 'icon-sm')}
-                    <span class="toolbar-label-desktop">${escapeHtml(widthBtnLabel)}</span>
                 </button>
-                <button type="button" class="btn btn-danger-ghost btn-sm" id="reader-delete-btn" title="${escapeHtml(t('reader.deleteMessage'))}" aria-label="${escapeHtml(t('reader.deleteMessage'))}">
-                    ${iconSvg('trash-2', 'icon-sm')}
-                    <span class="toolbar-label-desktop">${escapeHtml(t('reader.deleteMessage'))}</span>
+                <button type="button" class="btn btn-secondary btn-sm" id="reader-more-menu-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="reader-more-popover" title="${escapeHtml(t('reader.moreActions'))}" aria-label="${escapeHtml(t('reader.moreActions'))}">
+                    ${iconSvg('ellipsis', 'icon-sm')}
                 </button>
             </div>
         </div>
@@ -1336,7 +1356,14 @@ export function renderReaderPane(state, resolvedTheme, hydratedHtml = null) {
 
         ${
             useHtml && msg.hasRemoteResourcesBlocked
-                ? `<div class="reader-notice">${iconSvg('shield-check', 'icon-sm')}<span>${escapeHtml(t('reader.remoteBlockedNotice'))}</span></div>`
+                ? `<details class="reader-sandbox-details">
+                       <summary class="reader-sandbox-summary">
+                           ${iconSvg('shield-check', 'icon-sm')}
+                           <span>${escapeHtml(t('reader.sandboxCollapsedLabel'))}</span>
+                           ${iconSvg('chevron-down', 'icon-sm sandbox-chevron')}
+                       </summary>
+                       <div class="reader-sandbox-body">${escapeHtml(t('reader.remoteBlockedNotice'))}</div>
+                   </details>`
                 : ''
         }
 
@@ -1386,7 +1413,7 @@ export function renderReaderPane(state, resolvedTheme, hydratedHtml = null) {
         <div class="reader-body-wrap">
             ${
                 useHtml
-                    ? `<div class="reader-iframe-wrap ${state.readerOriginalHtml ? 'is-original' : ''}" id="reader-iframe-wrap" data-raw-html-len="${String((hydratedHtml ?? msg.htmlSanitized ?? '').length)}">
+                    ? `<div class="reader-iframe-wrap ${activeView === 'original' ? 'is-original' : ''}" id="reader-iframe-wrap" data-raw-html-len="${String((hydratedHtml ?? msg.htmlSanitized ?? '').length)}">
                            <iframe id="reader-iframe" class="reader-iframe" sandbox="" referrerpolicy="no-referrer" title="${escapeHtml(msg.subject)}"></iframe>
                        </div>`
                     : `<pre class="reader-plain">${escapeHtml(msg.textBody || t('reader.noBody'))}</pre>`
@@ -1398,10 +1425,9 @@ export function renderReaderPane(state, resolvedTheme, hydratedHtml = null) {
         const htmlToRender = hydratedHtml ?? msg.htmlSanitized;
         const wrap = document.getElementById('reader-iframe-wrap');
         const iframe = document.getElementById('reader-iframe');
-        const resetBtn = document.getElementById('reader-reset-height-btn');
         if (wrap) {
-            const fontScale = state.settings.fontSize === 'large' ? 1.12 : state.settings.fontSize === 'small' ? 0.92 : 1;
-            const autoH = Math.round(estimateHtmlFrameHeight(htmlToRender, isFullWidth) * fontScale);
+            const scaleFactor = Number(currentScale) / 100;
+            const autoH = Math.round(estimateHtmlFrameHeight(htmlToRender, isFullWidth) * scaleFactor);
             const savedHeight = getSavedReaderHeight(msg.id);
             wrap.dataset.msgId = String(msg.id);
             wrap.dataset.autoHeight = `${autoH}px`;
@@ -1410,18 +1436,16 @@ export function renderReaderPane(state, resolvedTheme, hydratedHtml = null) {
                 const clampedH = clampReaderHeightForViewport(savedHeight.h);
                 wrap.style.height = `${clampedH}px`;
                 wrap.dataset.customHeight = '1';
-                if (resetBtn) resetBtn.hidden = false;
             } else {
                 wrap.style.height = `${autoH}px`;
                 delete wrap.dataset.customHeight;
-                if (resetBtn) resetBtn.hidden = true;
             }
         }
         if (iframe) {
             iframe.srcdoc = buildSandboxedSrcdoc(htmlToRender, resolvedTheme, {
-                originalLook: Boolean(state.readerOriginalHtml),
-                cleanMode: Boolean(state.readerCleanMode),
-                fontSize: state.settings.fontSize || 'default',
+                originalLook: activeView === 'original',
+                cleanMode: activeView === 'reader',
+                uiScale: currentScale,
             });
         }
     }

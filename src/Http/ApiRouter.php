@@ -575,20 +575,9 @@ final class ApiRouter
                 $lastBackup = $summary['runs'][0] ?? null;
             }
             $lastCleanup = $this->readSnapshot('last_cleanup');
-            $sysSummary = $this->getCollectorService()->getSystemSummary();
-
-            $warnings = [];
-            if ($storageMetrics['quotaStatus'] === 'exceeded') {
-                $warnings[] = 'Storage quota exceeded: new incoming mail is deferred via EX_TEMPFAIL.';
-            } elseif (in_array($storageMetrics['quotaStatus'], ['warning', 'critical'], true)) {
-                $warnings[] = sprintf('Storage usage at %.1f%% of effective quota.', $storageMetrics['usagePercent']);
-            }
-            if (!empty($policy['constraints']['requiresServerConfiguration'])) {
-                $warnings[] = 'App max message size exceeds host Postfix message_size_limit (Requires server configuration).';
-            }
-            if ($lastBackup !== null && $lastBackup['remoteStatus'] === 'failed') {
-                $warnings[] = 'Last backup remote upload failed (local verified copy remains intact).';
-            }
+            $collector = $this->getCollectorService();
+            $sysSummary = $collector->getSystemSummary();
+            $health = $collector->buildHealthAssessment($sysSummary, $policy, $storageMetrics, $lastBackup);
 
             return JsonResponse::ok([
                 'version' => AppVersion::VERSION,
@@ -605,10 +594,22 @@ final class ApiRouter
                 ],
                 'storage' => $storageMetrics,
                 'policy' => $policy,
-                'warnings' => $warnings,
+                'healthStatus' => $health['healthStatus'],
+                'healthDetail' => $health['healthDetail'],
+                'warnings' => $health['warnings'],
+                'warningItems' => $health['warningItems'],
                 'system' => [
                     'phpVersion' => PHP_VERSION,
+                    'phpFpmUnit' => $sysSummary['phpFpmUnit'],
+                    'systemdAvailable' => $sysSummary['systemdAvailable'],
+                    'postfixUnit' => $sysSummary['postfixUnit'],
+                    'postfixSubState' => $sysSummary['postfixSubState'],
+                    'smtpPort25Listening' => $sysSummary['smtpPort25Listening'],
                     'dbVersion' => $sysSummary['dbVersion'],
+                    'collectorAvailable' => $sysSummary['collectorAvailable'],
+                    'collectorStale' => $sysSummary['collectorStale'],
+                    'telemetryStatus' => $sysSummary['telemetryStatus'],
+                    'collectedAtUtc' => $sysSummary['collectedAtUtc'],
                     'postfixQueue' => $sysSummary['postfixQueue'],
                     'services' => $sysSummary['services'],
                     'lastReceivedAtUtc' => $m['last_received_at'] !== null ? str_replace(' ', 'T', explode('.', (string) $m['last_received_at'])[0]) . 'Z' : null,
@@ -718,8 +719,23 @@ final class ApiRouter
         }
 
         if ($method === 'GET' && $path === '/api/admin/system') {
+            $collector = $this->getCollectorService();
+            $sysSummary = $collector->getSystemSummary();
+            $policy = $this->policyService?->getEffectivePolicy() ?? [];
+            $lastBackup = null;
+            if ($this->backupCoordinator !== null) {
+                $lastBackup = $this->backupCoordinator->getUiSummary(1)['runs'][0] ?? null;
+            }
+            $health = $collector->buildHealthAssessment($sysSummary, $policy, null, $lastBackup);
+            $sysSummary['healthStatus'] = $health['healthStatus'];
+            $sysSummary['healthDetail'] = $health['healthDetail'];
+            $sysSummary['warnings'] = $health['warnings'];
+            $sysSummary['warningItems'] = $health['warningItems'];
             return JsonResponse::ok([
-                'system' => $this->getCollectorService()->getSystemSummary(),
+                'system' => $sysSummary,
+                'healthStatus' => $health['healthStatus'],
+                'healthDetail' => $health['healthDetail'],
+                'warnings' => $health['warnings'],
             ]);
         }
 
@@ -1025,6 +1041,14 @@ final class ApiRouter
                 'localAvailable' => $localPath !== null && is_file($localPath),
                 'remoteAvailable' => in_array((string) $run['remote_status'], ['uploaded', 'verified'], true),
                 'requiresMaintenanceForLiveWipe' => true,
+                'bytesIntegrityVerified' => $inspected !== null ? (bool) ($inspected['bytesIntegrityVerified'] ?? false) : false,
+                'completenessVerified' => $inspected !== null ? (bool) ($inspected['completenessVerified'] ?? false) : false,
+                'legacyFormat' => $inspected !== null ? (bool) ($inspected['legacyFormat'] ?? false) : false,
+                'missingTables' => $inspected['missingTables'] ?? [],
+                'legacyUnverifiedTables' => $inspected['legacyUnverifiedTables'] ?? [],
+                'warnings' => $inspected['warnings'] ?? [],
+                'restoreDrillTested' => false,
+                'excludedTablesPolicy' => BackupService::EXCLUDED_TABLES_POLICY,
                 'counts' => $inspected['counts'] ?? (is_array($counts) ? $counts : null),
                 'inspected' => $inspected,
                 'cliCommand' => sprintf('php bin/restore.php --from=%s/local/%s.tar.gz --wipe', $this->config->backupsPath, $run['backup_uid']),
@@ -1052,8 +1076,33 @@ final class ApiRouter
                 return JsonResponse::error('CONFIRMATION_REQUIRED', 'Type RESTORE to confirm full database & storage restoration.', 422);
             }
 
-            $jobId = $this->backupCoordinator->enqueueJob(BackupCoordinator::JOB_RESTORE_APPLY, ['backupId' => $backupId, 'wipe' => true], $ownerId, 1);
-            $this->auditService?->record($ownerId, 'backup.restore_apply', 'backup_run', (string) $run['backup_uid'], null, ['jobId' => $jobId], $clientIp);
+            $allowIncomplete = (bool) ($body['allowIncomplete'] ?? false);
+            $overwritePolicies = (bool) ($body['overwritePoliciesFromIncomplete'] ?? false);
+            $localPath = $run['local_rel_path'] !== null
+                ? $this->backupCoordinator->resolveSafeLocalArchive((string) $run['local_rel_path'])
+                : null;
+            if (!$allowIncomplete && $localPath !== null && is_file($localPath) && $this->backupService !== null) {
+                try {
+                    $preview = $this->backupService->inspectArchive($localPath, false);
+                    if (!($preview['completenessVerified'] ?? false)) {
+                        return JsonResponse::error(
+                            'BACKUP_INCOMPLETE',
+                            'Refusing full --wipe restore from incomplete or legacy backup: ' . implode(' ', $preview['warnings'] ?? []),
+                            422
+                        );
+                    }
+                } catch (\Throwable $e) {
+                    return JsonResponse::error('BACKUP_CORRUPT', $e->getMessage(), 422);
+                }
+            }
+
+            $jobId = $this->backupCoordinator->enqueueJob(BackupCoordinator::JOB_RESTORE_APPLY, [
+                'backupId' => $backupId,
+                'wipe' => true,
+                'allowIncomplete' => $allowIncomplete,
+                'overwritePolicies' => $overwritePolicies,
+            ], $ownerId, 1);
+            $this->auditService?->record($ownerId, 'backup.restore_apply', 'backup_run', (string) $run['backup_uid'], null, ['jobId' => $jobId, 'allowIncomplete' => $allowIncomplete], $clientIp);
             return JsonResponse::ok([
                 'queued' => true,
                 'dryRun' => false,

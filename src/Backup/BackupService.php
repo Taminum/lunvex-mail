@@ -16,13 +16,47 @@ use Throwable;
  * Creates and restores consistent database + private file storage backups.
  *
  * - 'essential' mode preserves owner account, domains, addresses, tombstones, settings,
- *   and pinned archive messages with their attachments/EML files (excluding transient unpinned mail).
- * - 'full' mode additionally includes unpinned transient messages currently present on disk.
+ *   system policies, anti-spam rules/lists, and pinned archive messages with their files
+ *   (excluding unpinned transient temporary mail).
+ * - 'full' mode preserves all durable tables including unpinned transient messages and files.
+ * - Excluded transient/host-scoped tables by design: storage_usage_counters (recalculated on restore),
+ *   storage_reservations, auth_rate_limits, backup_runs, admin_jobs, collector_snapshots,
+ *   schema_migrations (recorded as metadata), and host security/audit logs (system_events,
+ *   admin_audit_logs; excluded to avoid cross-host audit overwriting/tampering).
+ * - Secrets (.env, OAuth tokens, rclone crypt passwords, TLS/private keys, PHP sessions) are never exported.
  */
 final class BackupService
 {
     public const MODE_ESSENTIAL = 'essential';
     public const MODE_FULL = 'full';
+    public const CURRENT_MANIFEST_VERSION = 3;
+
+    /** @var list<string> */
+    public const REQUIRED_DURABLE_TABLES = [
+        'owners',
+        'mail_domains',
+        'mail_addresses',
+        'address_tombstones',
+        'app_settings',
+        'system_policies',
+        'spam_rules',
+        'spam_list_entries',
+        'messages',
+        'message_attachments',
+    ];
+
+    /** @var array<string, string> */
+    public const EXCLUDED_TABLES_POLICY = [
+        'storage_usage_counters' => 'recalculated_on_restore',
+        'storage_reservations' => 'excluded_transient_locks',
+        'auth_rate_limits' => 'excluded_transient_rate_limits',
+        'backup_runs' => 'excluded_host_execution_history',
+        'admin_jobs' => 'excluded_host_worker_queue',
+        'collector_snapshots' => 'excluded_host_telemetry_cache',
+        'schema_migrations' => 'metadata_ledger_only',
+        'system_events' => 'excluded_security_log_preserve_host_audit',
+        'admin_audit_logs' => 'excluded_audit_log_preserve_host_audit',
+    ];
 
     public function __construct(
         private readonly PDO $pdo,
@@ -54,20 +88,30 @@ final class BackupService
         $this->pdo->beginTransaction();
 
         try {
+            $missingSchema = [];
+            foreach (self::REQUIRED_DURABLE_TABLES as $requiredTable) {
+                if (!$this->tableExists($requiredTable)) {
+                    $missingSchema[] = $requiredTable;
+                }
+            }
+            if ($missingSchema !== []) {
+                throw new RuntimeException(
+                    'Cannot create complete backup; missing required database tables: ' . implode(', ', $missingSchema)
+                );
+            }
+
+            $schemaMigrations = $this->tableExists('schema_migrations')
+                ? $this->pdo->query('SELECT version FROM schema_migrations ORDER BY version ASC')->fetchAll(PDO::FETCH_COLUMN)
+                : [];
+
             $owners = $this->pdo->query('SELECT * FROM owners ORDER BY id ASC')->fetchAll();
             $domains = $this->pdo->query('SELECT * FROM mail_domains ORDER BY id ASC')->fetchAll();
             $addresses = $this->pdo->query('SELECT * FROM mail_addresses ORDER BY id ASC')->fetchAll();
             $tombstones = $this->pdo->query('SELECT * FROM address_tombstones ORDER BY full_address ASC')->fetchAll();
             $settings = $this->pdo->query('SELECT * FROM app_settings ORDER BY owner_id ASC, setting_key ASC')->fetchAll();
-            $policies = $this->tableExists('system_policies')
-                ? $this->pdo->query('SELECT * FROM system_policies ORDER BY policy_key ASC')->fetchAll()
-                : [];
-            $spamRules = $this->tableExists('spam_rules')
-                ? $this->pdo->query('SELECT * FROM spam_rules ORDER BY priority ASC, id ASC')->fetchAll()
-                : [];
-            $spamLists = $this->tableExists('spam_list_entries')
-                ? $this->pdo->query('SELECT * FROM spam_list_entries ORDER BY id ASC')->fetchAll()
-                : [];
+            $policies = $this->pdo->query('SELECT * FROM system_policies ORDER BY policy_key ASC')->fetchAll();
+            $spamRules = $this->pdo->query('SELECT * FROM spam_rules ORDER BY priority ASC, id ASC')->fetchAll();
+            $spamLists = $this->pdo->query('SELECT * FROM spam_list_entries ORDER BY id ASC')->fetchAll();
 
             $msgSql = $mode === self::MODE_FULL
                 ? 'SELECT * FROM messages ORDER BY id ASC'
@@ -109,29 +153,59 @@ final class BackupService
             if (!is_dir($destParent) && !mkdir($destParent, 0750, true) && !is_dir($destParent)) {
                 throw new RuntimeException(sprintf('Cannot create directory "%s".', $destParent));
             }
-            if (file_put_contents($dest, $bytes, LOCK_EX) === false) {
+            $written = file_put_contents($dest, $bytes, LOCK_EX);
+            if ($written === false || $written !== strlen($bytes)) {
                 throw new RuntimeException(sprintf('Failed to copy storage key "%s" into backup.', $key));
             }
             $fileChecksums[$key] = hash('sha256', $bytes);
         }
 
+        $counts = [
+            'owners' => count($owners),
+            'domains' => count($domains),
+            'addresses' => count($addresses),
+            'tombstones' => count($tombstones),
+            'settings' => count($settings),
+            'policies' => count($policies),
+            'spamRules' => count($spamRules),
+            'spamListEntries' => count($spamLists),
+            'messages' => count($messages),
+            'attachments' => count($attachments),
+            'files' => count($fileChecksums),
+        ];
+
+        $dataMap = [
+            'owners' => $owners,
+            'mail_domains' => $domains,
+            'mail_addresses' => $addresses,
+            'address_tombstones' => $tombstones,
+            'app_settings' => $settings,
+            'system_policies' => $policies,
+            'spam_rules' => $spamRules,
+            'spam_list_entries' => $spamLists,
+            'messages' => $messages,
+            'message_attachments' => $attachments,
+        ];
+
+        $this->assertReferentialIntegrity($dataMap, $fileChecksums);
+
         $payload = [
             'format' => 'lunvex-backup-v1',
-            'manifestVersion' => 2,
+            'manifestVersion' => self::CURRENT_MANIFEST_VERSION,
             'mode' => $mode,
             'createdAtUtc' => gmdate('Y-m-d\TH:i:s\Z'),
-            'data' => [
-                'owners' => $owners,
-                'mail_domains' => $domains,
-                'mail_addresses' => $addresses,
-                'address_tombstones' => $tombstones,
-                'app_settings' => $settings,
-                'system_policies' => $policies,
-                'spam_rules' => $spamRules,
-                'spam_list_entries' => $spamLists,
-                'messages' => $messages,
-                'message_attachments' => $attachments,
+            'schemaMigrations' => array_values(array_map('strval', $schemaMigrations)),
+            'requiredTables' => self::REQUIRED_DURABLE_TABLES,
+            'counts' => $counts,
+            'policy' => [
+                'modeScope' => $mode === self::MODE_FULL
+                    ? 'Includes all durable application data, pinned and unpinned messages, attachments, and EML files.'
+                    : 'Includes owner, domains, addresses, tombstones, settings, policies, anti-spam rules/lists, and pinned messages with files (unpinned transient mail excluded).',
+                'excludedTables' => self::EXCLUDED_TABLES_POLICY,
+                'sessionsExcluded' => true,
+                'secretsExcluded' => true,
             ],
+            'data' => $dataMap,
             'files' => $fileChecksums,
         ];
 
@@ -143,15 +217,7 @@ final class BackupService
         return [
             'bundleDir' => $targetDir,
             'mode' => $mode,
-            'counts' => [
-                'owners' => count($owners),
-                'domains' => count($domains),
-                'addresses' => count($addresses),
-                'tombstones' => count($tombstones),
-                'messages' => count($messages),
-                'attachments' => count($attachments),
-                'files' => count($fileChecksums),
-            ],
+            'counts' => $counts,
         ];
     }
 
@@ -219,8 +285,13 @@ final class BackupService
             }
             @chmod($shaPath, 0640);
 
-            // Re-verify archive readability and inner manifest checksums
-            $this->inspectArchive($finalPath, true);
+            // Re-verify archive readability, completeness, referential integrity, and inner manifest checksums
+            $inspected = $this->inspectArchive($finalPath, true);
+            if (!($inspected['completenessVerified'] ?? false)) {
+                throw new RuntimeException(
+                    'Generated backup archive failed completeness verification: ' . implode('; ', $inspected['warnings'] ?? ['incomplete manifest'])
+                );
+            }
 
             return [
                 'relPath' => $relPath,
@@ -239,7 +310,7 @@ final class BackupService
     /**
      * Inspects a `.tar.gz` or directory backup bundle cleanly without mutating live DB/storage.
      *
-     * @return array{format: string, manifestVersion: int, mode: string, createdAtUtc: string, counts: array<string, int>, checksumsVerified: bool}
+     * @return array<string, mixed>
      */
     public function inspectArchive(string $sourcePath, bool $verifyChecksums = false): array
     {
@@ -265,10 +336,16 @@ final class BackupService
     /**
      * Restores a backup directory bundle or compressed `.tar.gz` archive into an empty or target database and storage directory.
      *
-     * @return array<string, int>
+     * @param array{allowIncomplete?: bool, preserveExistingPolicies?: bool} $options
+     * @return array<string, mixed>
      */
-    public function restoreBackup(string $bundleOrArchive, bool $wipeTargetTables = false): array
+    public function restoreBackup(string $bundleOrArchive, bool $wipeTargetTables = false, array $options = []): array
     {
+        $allowIncomplete = (bool) ($options['allowIncomplete'] ?? false);
+        $preserveExistingPolicies = array_key_exists('preserveExistingPolicies', $options)
+            ? (bool) $options['preserveExistingPolicies']
+            : true;
+
         $tempDir = null;
         $bundleDir = $bundleOrArchive;
         if (is_file($bundleOrArchive)) {
@@ -281,7 +358,7 @@ final class BackupService
         }
 
         try {
-            return $this->restoreExtractedDirectory($bundleDir, $wipeTargetTables);
+            return $this->restoreExtractedDirectory($bundleDir, $wipeTargetTables, $allowIncomplete, $preserveExistingPolicies);
         } finally {
             if ($tempDir !== null) {
                 $this->removeDirectoryTree($tempDir);
@@ -290,7 +367,7 @@ final class BackupService
     }
 
     /**
-     * @return array{format: string, manifestVersion: int, mode: string, createdAtUtc: string, counts: array<string, int>, checksumsVerified: bool}
+     * @return array<string, mixed>
      */
     private function inspectExtractedDirectory(string $bundleDir, bool $verifyChecksums): array
     {
@@ -308,40 +385,140 @@ final class BackupService
             throw new RuntimeException('Unsupported or invalid backup manifest format.');
         }
 
+        $manifestVersion = (int) ($manifest['manifestVersion'] ?? 1);
         $data = is_array($manifest['data'] ?? null) ? $manifest['data'] : [];
         $files = is_array($manifest['files'] ?? null) ? $manifest['files'] : [];
+        $warnings = [];
+        $missingTables = [];
 
-        if ($verifyChecksums && $files !== []) {
-            $filesBase = realpath($bundleDir . DIRECTORY_SEPARATOR . 'files');
-            if ($filesBase === false) {
-                throw new RuntimeException('Backup files directory is missing.');
+        foreach (self::REQUIRED_DURABLE_TABLES as $tbl) {
+            if (!array_key_exists($tbl, $data) || !is_array($data[$tbl])) {
+                $missingTables[] = $tbl;
             }
-            foreach ($files as $key => $expectedSha) {
-                $keyStr = (string) $key;
-                $this->storage->resolveKeyPath($keyStr);
-                $realSrc = realpath($filesBase . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $keyStr));
-                if ($realSrc === false || !str_starts_with($realSrc, $filesBase . DIRECTORY_SEPARATOR) || !is_file($realSrc)) {
-                    throw new RuntimeException(sprintf('Missing or unsafe backup file "%s".', $keyStr));
+        }
+
+        $legacyFormat = $manifestVersion < self::CURRENT_MANIFEST_VERSION;
+        $legacySuspiciousTables = [];
+        if ($legacyFormat) {
+            foreach (['system_policies', 'spam_rules', 'spam_list_entries'] as $policyTbl) {
+                if (in_array($policyTbl, $missingTables, true) || ($data[$policyTbl] ?? []) === []) {
+                    $legacySuspiciousTables[] = $policyTbl;
                 }
-                $bytes = file_get_contents($realSrc);
-                if ($bytes === false || !hash_equals((string) $expectedSha, hash('sha256', $bytes))) {
-                    throw new RuntimeException(sprintf('Checksum mismatch for backup file "%s".', $keyStr));
+            }
+            $warnings[] = sprintf(
+                'Legacy manifestVersion=%d archive (%s): system policies and anti-spam rules/lists may be missing due to earlier table detection behavior.',
+                $manifestVersion,
+                $legacySuspiciousTables !== [] ? implode(', ', $legacySuspiciousTables) : 'unverified schema coverage'
+            );
+        }
+
+        if ($missingTables !== []) {
+            $warnings[] = 'Missing required tables in archive manifest: ' . implode(', ', $missingTables);
+        }
+
+        // Referential integrity & referenced file completeness check
+        $referentialErrors = $this->collectReferentialErrors($data, $files);
+        foreach ($referentialErrors as $refErr) {
+            $warnings[] = $refErr;
+        }
+
+        if ($manifestVersion >= self::CURRENT_MANIFEST_VERSION) {
+            $declaredRequired = $manifest['requiredTables'] ?? null;
+            if (!is_array($declaredRequired) || array_diff(self::REQUIRED_DURABLE_TABLES, array_map('strval', $declaredRequired)) !== []) {
+                $warnings[] = 'Archive manifest is missing the complete requiredTables declaration.';
+            }
+            if (is_array($manifest['counts'] ?? null)) {
+                $declared = $manifest['counts'];
+                $actual = [
+                    'owners' => count($data['owners'] ?? []),
+                    'domains' => count($data['mail_domains'] ?? []),
+                    'addresses' => count($data['mail_addresses'] ?? []),
+                    'tombstones' => count($data['address_tombstones'] ?? []),
+                    'settings' => count($data['app_settings'] ?? []),
+                    'policies' => count($data['system_policies'] ?? []),
+                    'spamRules' => count($data['spam_rules'] ?? []),
+                    'spamListEntries' => count($data['spam_list_entries'] ?? []),
+                    'messages' => count($data['messages'] ?? []),
+                    'attachments' => count($data['message_attachments'] ?? []),
+                    'files' => count($files),
+                ];
+                foreach ($actual as $k => $v) {
+                    if (array_key_exists($k, $declared) && (int) $declared[$k] !== $v) {
+                        $warnings[] = sprintf('Manifest count mismatch for "%s" (declared=%d, actual=%d).', $k, (int) $declared[$k], $v);
+                    }
                 }
             }
         }
 
+        if ($verifyChecksums) {
+            $filesDir = $bundleDir . DIRECTORY_SEPARATOR . 'files';
+            if ($files !== []) {
+                $filesBase = realpath($filesDir);
+                if ($filesBase === false) {
+                    throw new RuntimeException('Backup files directory is missing.');
+                }
+                $seenDiskKeys = [];
+                foreach ($files as $key => $expectedSha) {
+                    $keyStr = (string) $key;
+                    $this->storage->resolveKeyPath($keyStr);
+                    $realSrc = realpath($filesBase . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $keyStr));
+                    if ($realSrc === false || !str_starts_with($realSrc, $filesBase . DIRECTORY_SEPARATOR) || !is_file($realSrc)) {
+                        throw new RuntimeException(sprintf('Missing or unsafe backup file "%s".', $keyStr));
+                    }
+                    $bytes = file_get_contents($realSrc);
+                    if ($bytes === false || !hash_equals((string) $expectedSha, hash('sha256', $bytes))) {
+                        throw new RuntimeException(sprintf('Checksum mismatch for backup file "%s".', $keyStr));
+                    }
+                    $seenDiskKeys[$keyStr] = true;
+                }
+
+                // Ensure no extra unmanifested payload files sit inside files/
+                $it = new \RecursiveIteratorIterator(
+                    new \RecursiveDirectoryIterator($filesBase, \FilesystemIterator::SKIP_DOTS)
+                );
+                foreach ($it as $item) {
+                    /** @var \SplFileInfo $item */
+                    if (!$item->isFile()) {
+                        continue;
+                    }
+                    $rel = str_replace('\\', '/', substr($item->getPathname(), strlen($filesBase) + 1));
+                    if (!isset($seenDiskKeys[$rel])) {
+                        throw new RuntimeException(sprintf('Unmanifested stray file detected in backup files directory: "%s".', $rel));
+                    }
+                }
+            }
+        }
+
+        $completenessVerified = !$legacyFormat
+            && $missingTables === []
+            && $referentialErrors === []
+            && $warnings === [];
+
         return [
             'format' => (string) $manifest['format'],
-            'manifestVersion' => (int) ($manifest['manifestVersion'] ?? 1),
+            'manifestVersion' => $manifestVersion,
             'mode' => (string) ($manifest['mode'] ?? self::MODE_ESSENTIAL),
             'createdAtUtc' => (string) ($manifest['createdAtUtc'] ?? ''),
+            'legacyFormat' => $legacyFormat,
             'checksumsVerified' => $verifyChecksums,
+            'bytesIntegrityVerified' => $verifyChecksums,
+            'completenessVerified' => $completenessVerified,
+            'isComplete' => $completenessVerified,
+            'missingTables' => $missingTables,
+            'legacyUnverifiedTables' => $legacySuspiciousTables,
+            'referentialErrors' => $referentialErrors,
+            'warnings' => $warnings,
+            'schemaMigrations' => is_array($manifest['schemaMigrations'] ?? null) ? array_values($manifest['schemaMigrations']) : [],
+            'policy' => is_array($manifest['policy'] ?? null) ? $manifest['policy'] : null,
             'counts' => [
                 'owners' => count($data['owners'] ?? []),
                 'domains' => count($data['mail_domains'] ?? []),
                 'addresses' => count($data['mail_addresses'] ?? []),
                 'tombstones' => count($data['address_tombstones'] ?? []),
+                'settings' => count($data['app_settings'] ?? []),
                 'policies' => count($data['system_policies'] ?? []),
+                'spamRules' => count($data['spam_rules'] ?? []),
+                'spamListEntries' => count($data['spam_list_entries'] ?? []),
                 'messages' => count($data['messages'] ?? []),
                 'attachments' => count($data['message_attachments'] ?? []),
                 'files' => count($files),
@@ -350,40 +527,78 @@ final class BackupService
     }
 
     /**
-     * @return array<string, int>
+     * @return array<string, mixed>
      */
-    private function restoreExtractedDirectory(string $bundleDir, bool $wipeTargetTables = false): array
-    {
+    private function restoreExtractedDirectory(
+        string $bundleDir,
+        bool $wipeTargetTables = false,
+        bool $allowIncomplete = false,
+        bool $preserveExistingPolicies = true,
+    ): array {
+        $inspected = $this->inspectExtractedDirectory($bundleDir, true);
+        if (!$inspected['isComplete']) {
+            if ($wipeTargetTables && !$allowIncomplete) {
+                throw new RuntimeException(
+                    'Refusing --wipe restore from an incomplete or legacy backup archive. '
+                    . implode(' ', $inspected['warnings'])
+                    . ' Existing policies and anti-spam rules are protected; pass allowIncomplete explicitly only if intentional.'
+                );
+            }
+            if (!$allowIncomplete && ($inspected['missingTables'] !== [] || ($inspected['referentialErrors'] ?? []) !== [])) {
+                throw new RuntimeException(
+                    'Backup archive failed completeness validation: ' . implode(' ', $inspected['warnings'])
+                );
+            }
+            if (($inspected['referentialErrors'] ?? []) !== []) {
+                throw new RuntimeException(
+                    'Backup archive failed referential integrity check: ' . implode('; ', $inspected['referentialErrors'])
+                );
+            }
+        }
+
         $manifestPath = $bundleDir . DIRECTORY_SEPARATOR . 'manifest.json';
-        if (!is_file($manifestPath)) {
-            throw new RuntimeException(sprintf('Backup manifest not found at "%s".', $manifestPath));
-        }
-
-        $raw = file_get_contents($manifestPath);
-        if ($raw === false) {
-            throw new RuntimeException('Failed to read backup manifest.');
-        }
-        $manifest = json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
-        if (!is_array($manifest) || ($manifest['format'] ?? '') !== 'lunvex-backup-v1') {
-            throw new RuntimeException('Unsupported or invalid backup manifest format.');
-        }
-
+        $manifest = json_decode((string) file_get_contents($manifestPath), true, 512, JSON_THROW_ON_ERROR);
         $data = $manifest['data'] ?? [];
         $files = $manifest['files'] ?? [];
         $filesBase = realpath($bundleDir . DIRECTORY_SEPARATOR . 'files');
 
-        // Verify all file checksums and path safety before touching DB or storage
+        foreach (self::REQUIRED_DURABLE_TABLES as $requiredTarget) {
+            if (!$this->tableExists($requiredTarget)) {
+                throw new RuntimeException(sprintf('Target database is missing required table "%s"; run migrations first.', $requiredTarget));
+            }
+        }
+
+        // Prevent silent erasure of existing policies/anti-spam on legacy/incomplete archives
+        $policyTablesWithPreservedData = [];
+        foreach (['system_policies', 'spam_rules', 'spam_list_entries'] as $policyTbl) {
+            $archiveHasRows = is_array($data[$policyTbl] ?? null) && count($data[$policyTbl]) > 0;
+            $archiveMissingOrSuspicious = !array_key_exists($policyTbl, $data)
+                || in_array($policyTbl, $inspected['legacyUnverifiedTables'] ?? [], true);
+            $targetRows = (int) $this->pdo->query("SELECT COUNT(*) FROM {$policyTbl}")->fetchColumn();
+
+            if ($targetRows > 0 && $archiveMissingOrSuspicious && !$archiveHasRows) {
+                if (!$allowIncomplete) {
+                    throw new RuntimeException(
+                        sprintf('Refusing restore: archive lacks verified "%s" data while target DB contains %d existing rows.', $policyTbl, $targetRows)
+                    );
+                }
+                if ($preserveExistingPolicies) {
+                    $policyTablesWithPreservedData[$policyTbl] = true;
+                }
+            }
+        }
+
+        // Stage files into target private storage BEFORE mutating DB rows
         $staged = [];
         foreach ($files as $key => $expectedSha) {
             $keyStr = (string) $key;
-            $this->storage->resolveKeyPath($keyStr); // validates strict key format
+            $this->storage->resolveKeyPath($keyStr);
             if ($filesBase === false) {
                 throw new RuntimeException('Backup files directory is missing.');
             }
-            $srcPath = $filesBase . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $keyStr);
-            $realSrc = realpath($srcPath);
-            if ($realSrc === false || !str_starts_with($realSrc, $filesBase . DIRECTORY_SEPARATOR) || !is_file($realSrc)) {
-                throw new RuntimeException(sprintf('Missing or unsafe backup file "%s".', $keyStr));
+            $realSrc = realpath($filesBase . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $keyStr));
+            if ($realSrc === false || !is_file($realSrc)) {
+                throw new RuntimeException(sprintf('Missing backup file "%s".', $keyStr));
             }
             $bytes = file_get_contents($realSrc);
             if ($bytes === false || !hash_equals((string) $expectedSha, hash('sha256', $bytes))) {
@@ -392,8 +607,7 @@ final class BackupService
 
             $ext = pathinfo($keyStr, PATHINFO_EXTENSION);
             $category = str_starts_with($keyStr, 'eml/') ? 'eml' : 'attachments';
-            $tmp = $this->storage->stageBytes($category, $ext !== '' ? $ext : 'bin', $bytes);
-            $staged[$keyStr] = $tmp;
+            $staged[$keyStr] = $this->storage->stageBytes($category, $ext !== '' ? $ext : 'bin', $bytes);
         }
 
         $this->pdo->beginTransaction();
@@ -401,17 +615,16 @@ final class BackupService
             if ($wipeTargetTables) {
                 $this->pdo->exec('SET FOREIGN_KEY_CHECKS = 0');
                 $tablesToWipe = ['message_attachments', 'messages', 'app_settings', 'address_tombstones', 'mail_addresses', 'mail_domains', 'owners'];
-                if ($this->tableExists('system_policies')) {
-                    $tablesToWipe[] = 'system_policies';
-                }
-                if ($this->tableExists('spam_rules')) {
-                    $tablesToWipe[] = 'spam_rules';
-                }
-                if ($this->tableExists('spam_list_entries')) {
-                    $tablesToWipe[] = 'spam_list_entries';
+                foreach (['system_policies', 'spam_rules', 'spam_list_entries'] as $pt) {
+                    if (!isset($policyTablesWithPreservedData[$pt])) {
+                        $tablesToWipe[] = $pt;
+                    }
                 }
                 foreach ($tablesToWipe as $tbl) {
                     $this->pdo->exec("DELETE FROM {$tbl}");
+                }
+                if ($this->tableExists('storage_reservations')) {
+                    $this->pdo->exec('DELETE FROM storage_reservations');
                 }
                 $this->pdo->exec('SET FOREIGN_KEY_CHECKS = 1');
             }
@@ -436,19 +649,11 @@ final class BackupService
             foreach ($data['app_settings'] ?? [] as $row) {
                 $this->insertRow('app_settings', $row);
             }
-            if ($this->tableExists('system_policies')) {
-                foreach ($data['system_policies'] ?? [] as $row) {
-                    $this->insertRow('system_policies', $row);
-                }
-            }
-            if ($this->tableExists('spam_rules')) {
-                foreach ($data['spam_rules'] ?? [] as $row) {
-                    $this->insertRow('spam_rules', $row);
-                }
-            }
-            if ($this->tableExists('spam_list_entries')) {
-                foreach ($data['spam_list_entries'] ?? [] as $row) {
-                    $this->insertRow('spam_list_entries', $row);
+            foreach (['system_policies', 'spam_rules', 'spam_list_entries'] as $pt) {
+                if (!isset($policyTablesWithPreservedData[$pt])) {
+                    foreach ($data[$pt] ?? [] as $row) {
+                        $this->insertRow($pt, $row);
+                    }
                 }
             }
 
@@ -476,28 +681,114 @@ final class BackupService
             throw $e;
         }
 
-        (new StorageQuotaService($this->pdo, ''))->reconcileCommittedBytes($this->storage->getUsedBytes());
+        (new StorageQuotaService($this->pdo, ''))->reconcileQuotaState($this->storage->getUsedBytes(), true);
 
         return [
             'owners' => count($data['owners'] ?? []),
             'domains' => count($data['mail_domains'] ?? []),
             'addresses' => count($data['mail_addresses'] ?? []),
             'tombstones' => count($data['address_tombstones'] ?? []),
+            'settings' => count($data['app_settings'] ?? []),
+            'policies' => isset($policyTablesWithPreservedData['system_policies']) ? 0 : count($data['system_policies'] ?? []),
+            'spamRules' => isset($policyTablesWithPreservedData['spam_rules']) ? 0 : count($data['spam_rules'] ?? []),
+            'spamListEntries' => isset($policyTablesWithPreservedData['spam_list_entries']) ? 0 : count($data['spam_list_entries'] ?? []),
+            'preservedExistingPolicies' => array_keys($policyTablesWithPreservedData),
+            'warnings' => $inspected['warnings'],
             'messages' => count($data['messages'] ?? []),
             'attachments' => count($data['message_attachments'] ?? []),
             'files' => count($files),
         ];
     }
 
+    /**
+     * @param array<string, mixed> $data
+     * @param array<string, mixed> $files
+     */
+    private function assertReferentialIntegrity(array $data, array $files): void
+    {
+        $errors = $this->collectReferentialErrors($data, $files);
+        if ($errors !== []) {
+            throw new RuntimeException('Backup referential integrity error: ' . implode('; ', $errors));
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     * @param array<string, mixed> $files
+     * @return list<string>
+     */
+    private function collectReferentialErrors(array $data, array $files): array
+    {
+        $errors = [];
+
+        $ownerIds = [];
+        foreach ((array) ($data['owners'] ?? []) as $o) {
+            if (is_array($o) && isset($o['id'])) {
+                $ownerIds[(int) $o['id']] = true;
+            }
+        }
+        $domainIds = [];
+        foreach ((array) ($data['mail_domains'] ?? []) as $d) {
+            if (is_array($d) && isset($d['id'])) {
+                $domainIds[(int) $d['id']] = true;
+            }
+        }
+        $addressIds = [];
+        foreach ((array) ($data['mail_addresses'] ?? []) as $a) {
+            if (!is_array($a) || !isset($a['id'])) {
+                continue;
+            }
+            $addressIds[(int) $a['id']] = true;
+            if (isset($a['owner_id']) && !isset($ownerIds[(int) $a['owner_id']])) {
+                $errors[] = sprintf('Address id=%d references missing owner_id=%d.', (int) $a['id'], (int) $a['owner_id']);
+            }
+            if (isset($a['domain_id']) && !isset($domainIds[(int) $a['domain_id']])) {
+                $errors[] = sprintf('Address id=%d references missing domain_id=%d.', (int) $a['id'], (int) $a['domain_id']);
+            }
+        }
+
+        $messageIds = [];
+        foreach ((array) ($data['messages'] ?? []) as $m) {
+            if (!is_array($m) || !isset($m['id'])) {
+                continue;
+            }
+            $mid = (int) $m['id'];
+            $messageIds[$mid] = true;
+            if (isset($m['address_id']) && !isset($addressIds[(int) $m['address_id']])) {
+                $errors[] = sprintf('Message id=%d references missing address_id=%d.', $mid, (int) $m['address_id']);
+            }
+            if (isset($m['owner_id']) && !isset($ownerIds[(int) $m['owner_id']])) {
+                $errors[] = sprintf('Message id=%d references missing owner_id=%d.', $mid, (int) $m['owner_id']);
+            }
+            if (!empty($m['raw_eml_key']) && !array_key_exists((string) $m['raw_eml_key'], $files)) {
+                $errors[] = sprintf('Message id=%d raw_eml_key "%s" is missing from manifest files.', $mid, (string) $m['raw_eml_key']);
+            }
+        }
+
+        foreach ((array) ($data['message_attachments'] ?? []) as $att) {
+            if (!is_array($att) || !isset($att['id'])) {
+                continue;
+            }
+            $aid = (int) $att['id'];
+            if (isset($att['message_id']) && !isset($messageIds[(int) $att['message_id']])) {
+                $errors[] = sprintf('Attachment id=%d references missing message_id=%d.', $aid, (int) $att['message_id']);
+            }
+            $skey = (string) ($att['storage_key'] ?? '');
+            if ($skey === '' || !array_key_exists($skey, $files)) {
+                $errors[] = sprintf('Attachment id=%d storage_key "%s" is missing from manifest files.', $aid, $skey);
+            }
+        }
+
+        return $errors;
+    }
+
     private function tableExists(string $tableName): bool
     {
-        try {
-            $stmt = $this->pdo->prepare('SHOW TABLES LIKE :t');
-            $stmt->execute(['t' => $tableName]);
-            return $stmt->fetchColumn() !== false;
-        } catch (Throwable) {
-            return false;
-        }
+        $stmt = $this->pdo->prepare(
+            'SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = :table LIMIT 1'
+        );
+        $stmt->execute(['table' => $tableName]);
+        return $stmt->fetchColumn() !== false;
     }
 
     private function removeDirectoryTree(string $dir): void

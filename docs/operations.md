@@ -3,7 +3,7 @@
 ## 1. Service Control (Linux / systemd)
 
 ```bash
-sudo systemctl status nginx php8.3-fpm mariadb postfix lunvex-cleanup.timer lunvex-backup-worker.timer lunvex-collector.timer
+sudo systemctl status nginx php8.3-fpm mariadb postfix lunvex-cleanup.timer lunvex-backup-worker.timer lunvex-collector.timer lunvex-queue-probe.timer
 sudo systemctl reload nginx php8.3-fpm
 sudo systemctl restart postfix
 ```
@@ -55,9 +55,15 @@ Resetting the password via CLI or web settings updates `password_changed_at`, in
   ```bash
   sudo -u lunvex LUNVEX_ENV_FILE=/etc/lunvex-mail/.env php /opt/lunvex-mail/app/bin/backup.php --mode=full --output=/var/backups/lunvex-mail/full-$(date -u +%Y%m%d-%H%M)
   ```
-- **Restore into an isolated/clean database** (SHA-256 verified):
+- **Audit/repair POSIX storage permissions (`2750`/`0640` committed, `0700` staging):**
   ```bash
-  sudo -u lunvex LUNVEX_ENV_FILE=/etc/lunvex-mail/.env php /opt/lunvex-mail/app/bin/restore.php --from=/var/backups/lunvex-mail/daily-20261202
+  sudo -u lunvex LUNVEX_ENV_FILE=/etc/lunvex-mail/.env php /opt/lunvex-mail/app/bin/storage-permissions.php --check --group=lunvex --json
+  sudo -u lunvex LUNVEX_ENV_FILE=/etc/lunvex-mail/.env php /opt/lunvex-mail/app/bin/storage-permissions.php --apply --group=lunvex --json
+  ```
+- **Restore into an isolated/clean database** (manifest v3 + SHA-256 verified; inspect first with `--dry-run`):
+  ```bash
+  sudo -u lunvex LUNVEX_ENV_FILE=/etc/lunvex-mail/.env php /opt/lunvex-mail/app/bin/restore.php --from=/var/backups/lunvex-mail/local/<backup_uid>.tar.gz --dry-run
+  sudo -u lunvex LUNVEX_ENV_FILE=/etc/lunvex-mail/.env php /opt/lunvex-mail/app/bin/restore.php --from=/var/backups/lunvex-mail/local/<backup_uid>.tar.gz
   ```
 
 ## 5. Hosting Additional Websites on the Same Nginx Server

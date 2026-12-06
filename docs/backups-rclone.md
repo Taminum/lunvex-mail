@@ -2,9 +2,11 @@
 
 Lunvex Mail uses native database snapshots (`REPEATABLE READ`) paired with private mail files (`manifest.json` + SHA-256 checksums -> `.tar.gz`), uploaded by the isolated background worker (`bin/worker.php`) to an encrypted **`rclone` `crypt` remote** targeting a dedicated Google Drive folder (`Lunvex-Mail/backups`).
 
-**Security Guarantees:**
+**Security & Integrity Guarantees:**
 - **No Web Access to Secrets:** `php-fpm` (`lunvex`) never reads `/etc/lunvex-mail/rclone/rclone.conf` (`0700` dir and `0600` file owned exclusively by `lunvex-backup:lunvex-backup`, without `lunvex` group membership), holds no Google OAuth tokens, and never invokes `rclone` directly. Only `/api/admin/*` job rows are queued into MariaDB.
 - **Content + Filename Encryption:** `rclone crypt` encrypts both archive contents and filenames before leaving the VPS.
+- **Manifest v3 Completeness Verification:** Backups enforce `manifestVersion = 3` covering all required durable tables (`owners`, `mail_domains`, `mail_addresses`, `address_tombstones`, `messages`, `message_attachments`, `app_settings`, `system_policies`, `storage_usage_counters`, `spam_list_entries`, `spam_rules`, plus `backup_runs` metadata). SHA-256 verification (`bytesIntegrityVerified`) stays separated from schema completeness (`completenessVerified`) and isolated DB restore drills (`restoreDrillTested`). Legacy/incomplete archives are never marked `Verified`, are refused by `--wipe` by default unless explicitly confirmed (`--allow-incomplete`), and preserve existing `system_policies`, `spam_rules`, and `spam_list_entries` unless `--overwrite-policies-from-incomplete` is passed.
+- **Audit & Security Logs Exclusion Policy:** Volatile diagnostic/audit tables (`system_events`, `admin_audit_logs`) are intentionally **excluded** from regular `essential` and `full` archives so high-volume logs rotate independently without bloating backups or blocking recovery. Retain historical logs separately at OS/DB layer if compliance requires it.
 - **No Destructive `sync`:** Immutable per-backup folders (`<backup_uid>/...`) are uploaded via `copyto` + verified before publishing `<backup_uid>.verified.json` last. Failed remote uploads never touch or invalidate valid local backups.
 - **Last-Good Protection:** Retention always preserves at least the newest verified local and newest verified remote backup regardless of count settings.
 

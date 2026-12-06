@@ -1,6 +1,6 @@
 # Lunvex Mail — Product Roadmap
 
-**Status:** `v1.0.0` stable baseline accepted and closed (`v1.0.0-rc.2` verified in production exploitation); **`v1.1.0 — Administration & Usability`** is now the active development milestone.  
+**Status:** `v1.0.0` stable baseline accepted and closed (`v1.0.0-rc.2` verified in production exploitation); **`v1.1.0 — Administration & Usability`** engineering is feature-complete in **`v1.1.0-rc.3`** (pending final live VPS acceptance).  
 **Product:** Independent, self-hosted, single-owner, receive-only personal email address manager.  
 **Repository:** Private GitHub repository (`main` default branch; public release, `LICENSE` copyright holder notice, and public GitHub Releases held pending explicit owner sign-off).
 
@@ -28,7 +28,7 @@
 | `v1.0.0-rc.1` | Full Web App & Deployment Kit | Dark-first EN/RU web UI, safe static-shell PWA, Linux/Postfix/Nginx/PHP-FPM templates, preflight checker, clean-install VPS handoff, CI, PHP 8.3/8.5 + Firefox E2E verification (**Completed**) |
 | `v1.0.0-rc.2` | Reader Dark Mode & Layout Patch | Theme-adapted dark HTML email body, per-message `Original` look toggle with full tracker blocking intact, compact short-message sizing (no artificial min-height), non-resetting polling, full-card **Compact / Full width** reading pane toggle (`Maximize2`/`Minimize2`), seamless upgrade preserving `rc.1` data/settings (**Completed**) |
 | `v1.0.0` | Foundation / Production Acceptance | Stable production baseline promoted from `v1.0.0-rc.2` after live VPS exploitation acceptance (`v1.0.0` tagged on private repo; public publication & `LICENSE` holder held) (**Completed**) |
-| `v1.1.0` | Administration & Usability | Reader Mode, per-message height & Reset, wide-table/tracker UX, font/density prefs, explicit locale timestamps, OTP/classifier fixes, asset versioning, CRUD-only `bin/migrate.php`, web Administration console, unified runtime policy, dynamic storage quota, local & encrypted Google Drive backups (`rclone` + `crypt`), anti-spam/quarantine & optional Rspamd, retention policy, operational visibility & logs (**In Progress — Active Target**) |
+| `v1.1.0` | Administration & Usability | Reader Mode, working Interface scale (`90%–150%`) & Density, unified View menu, per-message height & Reset, Web Administration console, unified runtime policy, dynamic storage quota (`KiB`/`MiB`/`GiB`), Backup v3 completeness & encrypted Google Drive backups (`rclone crypt`), POSIX storage/queue probes (`bin/storage-permissions.php`, `lunvex-queue-probe`), anti-spam/quarantine & optional Rspamd, retention policy, operational visibility & UTC logs (**`v1.1.0-rc.3` Ready — Pending VPS Acceptance**) |
 | `v1.2.0` | Integration | Address notes/tags, site filters, bulk actions with preview, versioned REST API with scoped revocable tokens, SSRF-safe signed webhooks |
 | `v1.3.0` | Companion (Firefox First) | Native Firefox WebExtension for alias generation/selection, OTP copy, recent inbox popup, minimal permissions |
 | `v1.4.0` | Mobility & Security | Enhanced PWA install/offline shell UX, opt-in privacy-preserving Web Push, Passkeys/WebAuthn, active session/device management |
@@ -61,7 +61,7 @@ Versions describe release goals rather than fixed calendar dates. The `v1.0.x` r
 
 ---
 
-## 5. `v1.1.0` — Administration & Usability (`v1.1.0-rc.1` Implemented; Pending Live VPS Acceptance)
+## 5. `v1.1.0` — Administration & Usability (`v1.1.0-rc.3` Ready — Pending Live VPS Acceptance)
 
 ### 5.1. P0/P1 — Reader Experience, OTP/Classifier Accuracy, i18n & Migration Fixes *(Implemented in `v1.1.0-rc.1`)*
 *(Building upon `v1.0.0-rc.2` dark reader, Original look toggle, Compact/Full width layout, and non-resetting poll handling)*
@@ -97,10 +97,11 @@ Versions describe release goals rather than fixed calendar dates. The `v1.0.x` r
 - Added **System** panel backed by non-root `bin/collector.php` / `lunvex-collector.{service,timer}` displaying deployed version/commit, DB size/version, Postfix `message_size_limit` & queue summary, and service statuses (`active`/`unknown`/`not_configured`/`unavailable`).
 - Added **Logs & Security** panel with redacted paginated/filterable System Events & Admin Audit diffs plus owner password-reauthenticated revocation of all other active sessions (`auth_epoch`).
 
-### 5.7. Release Gates (`v1.1.0-rc.2`)
-- Forward-only migrations (`002`, `003`, `004`) preserving all `v1.0.0` aliases, messages, pins, and settings; paused maintenance-window ordering, mandatory post-migration `REVOKE` of temporary `lunvex_app` DDL grants, non-destructive rollback quota reconciliation (`bin/quota-reconcile.php`), explicit timer transitions, and PHP 8.3–8.5 `PHP_FPM_SERVICE` support documented in [UPDATE_HANDOFF.md](UPDATE_HANDOFF.md).
-- Balanced two-card **Administration -> Overview** layout (`Effective mail limits` beside `Service & queue health`), worker-probed `Connected` local backup status, PHP 8.3/8.5 automated unit/integration suite, POSIX isolation drills, Postfix `EX_TEMPFAIL` retry, and headless Firefox desktop/mobile E2E verified locally.
-- **Remaining VPS acceptance gates prior to closing `v1.1.0`:** Live maintenance-window upgrade & external SMTP verification on VPS and an isolated Google Drive `rclone crypt` download/decrypt/recovery drill once Google Drive OAuth is provisioned on the server.
+### 5.7. Release Gates & Polish (`v1.1.0-rc.2` -> `v1.1.0-rc.3`)
+- Forward-only migrations (`002`, `003`, `004`) preserving all `v1.0.0` aliases, messages, pins, and settings; paused maintenance-window ordering, mandatory post-migration `REVOKE` of temporary `lunvex_app` DDL grants, non-destructive rollback quota reconciliation (`bin/quota-reconcile.php`), explicit timer transitions, cleanup of temporary permission workarounds, and PHP 8.3–8.5 `PHP_FPM_SERVICE` support documented in [UPDATE_HANDOFF.md](UPDATE_HANDOFF.md).
+- **`v1.1.0-rc.3` production hardening & UI refinement:** Manifest v3 backup completeness verification blocking incomplete `--wipe` restores and documenting exclusion of `system_events`/`admin_audit_logs`; deterministic `2750`/`0640` POSIX storage permissions under Postfix `umask 0077` plus `bin/storage-permissions.php`; isolated `postfix:lunvex` `lunvex-queue-probe.{service,timer}` and honest telemetry distinction (`telemetry_unavailable`/`partial_telemetry` vs stopped core services vs unconfigured integrations); full UI/Admin/mobile polish (`Interface scale`, compact Category filter & single-row reader toolbar, noticeable `Full width` vs `Compact` toggle, unified `View` menu, collapsible sandbox bar, human-readable backup schedules/durations, consistent `KiB`/`MiB`/`GiB` units, true `UTC` log timestamps, and graphite+teal control styling).
+- Verified across PHP 8.5.13 Unit (`34/34`), PHP 8.3.6 Unit+Integration (`43/43` with MariaDB 10.11), `v1.1.0-rc.2 -> v1.1.0-rc.3` upgrade/rollback/re-upgrade drill, backup v3 restore drill, POSIX `umask 0077` & `rclone.conf` isolation, `lunvex-queue-probe`, and Playwright Firefox E2E (`1920x1080`, `1440x900`, `1024x768`, `390x844`, Dark/Light, EN/RU, `100%/125%/150%`).
+- **Remaining VPS acceptance gates prior to closing `v1.1.0`:** Live maintenance-window upgrade to `v1.1.0-rc.3`, real external SMTP delivery & systemd service/timer verification on VPS, and an isolated Google Drive `rclone crypt` download/decrypt/recovery drill once Google Drive OAuth is provisioned on the server.
 
 ---
 

@@ -210,4 +210,178 @@ final class WorkerIsolationAndCollectorUnitTest extends TestCase
         @rmdir($restrictedSub);
         @rmdir($tmpDir);
     }
+
+    public function testPostfixUnitFallbackQueueProbeStalenessAndUnifiedHealthAssessment(): void
+    {
+        $pdo = $this->createStub(PDO::class);
+        $tmpDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'lunvex_mon_' . bin2hex(random_bytes(4));
+        mkdir($tmpDir, 0750, true);
+        $probeFile = $tmpDir . DIRECTORY_SEPARATOR . 'postfix-queue.json';
+
+        $now = 1_760_000_000;
+        $cfg = AppConfig::fromArray([
+            'APP_URL' => 'https://temp.example.test',
+            'APP_SECRET' => str_repeat('m', 64),
+            'MAIL_PRIMARY_DOMAIN' => 'example.test',
+            'MAIL_HOST' => 'mail.example.test',
+            'DB_NAME' => 'lunvex_mail',
+            'DB_USER' => 'lunvex_app',
+            'DB_PASSWORD' => 'secret-pass',
+            'STORAGE_PATH' => $tmpDir,
+            'POSTFIX_QUEUE_PROBE_PATH' => $probeFile,
+            'TELEMETRY_STALE_SECONDS' => '300',
+        ]);
+
+        // Case A: postfix@-.service not-found, postfix.service active/exited + :25 listening, fresh queued probe
+        file_put_contents($probeFile, json_encode([
+            'status' => 'queued',
+            'count' => 3,
+            'oldestAgeSeconds' => 42,
+            'collectedAtUtc' => gmdate('Y-m-d\TH:i:s\Z', $now - 30),
+            'error' => null,
+        ], JSON_THROW_ON_ERROR));
+
+        $runnerSingleUnit = static function (array $cmd): array {
+            if (($cmd[0] ?? '') === 'systemctl' && ($cmd[1] ?? '') === '--version') {
+                return ['exitCode' => 0, 'stdout' => "systemd 255\n", 'stderr' => ''];
+            }
+            if (($cmd[0] ?? '') === 'systemctl' && ($cmd[1] ?? '') === 'show') {
+                $unit = $cmd[2] ?? '';
+                if ($unit === 'postfix@-.service') {
+                    return ['exitCode' => 0, 'stdout' => "LoadState=not-found\nActiveState=inactive\nSubState=dead\n", 'stderr' => ''];
+                }
+                if ($unit === 'postfix.service') {
+                    return ['exitCode' => 0, 'stdout' => "LoadState=loaded\nActiveState=active\nSubState=exited\n", 'stderr' => ''];
+                }
+                return ['exitCode' => 1, 'stdout' => '', 'stderr' => 'unsupported'];
+            }
+            if (($cmd[0] ?? '') === 'systemctl' && ($cmd[1] ?? '') === 'is-active') {
+                $unit = $cmd[2] ?? '';
+                if ($unit === 'postfix@-.service') {
+                    return ['exitCode' => 3, 'stdout' => "inactive\n", 'stderr' => ''];
+                }
+                if ($unit === 'rspamd.service') {
+                    return ['exitCode' => 3, 'stdout' => "inactive\n", 'stderr' => ''];
+                }
+                return ['exitCode' => 0, 'stdout' => "active\n", 'stderr' => ''];
+            }
+            return ['exitCode' => 1, 'stdout' => '', 'stderr' => 'unsupported'];
+        };
+
+        $stmtMock = $this->createStub(\PDOStatement::class);
+        $stmtMock->method('fetchColumn')->willReturn('10.11.6-MariaDB');
+        $stmtMock->method('execute')->willReturn(true);
+        $pdo->method('query')->willReturn($stmtMock);
+        $pdo->method('prepare')->willReturn($stmtMock);
+
+        $collectorOk = new SystemCollectorService(
+            $pdo,
+            $cfg,
+            dirname(__DIR__, 2),
+            null,
+            $runnerSingleUnit,
+            '8.3',
+            static fn (): bool => true,
+            static fn (): int => $now,
+        );
+        $collected = $collectorOk->collectAndSave();
+        self::assertSame('postfix.service', $collected['postfixUnit']);
+        self::assertSame('active', $collected['services']['postfix']);
+        self::assertSame('queued', $collected['postfixQueue']['status']);
+        self::assertSame(3, $collected['postfixQueue']['count']);
+
+        $fakeSummaryHealthy = [
+            'collectorAvailable' => true,
+            'collectorStale' => false,
+            'services' => [
+                'mariadb' => 'active',
+                'nginx' => 'active',
+                'phpFpm' => 'active',
+                'postfix' => 'active',
+                'cleanupTimer' => 'active',
+                'backupWorkerTimer' => 'active',
+                'queueProbeTimer' => 'active',
+                'rspamd' => 'not_configured',
+            ],
+            'postfixQueue' => ['status' => 'empty', 'count' => 0, 'oldestAgeSeconds' => null],
+            'paths' => ['rspamdConfigured' => false, 'rcloneConfigured' => false],
+        ];
+        $healthy = $collectorOk->buildHealthAssessment($fakeSummaryHealthy, ['spam' => ['rspamdEnabled' => false]], ['quotaStatus' => 'healthy']);
+        self::assertSame('healthy', $healthy['healthStatus']);
+        self::assertSame([], $healthy['warnings']);
+
+        // Case B: postfix.service exited WITHOUT :25 listening + queue error -> MUST NOT look healthy
+        $collectorDegraded = new SystemCollectorService(
+            $pdo,
+            $cfg,
+            dirname(__DIR__, 2),
+            null,
+            $runnerSingleUnit,
+            '8.3',
+            static fn (): bool => false,
+            static fn (): int => $now,
+        );
+        file_put_contents($probeFile, json_encode([
+            'status' => 'error',
+            'count' => null,
+            'oldestAgeSeconds' => null,
+            'collectedAtUtc' => gmdate('Y-m-d\TH:i:s\Z', $now - 5),
+            'error' => 'showq unreachable',
+        ], JSON_THROW_ON_ERROR));
+        $badCollected = $collectorDegraded->collectAndSave();
+        self::assertSame('degraded', $badCollected['services']['postfix']);
+        self::assertSame('error', $badCollected['postfixQueue']['status']);
+        self::assertNull($badCollected['postfixQueue']['count']);
+
+        // Case C: stale queue probe must never report Healthy
+        file_put_contents($probeFile, json_encode([
+            'status' => 'empty',
+            'count' => 0,
+            'oldestAgeSeconds' => null,
+            'collectedAtUtc' => gmdate('Y-m-d\TH:i:s\Z', $now - 900),
+            'error' => null,
+        ], JSON_THROW_ON_ERROR));
+        $staleSummary = $fakeSummaryHealthy;
+        $staleSummary['postfixQueue'] = $collectorOk->collectAndSave()['postfixQueue'];
+        self::assertSame('stale', $staleSummary['postfixQueue']['status']);
+        $staleAssess = $collectorOk->buildHealthAssessment($staleSummary, ['spam' => ['rspamdEnabled' => false]]);
+        self::assertSame('warning', $staleAssess['healthStatus']);
+        self::assertNotSame([], $staleAssess['warnings']);
+
+        // Case D: non-systemd container telemetry gap vs actual stopped core service
+        $containerSummary = [
+            'collectorAvailable' => true,
+            'collectorStale' => false,
+            'systemdAvailable' => false,
+            'smtpPort25Listening' => true,
+            'services' => [
+                'mariadb' => 'active',
+                'nginx' => 'unknown',
+                'phpFpm' => 'unknown',
+                'postfix' => 'unknown',
+                'cleanupTimer' => 'unknown',
+                'backupWorkerTimer' => 'unknown',
+                'queueProbeTimer' => 'unknown',
+                'rspamd' => 'not_configured',
+            ],
+            'postfixQueue' => ['status' => 'empty', 'count' => 0, 'oldestAgeSeconds' => null],
+            'paths' => ['rspamdConfigured' => false, 'rcloneConfigured' => false],
+        ];
+        $containerAssess = $collectorOk->buildHealthAssessment($containerSummary, ['spam' => ['rspamdEnabled' => false]], ['quotaStatus' => 'healthy']);
+        self::assertSame('warning', $containerAssess['healthStatus']);
+        self::assertSame('partial_telemetry', $containerAssess['healthDetail']);
+        self::assertCount(1, $containerAssess['warnings']);
+        self::assertSame('SYSTEMD_UNAVAILABLE', $containerAssess['warningItems'][0]['code']);
+
+        // Stopped mandatory service still escalates cleanly to critical
+        $stoppedSummary = $fakeSummaryHealthy;
+        $stoppedSummary['systemdAvailable'] = true;
+        $stoppedSummary['services']['postfix'] = 'inactive';
+        $stoppedAssess = $collectorOk->buildHealthAssessment($stoppedSummary, ['spam' => ['rspamdEnabled' => false]], ['quotaStatus' => 'healthy']);
+        self::assertSame('critical', $stoppedAssess['healthStatus']);
+        self::assertSame('critical', $stoppedAssess['healthDetail']);
+
+        @unlink($probeFile);
+        @rmdir($tmpDir);
+    }
 }

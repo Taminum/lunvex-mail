@@ -303,7 +303,7 @@ final class OwnerAuthService
     }
 
     /**
-     * @return array{locale: string, theme: string, readerWidth: string, fontSize: string, density: string, defaultTtl: string, soundEnabled: bool, desktopNotifications: bool}
+     * @return array{locale: string, theme: string, readerWidth: string, uiScale: string, fontSize: string, density: string, defaultTtl: string, soundEnabled: bool, desktopNotifications: bool}
      */
     public function getSettings(int $ownerId): array
     {
@@ -317,7 +317,16 @@ final class OwnerAuthService
         $locale = in_array($map['locale'] ?? '', ['en', 'ru'], true) ? $map['locale'] : self::DEFAULT_LOCALE;
         $theme = in_array($map['theme'] ?? '', ['dark', 'light', 'system'], true) ? $map['theme'] : self::DEFAULT_THEME;
         $readerWidth = in_array($map['reader_width'] ?? '', ['compact', 'full'], true) ? $map['reader_width'] : 'compact';
-        $fontSize = in_array($map['font_size'] ?? '', ['small', 'default', 'large'], true) ? $map['font_size'] : 'default';
+        $uiScale = isset($map['ui_scale'])
+            ? self::normalizeUiScale($map['ui_scale'])
+            : self::normalizeUiScale($map['font_size'] ?? 'default');
+        $fontSize = in_array($map['font_size'] ?? '', ['small', 'default', 'large'], true)
+            ? $map['font_size']
+            : match ($uiScale) {
+                '90' => 'small',
+                '125', '150' => 'large',
+                default => 'default',
+            };
         $density = in_array($map['density'] ?? '', ['compact', 'comfortable'], true) ? $map['density'] : 'comfortable';
         $defaultTtl = $map['default_ttl'] ?? $this->config->defaultTtlPreset->value;
         try {
@@ -330,6 +339,7 @@ final class OwnerAuthService
             'locale' => $locale,
             'theme' => $theme,
             'readerWidth' => $readerWidth,
+            'uiScale' => $uiScale,
             'fontSize' => $fontSize,
             'density' => $density,
             'defaultTtl' => $defaultTtl,
@@ -338,9 +348,21 @@ final class OwnerAuthService
         ];
     }
 
+    public static function normalizeUiScale(mixed $raw): string
+    {
+        $val = is_scalar($raw) ? strtolower(trim((string) $raw)) : '';
+        return match ($val) {
+            '90', 'small' => '90',
+            '110' => '110',
+            '125', 'large' => '125',
+            '150' => '150',
+            default => '100',
+        };
+    }
+
     /**
      * @param array<string, mixed> $input
-     * @return array{locale: string, theme: string, readerWidth: string, fontSize: string, density: string, defaultTtl: string, soundEnabled: bool, desktopNotifications: bool}
+     * @return array{locale: string, theme: string, readerWidth: string, uiScale: string, fontSize: string, density: string, defaultTtl: string, soundEnabled: bool, desktopNotifications: bool}
      */
     public function updateSettings(int $ownerId, array $input): array
     {
@@ -355,8 +377,32 @@ final class OwnerAuthService
         if (isset($input['readerWidth']) && in_array($input['readerWidth'], ['compact', 'full'], true)) {
             $current['readerWidth'] = (string) $input['readerWidth'];
         }
-        if (isset($input['fontSize']) && in_array($input['fontSize'], ['small', 'default', 'large'], true)) {
-            $current['fontSize'] = (string) $input['fontSize'];
+        if (isset($input['uiScale']) && is_scalar($input['uiScale'])) {
+            $rawScale = strtolower(trim((string) $input['uiScale']));
+            if (in_array($rawScale, ['90', '100', '110', '125', '150', 'small', 'default', 'large'], true)) {
+                $current['uiScale'] = self::normalizeUiScale($rawScale);
+                $current['fontSize'] = match ($current['uiScale']) {
+                    '90' => 'small',
+                    '125', '150' => 'large',
+                    default => 'default',
+                };
+            }
+        }
+        if (isset($input['fontSize']) && is_scalar($input['fontSize'])) {
+            $rawFont = strtolower(trim((string) $input['fontSize']));
+            if (in_array($rawFont, ['small', 'default', 'large'], true)) {
+                $current['fontSize'] = $rawFont;
+                if (!isset($input['uiScale'])) {
+                    $current['uiScale'] = self::normalizeUiScale($rawFont);
+                }
+            } elseif (in_array($rawFont, ['90', '100', '110', '125', '150'], true)) {
+                $current['uiScale'] = $rawFont;
+                $current['fontSize'] = match ($rawFont) {
+                    '90' => 'small',
+                    '125', '150' => 'large',
+                    default => 'default',
+                };
+            }
         }
         if (isset($input['density']) && in_array($input['density'], ['compact', 'comfortable'], true)) {
             $current['density'] = (string) $input['density'];
@@ -375,6 +421,7 @@ final class OwnerAuthService
             'locale' => $current['locale'],
             'theme' => $current['theme'],
             'reader_width' => $current['readerWidth'],
+            'ui_scale' => $current['uiScale'],
             'font_size' => $current['fontSize'],
             'density' => $current['density'],
             'default_ttl' => $current['defaultTtl'],

@@ -20,6 +20,7 @@ if (!isset($_SESSION['login_csrf'])) {
 $initialLocale = OwnerAuthService::DEFAULT_LOCALE;
 $initialTheme = OwnerAuthService::DEFAULT_THEME;
 $initialReaderWidth = 'compact';
+$initialUiScale = '100';
 $initialFontSize = 'default';
 $initialDensity = 'comfortable';
 if ($session !== null) {
@@ -27,9 +28,11 @@ if ($session !== null) {
     $initialLocale = $settings['locale'];
     $initialTheme = $settings['theme'];
     $initialReaderWidth = $settings['readerWidth'];
+    $initialUiScale = $settings['uiScale'] ?? '100';
     $initialFontSize = $settings['fontSize'];
     $initialDensity = $settings['density'];
 }
+$initialScaleFactor = (string) (((int) $initialUiScale) / 100);
 
 $assetVersion = AppVersion::assetVersion(Bootstrap::projectRoot());
 $cspNonce = base64_encode(random_bytes(16));
@@ -66,12 +69,15 @@ header(
 <html lang="<?= htmlspecialchars($initialLocale, ENT_QUOTES) ?>"
       data-theme="<?= htmlspecialchars($htmlThemeAttr, ENT_QUOTES) ?>"
       data-reader-width="<?= htmlspecialchars($initialReaderWidth, ENT_QUOTES) ?>"
+      data-ui-scale="<?= htmlspecialchars($initialUiScale, ENT_QUOTES) ?>"
       data-font-size="<?= htmlspecialchars($initialFontSize, ENT_QUOTES) ?>"
       data-density="<?= htmlspecialchars($initialDensity, ENT_QUOTES) ?>"
-      data-asset-version="<?= htmlspecialchars($assetVersion, ENT_QUOTES) ?>">
+      data-asset-version="<?= htmlspecialchars($assetVersion, ENT_QUOTES) ?>"
+      style="--ui-scale: <?= htmlspecialchars($initialScaleFactor, ENT_QUOTES) ?>;">
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="text-scale" content="scale">
     <meta name="theme-color" content="#0b0c0e">
     <meta name="lunvex-login-csrf" content="<?= htmlspecialchars((string) $_SESSION['login_csrf'], ENT_QUOTES) ?>">
     <title>Lunvex Mail</title>

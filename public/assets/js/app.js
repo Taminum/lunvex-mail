@@ -10,12 +10,13 @@ import {
     clearSavedReaderHeight,
     createInitialState,
     normalizeDensity,
-    normalizeFontSize,
     normalizeReaderWidth,
+    normalizeUiScale,
     PREF_KEYS,
     resetPrivateSessionState,
     saveReaderHeight,
     saveUiPref,
+    VALID_UI_SCALES,
 } from '/assets/js/state.js';
 import {
     applyReaderWidthUi,
@@ -23,6 +24,7 @@ import {
     escapeHtml,
     estimateHtmlFrameHeight,
     formatLocalDateTime,
+    getActiveReaderViewMode,
     iconSvg,
     renderAddressesPane,
     renderListPane,
@@ -87,14 +89,15 @@ function applyReaderWidth(widthMode) {
     applyReaderWidthUi(state);
 }
 
-function applyTypographyAndDensity(fontSize, density) {
-    const normFont = normalizeFontSize(fontSize);
+function applyTypographyAndDensity(uiScaleOrFontSize, density) {
+    const normScale = normalizeUiScale(uiScaleOrFontSize);
     const normDensity = normalizeDensity(density);
-    state.settings.fontSize = normFont;
+    state.settings.uiScale = normScale;
     state.settings.density = normDensity;
-    saveUiPref(PREF_KEYS.FONT_SIZE, normFont);
+    saveUiPref(PREF_KEYS.UI_SCALE, normScale);
     saveUiPref(PREF_KEYS.DENSITY, normDensity);
-    document.documentElement.dataset.fontSize = normFont;
+    document.documentElement.dataset.uiScale = normScale;
+    document.documentElement.style.setProperty('--ui-scale', String(Number(normScale) / 100));
     document.documentElement.dataset.density = normDensity;
     if (state.authenticated && state.selectedMessageDetail) {
         renderReaderPane(state, resolveTheme(state.settings.theme), state.selectedMessageDetail._hydratedHtml || null);
@@ -222,7 +225,7 @@ async function boot() {
     applyTheme(state.settings.theme);
     applyLocale(state.settings.locale);
     applyReaderWidth(state.settings.readerWidth);
-    applyTypographyAndDensity(state.settings.fontSize, state.settings.density);
+    applyTypographyAndDensity(state.settings.uiScale || state.settings.fontSize, state.settings.density);
     applySavedPaneWidths();
     registerServiceWorker();
 
@@ -357,7 +360,7 @@ function hydrateAuthenticatedSession(session) {
         applyLocale(state.settings.locale);
         applyTheme(state.settings.theme);
         applyReaderWidth(state.settings.readerWidth);
-        applyTypographyAndDensity(state.settings.fontSize, state.settings.density);
+        applyTypographyAndDensity(state.settings.uiScale || state.settings.fontSize, state.settings.density);
         state.uiRefs.createTtl = session.defaultTtlPreset || state.settings.defaultTtl || '24h';
     }
 }
@@ -585,13 +588,142 @@ function stopPolling() {
     }
 }
 
-function closeAllPopovers() {
-    const settingsPop = document.getElementById('settings-popover');
-    const addrMenu = document.getElementById('address-menu-popover');
-    const settingsBtn = document.getElementById('open-settings-btn');
-    if (settingsPop) settingsPop.hidden = true;
-    if (addrMenu) addrMenu.hidden = true;
-    if (settingsBtn) settingsBtn.setAttribute('aria-expanded', 'false');
+let lastMenuTriggerEl = null;
+
+function closeAllPopovers(restoreFocus = false) {
+    for (const id of ['settings-popover', 'address-menu-popover', 'reader-view-popover', 'reader-more-popover']) {
+        const el = document.getElementById(id);
+        if (el) el.hidden = true;
+    }
+    for (const btnId of ['open-settings-btn', 'reader-view-menu-btn', 'reader-more-menu-btn']) {
+        const b = document.getElementById(btnId);
+        if (b) b.setAttribute('aria-expanded', 'false');
+    }
+    if (restoreFocus && lastMenuTriggerEl && document.contains(lastMenuTriggerEl)) {
+        lastMenuTriggerEl.focus();
+    }
+    lastMenuTriggerEl = null;
+}
+
+function positionPopoverNearAnchor(pop, anchorEl, alignRight = false) {
+    const rect = anchorEl.getBoundingClientRect();
+    pop.hidden = false;
+    pop.style.visibility = 'hidden';
+    const popRect = pop.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const width = Math.max(220, popRect.width || 240);
+    const height = popRect.height || 180;
+
+    let left = alignRight ? rect.right - width : rect.left;
+    left = Math.max(10, Math.min(vw - width - 10, left));
+    let top = rect.bottom + 6;
+    if (top + height > vh - 10 && rect.top - height - 6 >= 10) {
+        top = rect.top - height - 6;
+    }
+    pop.style.left = `${Math.round(left)}px`;
+    pop.style.right = 'auto';
+    pop.style.top = `${Math.round(top)}px`;
+    pop.style.visibility = '';
+}
+
+function openReaderViewPopover(anchorEl, focusFirstItem = false) {
+    const pop = document.getElementById('reader-view-popover');
+    const msg = state.selectedMessageDetail;
+    if (!pop || !msg) return;
+    const wasOpen = !pop.hidden;
+    closeAllPopovers();
+    if (wasOpen) return;
+
+    const hasHtml = Boolean(msg.htmlSanitized);
+    const activeView = getActiveReaderViewMode(state, hasHtml);
+    const itemHtml = (id, icon, label, hint = null, extraClass = '') => {
+        const selected = activeView === id;
+        return `
+            <button type="button" class="menu-action reader-menu-item ${selected ? 'is-selected' : ''} ${extraClass}" role="menuitemradio" aria-checked="${selected ? 'true' : 'false'}" data-set-reader-view="${id}">
+                <span class="menu-item-check" aria-hidden="true">${selected ? iconSvg('check', 'icon-sm') : ''}</span>
+                ${iconSvg(icon, 'icon-sm')}
+                <span class="menu-item-text">
+                    <span class="menu-item-title">${escapeHtml(label)}</span>
+                    ${hint ? `<span class="menu-item-hint">${escapeHtml(hint)}</span>` : ''}
+                </span>
+            </button>
+        `;
+    };
+
+    pop.innerHTML = hasHtml
+        ? `
+            ${itemHtml('formatted', 'file-code', t('reader.viewFormatted'), t('reader.viewFormattedHint'))}
+            ${itemHtml('reader', 'book-open', t('reader.viewReader'), t('reader.viewReaderHint'))}
+            ${itemHtml('plain', 'mail', t('reader.viewPlain'), t('reader.viewPlainHint'))}
+            <div class="popover-divider" role="separator"></div>
+            ${itemHtml('original', 'eye', t('reader.viewOriginal'), t('reader.viewOriginalHint'))}
+          `
+        : `${itemHtml('plain', 'mail', t('reader.viewPlain'), t('reader.viewPlainHint'))}`;
+
+    positionPopoverNearAnchor(pop, anchorEl, false);
+    anchorEl.setAttribute('aria-expanded', 'true');
+    lastMenuTriggerEl = anchorEl;
+    if (focusFirstItem) {
+        pop.querySelector('[role="menuitemradio"]')?.focus();
+    }
+}
+
+function openReaderMorePopover(anchorEl, focusFirstItem = false) {
+    const pop = document.getElementById('reader-more-popover');
+    const msg = state.selectedMessageDetail;
+    if (!pop || !msg) return;
+    const wasOpen = !pop.hidden;
+    closeAllPopovers();
+    if (wasOpen) return;
+
+    const wrap = document.getElementById('reader-iframe-wrap');
+    const hasCustomH = Boolean(wrap && wrap.dataset.customHeight === '1');
+    const items = [
+        `
+            <button type="button" class="menu-action" role="menuitem" id="reader-unread-btn">
+                ${iconSvg('mail-open', 'icon-sm')}
+                <span>${escapeHtml(t(msg.isRead ? 'reader.markUnread' : 'reader.markRead'))}</span>
+            </button>
+        `,
+        `
+            <button type="button" class="menu-action" role="menuitem" id="reader-spam-btn">
+                ${iconSvg(msg.isSpam ? 'shield-check' : 'shield-alert', 'icon-sm')}
+                <span>${escapeHtml(t(msg.isSpam ? 'reader.notSpam' : 'reader.markSpam'))}</span>
+            </button>
+        `,
+    ];
+    if (msg.hasRawEml) {
+        items.push(`
+            <a class="menu-action" role="menuitem" id="reader-download-eml-link" href="/api/messages/${msg.id}/eml" download style="text-decoration:none;">
+                ${iconSvg('download', 'icon-sm')}
+                <span>${escapeHtml(t('reader.downloadEml'))}</span>
+            </a>
+        `);
+    }
+    if (hasCustomH) {
+        items.push(`
+            <button type="button" class="menu-action" role="menuitem" id="reader-reset-height-btn">
+                ${iconSvg('rotate-ccw', 'icon-sm')}
+                <span>${escapeHtml(t('reader.resetHeight'))}</span>
+            </button>
+        `);
+    }
+    items.push(`<div class="popover-divider" role="separator"></div>`);
+    items.push(`
+        <button type="button" class="menu-action is-danger" role="menuitem" id="reader-delete-btn">
+            ${iconSvg('trash-2', 'icon-sm')}
+            <span>${escapeHtml(t('reader.deleteMessage'))}</span>
+        </button>
+    `);
+
+    pop.innerHTML = items.join('');
+    positionPopoverNearAnchor(pop, anchorEl, true);
+    anchorEl.setAttribute('aria-expanded', 'true');
+    lastMenuTriggerEl = anchorEl;
+    if (focusFirstItem) {
+        pop.querySelector('[role="menuitem"]')?.focus();
+    }
 }
 
 function openSettingsPopover(anchorEl) {
@@ -606,10 +738,12 @@ function openSettingsPopover(anchorEl) {
     pop.style.right = `${Math.max(10, window.innerWidth - rect.right)}px`;
     pop.style.left = 'auto';
 
+    const curScale = normalizeUiScale(state.settings.uiScale || state.settings.fontSize || '100');
+
     pop.innerHTML = `
         <div class="popover-head">
             <span class="popover-user">${escapeHtml(state.username)}</span>
-            <span style="font-size:12px; color:var(--text-muted);">${escapeHtml(t('settings.title'))}</span>
+            <span class="popover-subhead">${escapeHtml(t('settings.title'))}</span>
         </div>
         <div class="popover-section">
             <span class="popover-label">${escapeHtml(t('settings.language'))}</span>
@@ -626,12 +760,20 @@ function openSettingsPopover(anchorEl) {
                 <button type="button" class="seg-btn ${state.settings.theme === 'system' ? 'is-active' : ''}" data-set-theme="system">${escapeHtml(t('settings.themeSystem'))}</button>
             </div>
         </div>
-        <div class="popover-section">
-            <span class="popover-label">${escapeHtml(t('settings.fontSize'))}</span>
-            <div class="segmented-3">
-                <button type="button" class="seg-btn ${(state.settings.fontSize || 'default') === 'small' ? 'is-active' : ''}" data-set-font-size="small">${escapeHtml(t('settings.fontSmall'))}</button>
-                <button type="button" class="seg-btn ${(state.settings.fontSize || 'default') === 'default' ? 'is-active' : ''}" data-set-font-size="default">${escapeHtml(t('settings.fontDefault'))}</button>
-                <button type="button" class="seg-btn ${(state.settings.fontSize || 'default') === 'large' ? 'is-active' : ''}" data-set-font-size="large">${escapeHtml(t('settings.fontLarge'))}</button>
+        <div class="popover-row-2">
+            <div class="popover-section">
+                <label class="popover-label" for="settings-ui-scale">${escapeHtml(t('settings.interfaceScale'))}</label>
+                <select id="settings-ui-scale" class="select-input">
+                    ${VALID_UI_SCALES.map((s) => `<option value="${s}" ${curScale === s ? 'selected' : ''}>${s}%</option>`).join('')}
+                </select>
+            </div>
+            <div class="popover-section">
+                <label class="popover-label" for="settings-default-ttl">${escapeHtml(t('settings.defaultTtl'))}</label>
+                <select id="settings-default-ttl" class="select-input">
+                    ${['10m', '1h', '24h', '7d', 'never']
+                        .map((p) => `<option value="${p}" ${state.settings.defaultTtl === p ? 'selected' : ''}>${escapeHtml(t('ttl.' + p))}</option>`)
+                        .join('')}
+                </select>
             </div>
         </div>
         <div class="popover-section">
@@ -640,14 +782,6 @@ function openSettingsPopover(anchorEl) {
                 <button type="button" class="seg-btn ${(state.settings.density || 'comfortable') === 'compact' ? 'is-active' : ''}" data-set-density="compact">${escapeHtml(t('settings.densityCompact'))}</button>
                 <button type="button" class="seg-btn ${(state.settings.density || 'comfortable') === 'comfortable' ? 'is-active' : ''}" data-set-density="comfortable">${escapeHtml(t('settings.densityComfortable'))}</button>
             </div>
-        </div>
-        <div class="popover-section">
-            <label class="popover-label" for="settings-default-ttl">${escapeHtml(t('settings.defaultTtl'))}</label>
-            <select id="settings-default-ttl" class="select-input">
-                ${['10m', '1h', '24h', '7d', 'never']
-                    .map((p) => `<option value="${p}" ${state.settings.defaultTtl === p ? 'selected' : ''}>${escapeHtml(t('ttl.' + p))}</option>`)
-                    .join('')}
-            </select>
         </div>
         <button type="button" class="toggle-row" id="toggle-sound-btn" aria-pressed="${state.settings.soundEnabled ? 'true' : 'false'}">
             <span>${escapeHtml(t('settings.sound'))}</span>
@@ -665,6 +799,7 @@ function openSettingsPopover(anchorEl) {
 
     pop.hidden = false;
     anchorEl.setAttribute('aria-expanded', 'true');
+    lastMenuTriggerEl = anchorEl;
 }
 
 function openAddressMenuPopover(anchorEl, addressId) {
@@ -872,14 +1007,17 @@ function renderCommands() {
 async function updateOwnerSetting(patch) {
     if (patch.theme) applyTheme(patch.theme);
     if (patch.locale) applyLocale(patch.locale);
-    if (patch.fontSize || patch.density) {
-        applyTypographyAndDensity(patch.fontSize || state.settings.fontSize, patch.density || state.settings.density);
+    if (patch.uiScale || patch.fontSize || patch.density) {
+        applyTypographyAndDensity(
+            patch.uiScale || patch.fontSize || state.settings.uiScale || state.settings.fontSize,
+            patch.density || state.settings.density
+        );
     }
     try {
         const res = await enqueueSettingsPatch(patch);
         state.settings = { ...state.settings, ...res.settings };
-        if (patch.fontSize || patch.density) {
-            applyTypographyAndDensity(state.settings.fontSize, state.settings.density);
+        if (patch.uiScale || patch.fontSize || patch.density) {
+            applyTypographyAndDensity(state.settings.uiScale || state.settings.fontSize, state.settings.density);
         }
         if (patch.locale) {
             renderWorkspaceShell(root, state);
@@ -949,12 +1087,10 @@ function bindWorkspaceEvents() {
         });
     });
 
-    document.querySelectorAll('[data-filter-cat]').forEach((chip) => {
-        chip.addEventListener('click', () => {
-            state.filters.category = chip.dataset.filterCat;
-            state.filters.page = 1;
-            refreshAll({ isPoll: false });
-        });
+    document.getElementById('filter-category-select')?.addEventListener('change', (e) => {
+        state.filters.category = e.target.value || 'all';
+        state.filters.page = 1;
+        refreshAll({ isPoll: false });
     });
 
     document.getElementById('filter-unread-btn')?.addEventListener('click', () => {
@@ -1125,7 +1261,13 @@ document.addEventListener('click', async (e) => {
     if (!state.authenticated) return;
 
     const target = e.target;
-    if (!target.closest('.popover-menu') && !target.closest('#open-settings-btn') && !target.closest('[data-open-addr-menu]')) {
+    if (
+        !target.closest('.popover-menu') &&
+        !target.closest('#open-settings-btn') &&
+        !target.closest('[data-open-addr-menu]') &&
+        !target.closest('#reader-view-menu-btn') &&
+        !target.closest('#reader-more-menu-btn')
+    ) {
         closeAllPopovers();
     }
 
@@ -1152,18 +1294,6 @@ document.addEventListener('click', async (e) => {
         if (pop && !pop.hidden) {
             document.querySelectorAll('[data-set-theme]').forEach((b) => {
                 b.classList.toggle('is-active', b.dataset.setTheme === state.settings.theme);
-            });
-        }
-        return;
-    }
-
-    const setFontSizeBtn = target.closest('[data-set-font-size]');
-    if (setFontSizeBtn) {
-        await updateOwnerSetting({ fontSize: setFontSizeBtn.dataset.setFontSize });
-        const pop = document.getElementById('settings-popover');
-        if (pop && !pop.hidden) {
-            document.querySelectorAll('[data-set-font-size]').forEach((b) => {
-                b.classList.toggle('is-active', b.dataset.setFontSize === state.settings.fontSize);
             });
         }
         return;
@@ -1371,9 +1501,10 @@ document.addEventListener('click', async (e) => {
         const id = state.adminData.backupRestoreModalId;
         const pw = document.getElementById('backup-restore-pw')?.value || '';
         const confirmText = document.getElementById('backup-restore-confirm-text')?.value || '';
+        const allowIncomplete = Boolean(document.getElementById('backup-allow-incomplete')?.checked);
         if (!id) return;
         try {
-            await api.adminRestoreBackup(id, { dryRun: false, password: pw, confirmText });
+            await api.adminRestoreBackup(id, { dryRun: false, password: pw, confirmText, allowIncomplete });
             document.getElementById('backup-restore-modal').hidden = true;
             showToast(t('admin.backups.queuedToast'));
             await loadAdminData();
@@ -1561,6 +1692,7 @@ document.addEventListener('click', async (e) => {
     }
 
     if (target.closest('#reader-unread-btn') && state.selectedMessageDetail) {
+        closeAllPopovers();
         const msg = state.selectedMessageDetail;
         const nextRead = !msg.isRead;
         try {
@@ -1573,49 +1705,55 @@ document.addEventListener('click', async (e) => {
         return;
     }
 
-    if (target.closest('#reader-mode-btn')) {
-        state.readerViewMode = state.readerViewMode === 'plain' ? 'auto' : 'plain';
-        if (state.readerViewMode === 'plain') {
-            state.readerCleanMode = false;
-            state.readerOriginalHtml = false;
-        }
-        const msg = state.selectedMessageDetail;
-        let hydrated = msg?.htmlSanitized || null;
-        if (state.readerViewMode !== 'plain' && hydrated && msg?.attachments?.some((a) => a.isSafeInlineImage && a.contentId)) {
-            hydrated = await hydrateSafeInlineCidImages(hydrated, msg.attachments);
-            msg._hydratedHtml = hydrated;
-        }
-        renderReaderPane(state, resolveTheme(state.settings.theme), hydrated);
+    const viewMenuBtn = target.closest('#reader-view-menu-btn');
+    if (viewMenuBtn) {
+        e.stopPropagation();
+        openReaderViewPopover(viewMenuBtn, false);
         return;
     }
 
-    if (target.closest('#reader-clean-btn')) {
-        state.readerCleanMode = !state.readerCleanMode;
-        if (state.readerCleanMode) {
+    const viewChoiceBtn = target.closest('[data-set-reader-view]');
+    if (viewChoiceBtn) {
+        const mode = viewChoiceBtn.dataset.setReaderView;
+        closeAllPopovers();
+        const msg = state.selectedMessageDetail;
+        if (!msg) return;
+        const hasHtml = Boolean(msg.htmlSanitized);
+        if (!hasHtml || mode === 'plain') {
+            state.readerViewMode = 'plain';
+            state.readerCleanMode = false;
+            state.readerOriginalHtml = false;
+        } else if (mode === 'reader') {
             state.readerViewMode = 'auto';
+            state.readerCleanMode = true;
+            state.readerOriginalHtml = false;
+        } else if (mode === 'original') {
+            state.readerViewMode = 'auto';
+            state.readerCleanMode = false;
+            state.readerOriginalHtml = true;
+        } else {
+            state.readerViewMode = 'auto';
+            state.readerCleanMode = false;
             state.readerOriginalHtml = false;
         }
-        const msg = state.selectedMessageDetail;
-        let hydrated = msg?.htmlSanitized || null;
-        if (hydrated && !msg?._hydratedHtml && msg?.attachments?.some((a) => a.isSafeInlineImage && a.contentId)) {
+        let hydrated = msg.htmlSanitized || null;
+        if (state.readerViewMode !== 'plain' && hydrated && !msg._hydratedHtml && msg.attachments?.some((a) => a.isSafeInlineImage && a.contentId)) {
             hydrated = await hydrateSafeInlineCidImages(hydrated, msg.attachments);
             msg._hydratedHtml = hydrated;
         }
-        renderReaderPane(state, resolveTheme(state.settings.theme), msg?._hydratedHtml || hydrated);
+        renderReaderPane(state, resolveTheme(state.settings.theme), msg._hydratedHtml || hydrated);
         return;
     }
 
-    if (target.closest('#reader-original-btn')) {
-        state.readerOriginalHtml = !state.readerOriginalHtml;
-        if (state.readerOriginalHtml) {
-            state.readerCleanMode = false;
-            state.readerViewMode = 'auto';
-        }
-        renderReaderPane(state, resolveTheme(state.settings.theme), state.selectedMessageDetail?._hydratedHtml || null);
+    const moreMenuBtn = target.closest('#reader-more-menu-btn');
+    if (moreMenuBtn) {
+        e.stopPropagation();
+        openReaderMorePopover(moreMenuBtn, false);
         return;
     }
 
     if (target.closest('#reader-reset-height-btn')) {
+        closeAllPopovers();
         const wrap = document.getElementById('reader-iframe-wrap');
         const msgId = state.selectedMessageId;
         if (msgId) clearSavedReaderHeight(msgId);
@@ -1625,8 +1763,6 @@ document.addEventListener('click', async (e) => {
             const autoH = wrap.dataset.autoHeight || `${estimateHtmlFrameHeight(state.selectedMessageDetail?._hydratedHtml || state.selectedMessageDetail?.htmlSanitized || '', state.settings.readerWidth === 'full')}px`;
             wrap.style.height = autoH;
         }
-        const resetBtn = document.getElementById('reader-reset-height-btn');
-        if (resetBtn) resetBtn.hidden = true;
         return;
     }
 
@@ -1636,6 +1772,7 @@ document.addEventListener('click', async (e) => {
     }
 
     if (target.closest('#reader-spam-btn') && state.selectedMessageDetail) {
+        closeAllPopovers();
         const msg = state.selectedMessageDetail;
         const nextSpam = !msg.isSpam;
         try {
@@ -1658,6 +1795,7 @@ document.addEventListener('click', async (e) => {
     }
 
     if (target.closest('#reader-delete-btn') && state.selectedMessageDetail) {
+        closeAllPopovers();
         const msgId = state.selectedMessageDetail.id;
         try {
             await api.deleteMessage(msgId);
@@ -1703,6 +1841,8 @@ document.addEventListener('click', async (e) => {
 document.addEventListener('change', async (e) => {
     if (e.target.id === 'settings-default-ttl') {
         await updateOwnerSetting({ defaultTtl: e.target.value });
+    } else if (e.target.id === 'settings-ui-scale') {
+        await updateOwnerSetting({ uiScale: e.target.value });
     }
 });
 
@@ -1794,9 +1934,9 @@ document.addEventListener('submit', async (e) => {
             const res = await api.adminUpdateBackupsPolicy({
                 scheduleEnabled: Boolean(document.getElementById('admin-bk-sched-enabled')?.checked),
                 timezone: document.getElementById('admin-bk-tz')?.value.trim() || 'UTC',
-                dailyHour: Number(document.getElementById('admin-bk-daily-hour')?.value || 3),
+                dailyHour: parseInt(document.getElementById('admin-bk-daily-hour')?.value ?? '3', 10),
                 dailyMode: document.getElementById('admin-bk-daily-mode')?.value || 'essential',
-                weeklyDay: Number(document.getElementById('admin-bk-weekly-day')?.value || 0),
+                weeklyDay: parseInt(document.getElementById('admin-bk-weekly-day')?.value ?? '0', 10),
                 weeklyMode: document.getElementById('admin-bk-weekly-mode')?.value || 'full',
                 localEnabled: Boolean(document.getElementById('admin-bk-local-enabled')?.checked),
                 localKeepDaily: Number(document.getElementById('admin-bk-local-daily')?.value || 7),
@@ -1978,16 +2118,31 @@ function openBackupRestoreModal(backupId, preview) {
     const body = document.getElementById('backup-restore-modal-body');
     if (!modal || !body) return;
     const c = preview.counts || {};
+    const complete = preview.completenessVerified !== false;
+    const warnings = preview.warnings || [];
     body.innerHTML = `
         <div class="admin-form">
             <div class="reader-notice is-warning">${escapeHtml(t('admin.backups.requiresMaintenanceNotice'))}</div>
+            ${
+                !complete && warnings.length > 0
+                    ? `<div class="reader-notice is-warning">${iconSvg('shield-alert', 'icon-sm')}<span>${escapeHtml(warnings.join(' '))}</span></div>`
+                    : ''
+            }
             <div class="admin-kv-list">
                 <div class="admin-kv-row"><span>UID</span><strong class="meta-mono">${escapeHtml(preview.backupUid)}</strong></div>
                 <div class="admin-kv-row"><span>Mode</span><strong>${escapeHtml(preview.mode)}</strong></div>
-                <div class="admin-kv-row"><span>SHA-256</span><span class="meta-mono" style="font-size:11px; word-break:break-all;">${escapeHtml(preview.archiveSha256 || '—')}</span></div>
+                <div class="admin-kv-row"><span>${escapeHtml(t('admin.backups.bytesVerifiedLabel'))}</span><span class="admin-badge ${preview.bytesIntegrityVerified ? 'is-ok' : 'is-warning'}">${escapeHtml(preview.bytesIntegrityVerified ? t('admin.system.statusOk') : t('admin.system.statusUnknown'))}</span></div>
+                <div class="admin-kv-row"><span>${escapeHtml(t('admin.backups.completenessLabel'))}</span><span class="admin-badge ${complete ? 'is-ok' : 'is-danger'}">${escapeHtml(complete ? t('admin.backups.completenessComplete') : t('admin.backups.completenessIncomplete'))}</span></div>
+                <div class="admin-kv-row"><span>${escapeHtml(t('admin.backups.restoreDrillLabel'))}</span><span class="field-hint">${escapeHtml(t('admin.backups.restoreDrillNotRun'))}</span></div>
+                <div class="admin-kv-row"><span>SHA-256</span><span class="meta-mono" style="word-break:break-all;">${escapeHtml(preview.archiveSha256 || '—')}</span></div>
                 <div class="admin-kv-row"><span>Contents</span><span>${Number(c.addresses || 0)} addr · ${Number(c.messages || 0)} msg · ${Number(c.attachments || 0)} att</span></div>
             </div>
             <pre class="raw-headers-box" style="margin:0;">${escapeHtml(preview.cliCommand || '')}</pre>
+            ${
+                !complete
+                    ? `<label class="admin-checkbox-row"><input type="checkbox" id="backup-allow-incomplete"><span>${escapeHtml(t('admin.backups.allowIncompleteConfirm'))}</span></label>`
+                    : ''
+            }
             <div class="form-field">
                 <label class="form-label" for="backup-restore-pw">${escapeHtml(t('admin.backups.reauthPasswordLabel'))}</label>
                 <input type="password" id="backup-restore-pw" class="text-input" autocomplete="current-password" required>
@@ -2035,7 +2190,11 @@ document.addEventListener('keydown', (e) => {
     }
 
     if (e.key === 'Escape') {
-        closeAllPopovers();
+        const hadPopover = ['settings-popover', 'address-menu-popover', 'reader-view-popover', 'reader-more-popover'].some(
+            (id) => !document.getElementById(id)?.hidden
+        );
+        closeAllPopovers(hadPopover);
+        if (hadPopover) return;
         for (const id of ['cmd-modal', 'create-modal', 'ttl-modal', 'delete-address-modal', 'password-modal', 'backup-restore-modal']) {
             const el = document.getElementById(id);
             if (el && !el.hidden) {
@@ -2045,6 +2204,23 @@ document.addEventListener('keydown', (e) => {
         }
         if (isTyping) document.activeElement.blur();
         return;
+    }
+
+    const openMenu = ['reader-view-popover', 'reader-more-popover', 'address-menu-popover']
+        .map((id) => document.getElementById(id))
+        .find((el) => el && !el.hidden);
+    if (openMenu) {
+        const items = Array.from(openMenu.querySelectorAll('[role="menuitem"], [role="menuitemradio"]'));
+        if (items.length > 0 && ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
+            e.preventDefault();
+            const cur = items.indexOf(document.activeElement);
+            let nextIdx = 0;
+            if (e.key === 'ArrowDown') nextIdx = cur >= 0 ? (cur + 1) % items.length : 0;
+            else if (e.key === 'ArrowUp') nextIdx = cur >= 0 ? (cur - 1 + items.length) % items.length : items.length - 1;
+            else if (e.key === 'End') nextIdx = items.length - 1;
+            items[nextIdx]?.focus();
+            return;
+        }
     }
 
     const cmdModal = document.getElementById('cmd-modal');
