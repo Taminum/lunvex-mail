@@ -1,6 +1,6 @@
 # Lunvex Mail — Product Roadmap
 
-**Status:** `v1.0.0` stable baseline accepted and closed (`v1.0.0-rc.2` verified in production exploitation); **`v1.1.0 — Administration & Usability`** engineering is feature-complete in **`v1.1.0-rc.3`** (pending final live VPS acceptance).  
+**Status:** `v1.0.0` stable baseline closed; **`v1.1.0-rc.3` (`Administration & Usability`)** accepted in production VPS exploitation (3 non-blocking post-acceptance hardening follow-ups P1–P3 tracked in GitHub Issues `#1`–`#3`; `v1.1.0-rc.4` held pending P1 review); next major milestone is **`v1.2.0 — Design & Identity`**.  
 **Product:** Independent, self-hosted, single-owner, receive-only personal email address manager.  
 **Repository:** Private GitHub repository (`main` default branch; public release, `LICENSE` copyright holder notice, and public GitHub Releases held pending explicit owner sign-off).
 
@@ -28,11 +28,12 @@
 | `v1.0.0-rc.1` | Full Web App & Deployment Kit | Dark-first EN/RU web UI, safe static-shell PWA, Linux/Postfix/Nginx/PHP-FPM templates, preflight checker, clean-install VPS handoff, CI, PHP 8.3/8.5 + Firefox E2E verification (**Completed**) |
 | `v1.0.0-rc.2` | Reader Dark Mode & Layout Patch | Theme-adapted dark HTML email body, per-message `Original` look toggle with full tracker blocking intact, compact short-message sizing (no artificial min-height), non-resetting polling, full-card **Compact / Full width** reading pane toggle (`Maximize2`/`Minimize2`), seamless upgrade preserving `rc.1` data/settings (**Completed**) |
 | `v1.0.0` | Foundation / Production Acceptance | Stable production baseline promoted from `v1.0.0-rc.2` after live VPS exploitation acceptance (`v1.0.0` tagged on private repo; public publication & `LICENSE` holder held) (**Completed**) |
-| `v1.1.0` | Administration & Usability | Reader Mode, working Interface scale (`90%–150%`) & Density, unified View menu, per-message height & Reset, Web Administration console, unified runtime policy, dynamic storage quota (`KiB`/`MiB`/`GiB`), Backup v3 completeness & encrypted Google Drive backups (`rclone crypt`), POSIX storage/queue probes (`bin/storage-permissions.php`, `lunvex-queue-probe`), anti-spam/quarantine & optional Rspamd, retention policy, operational visibility & UTC logs (**`v1.1.0-rc.3` Ready — Pending VPS Acceptance**) |
-| `v1.2.0` | Integration | Address notes/tags, site filters, bulk actions with preview, versioned REST API with scoped revocable tokens, SSRF-safe signed webhooks |
-| `v1.3.0` | Companion (Firefox First) | Native Firefox WebExtension for alias generation/selection, OTP copy, recent inbox popup, minimal permissions |
-| `v1.4.0` | Mobility & Security | Enhanced PWA install/offline shell UX, opt-in privacy-preserving Web Push, Passkeys/WebAuthn, active session/device management |
-| `v1.5.0` | Expansion | Multiple owned mail domains, primary domain switching, per-domain policies & usage stats, guided DNS/MX verification, additional backup targets (S3/SFTP/WebDAV) |
+| `v1.1.0` | Administration & Usability | Reader Mode, working Interface scale (`90%–150%`) & Density, unified View menu, per-message height & Reset, Web Administration console, unified runtime policy, dynamic storage quota (`KiB`/`MiB`/`GiB`), Backup v3 completeness & encrypted Google Drive backups (`rclone crypt`), POSIX storage/queue probes (`bin/storage-permissions.php`, `lunvex-queue-probe`), anti-spam/quarantine & optional Rspamd, retention policy, operational visibility & UTC logs (**`v1.1.0-rc.3` Production-Accepted**; follow-ups P1–P3 tracked in `#1`–`#3`) |
+| `v1.2.0` | Design & Identity | Unified design system, token architecture, typography/surface/dark-light contrast polish, visual identity, and desktop/mobile component refinement (no feature expansion) |
+| `v1.3.0` | Integration | Address notes/tags, site filters, bulk actions with preview, versioned REST API with scoped revocable tokens, SSRF-safe signed webhooks |
+| `v1.4.0` | Companion (Firefox First) | Native Firefox WebExtension for alias generation/selection, OTP copy, recent inbox popup, minimal permissions |
+| `v1.5.0` | Mobility & Security | Enhanced PWA install/offline shell UX, opt-in privacy-preserving Web Push, Passkeys/WebAuthn, active session/device management |
+| `v1.6.0` | Expansion | Multiple owned mail domains, primary domain switching, per-domain policies & usage stats, guided DNS/MX verification, additional backup targets (S3/SFTP/WebDAV) |
 
 Versions describe release goals rather than fixed calendar dates. The `v1.0.x` reader & layout improvements ship immediately before/alongside `v1.0.0` acceptance rather than waiting for all `v1.1.0` administration modules.
 
@@ -61,7 +62,7 @@ Versions describe release goals rather than fixed calendar dates. The `v1.0.x` r
 
 ---
 
-## 5. `v1.1.0` — Administration & Usability (`v1.1.0-rc.3` Ready — Pending Live VPS Acceptance)
+## 5. `v1.1.0` — Administration & Usability (`v1.1.0-rc.3` Production-Accepted)
 
 ### 5.1. P0/P1 — Reader Experience, OTP/Classifier Accuracy, i18n & Migration Fixes *(Implemented in `v1.1.0-rc.1`)*
 *(Building upon `v1.0.0-rc.2` dark reader, Original look toggle, Compact/Full width layout, and non-resetting poll handling)*
@@ -101,16 +102,23 @@ Versions describe release goals rather than fixed calendar dates. The `v1.0.x` r
 - Forward-only migrations (`002`, `003`, `004`) preserving all `v1.0.0` aliases, messages, pins, and settings; paused maintenance-window ordering, mandatory post-migration `REVOKE` of temporary `lunvex_app` DDL grants, non-destructive rollback quota reconciliation (`bin/quota-reconcile.php`), explicit timer transitions, cleanup of temporary permission workarounds, and PHP 8.3–8.5 `PHP_FPM_SERVICE` support documented in [UPDATE_HANDOFF.md](UPDATE_HANDOFF.md).
 - **`v1.1.0-rc.3` production hardening & UI refinement:** Manifest v3 backup completeness verification blocking incomplete `--wipe` restores and documenting exclusion of `system_events`/`admin_audit_logs`; deterministic `2750`/`0640` POSIX storage permissions under Postfix `umask 0077` plus `bin/storage-permissions.php`; isolated `postfix:lunvex` `lunvex-queue-probe.{service,timer}` and honest telemetry distinction (`telemetry_unavailable`/`partial_telemetry` vs stopped core services vs unconfigured integrations); full UI/Admin/mobile polish (`Interface scale`, compact Category filter & single-row reader toolbar, noticeable `Full width` vs `Compact` toggle, unified `View` menu, collapsible sandbox bar, human-readable backup schedules/durations, consistent `KiB`/`MiB`/`GiB` units, true `UTC` log timestamps, and graphite+teal control styling).
 - Verified across PHP 8.5.13 Unit (`34/34`), PHP 8.3.6 Unit+Integration (`43/43` with MariaDB 10.11), `v1.1.0-rc.2 -> v1.1.0-rc.3` upgrade/rollback/re-upgrade drill, backup v3 restore drill, POSIX `umask 0077` & `rclone.conf` isolation, `lunvex-queue-probe`, and Playwright Firefox E2E (`1920x1080`, `1440x900`, `1024x768`, `390x844`, Dark/Light, EN/RU, `100%/125%/150%`).
-- **Remaining VPS acceptance gates prior to closing `v1.1.0`:** Live maintenance-window upgrade to `v1.1.0-rc.3`, real external SMTP delivery & systemd service/timer verification on VPS, and an isolated Google Drive `rclone crypt` download/decrypt/recovery drill once Google Drive OAuth is provisioned on the server.
+- **VPS production acceptance completed (`v1.1.0-rc.3`):** Live VPS deployment, mail ingest, admin console, backup workflows, and hardened timers verified in production exploitation; no functional feature expansion is active prior to `v1.2.0 Design & Identity`.
+
+### 5.8. Post-Acceptance Follow-Up Items (Tracked in GitHub Issues; `rc.4` Held)
+- **P1 ([#1](https://github.com/Taminum/lunvex-mail/issues/1)) — Daily/Weekly backup classification, GFS rotation, local/cloud independence & manual Full retention:** Investigate `daily`/`weekly`/`manual` backup classification and `BackupCoordinator` GFS rotation (`selectGfsKeepIds`, `applyRetention`, `scheduleTick`), ensure strict independence of local vs. encrypted cloud retention policies including manual `Full` backups, and add automated regression tests verifying preservation of weekly (and manual `Full`) backups.
+- **P2 ([#2](https://github.com/Taminum/lunvex-mail/issues/2)) — Collector vs. initial queue-probe startup ordering:** Eliminate the transient `Permission denied` error when `lunvex-collector` executes before the first run of `lunvex-queue-probe`, without expanding `collector` or `lunvex` privileges (`NoNewPrivileges=true`, no `postdrop` or `sudo`).
+- **P3 ([#3](https://github.com/Taminum/lunvex-mail/issues/3)) — Restore / Preview pending status wording:** Replace `Unknown` with localized `Pending dry-run` in **Administration -> Backups -> Restore / Preview** whenever deep archive integrity verification has not yet run.
+- **Release posture:** Hold `v1.1.0-rc.4` and live VPS changes until P1 root-cause investigation is reviewed and scoped fixes for P1–P3 are approved.
 
 ---
 
-## 6. Post-`v1.1.0` Roadmap (`v1.2.0` – `v1.5.0`)
+## 6. Post-`v1.1.0` Roadmap (`v1.2.0` – `v1.6.0`)
 
-- **`v1.2.0` Integration:** Address notes/tags, site associations, richer search/filters, bulk pause/delete/TTL actions with pinned-mail protection, versioned REST API with hashed scoped revocable tokens & rate limits, and SSRF-protected signed webhooks (body/OTP excluded unless explicitly scoped).
-- **`v1.3.0` Companion (Firefox First):** Native Firefox WebExtension backed by `v1.2` scoped API tokens — one-click alias creation/insertion in email inputs, popup OTP copy & inbox preview, site binding, minimal permissions, no password storage or auto-submission of verification codes.
-- **`v1.4.0` Mobility & Security:** PWA install/offline-shell refinements, opt-in privacy-preserving Web Push without paid push services, Passkeys/WebAuthn with safe recovery alongside password login, and full session/device management.
-- **`v1.5.0` Expansion:** Multiple owned mail domains, primary domain management, per-domain policies and usage stats, guided DNS/MX validation helpers, and evaluation of additional backup transports (S3-compatible, SFTP, WebDAV).
+- **`v1.2.0` Design & Identity:** Next major development stage focused strictly on visual identity and design system architecture — unified design tokens, cohesive typography/color/surface hierarchy across Dark and Light themes, component consistency, and refined desktop/mobile UX without expanding feature scope.
+- **`v1.3.0` Integration:** Address notes/tags, site associations, richer search/filters, bulk pause/delete/TTL actions with pinned-mail protection, versioned REST API with hashed scoped revocable tokens & rate limits, and SSRF-protected signed webhooks (body/OTP excluded unless explicitly scoped).
+- **`v1.4.0` Companion (Firefox First):** Native Firefox WebExtension backed by scoped API tokens — one-click alias creation/insertion in email inputs, popup OTP copy & inbox preview, site binding, minimal permissions, no password storage or auto-submission of verification codes.
+- **`v1.5.0` Mobility & Security:** PWA install/offline-shell refinements, opt-in privacy-preserving Web Push without paid push services, Passkeys/WebAuthn with safe recovery alongside password login, and full session/device management.
+- **`v1.6.0` Expansion:** Multiple owned mail domains, primary domain management, per-domain policies and usage stats, guided DNS/MX validation helpers, and evaluation of additional backup transports (S3-compatible, SFTP, WebDAV).
 
 ---
 
