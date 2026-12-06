@@ -2,7 +2,7 @@
 Description=Run Lunvex Mail read-only host telemetry collector every minute
 
 [Timer]
-OnBootSec=30s
+OnBootSec=40s
 OnUnitActiveSec=60s
 AccuracySec=10s
 Persistent=true

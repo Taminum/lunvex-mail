@@ -200,7 +200,7 @@ function renderOverviewTab(state) {
                         <div class="admin-kv-row"><span>${escapeHtml(t('admin.overview.lastReceived'))}</span><strong>${ov.system?.lastReceivedAtUtc ? escapeHtml(formatLocalDateTime(ov.system.lastReceivedAtUtc)) : escapeHtml(t('admin.overview.noneYet'))}</strong></div>
                         <div class="admin-kv-row"><span>${escapeHtml(t('admin.overview.lastBackup'))}</span><strong>${ov.system?.lastBackup ? `${escapeHtml(ov.system.lastBackup.mode)} · ${escapeHtml(ov.system.lastBackup.localStatus)} / ${escapeHtml(ov.system.lastBackup.remoteStatus)}` : escapeHtml(t('admin.overview.noneYet'))}</strong></div>
                         <div class="admin-kv-row"><span>${escapeHtml(t('admin.overview.lastCleanup'))}</span><strong>${ov.system?.lastCleanup?.ranAtUtc ? escapeHtml(formatLocalDateTime(ov.system.lastCleanup.ranAtUtc)) : escapeHtml(t('admin.overview.noneYet'))}</strong></div>
-                        <div class="admin-kv-row"><span>${escapeHtml(t('admin.overview.postfixQueue'))}</span><strong>${ov.system?.postfixQueue?.count !== null && ov.system?.postfixQueue?.count !== undefined ? escapeHtml(`${ov.system.postfixQueue.count} (${t('admin.system.status' + capitalize(ov.system.postfixQueue.status || 'ok'))})`) : escapeHtml(t('admin.system.statusUnknown'))}</strong></div>
+                        <div class="admin-kv-row"><span>${escapeHtml(t('admin.overview.postfixQueue'))}</span><strong>${ov.system?.postfixQueue?.status === 'pending' ? escapeHtml(t('admin.system.statusPending')) : (ov.system?.postfixQueue?.count !== null && ov.system?.postfixQueue?.count !== undefined ? escapeHtml(`${ov.system.postfixQueue.count} (${t('admin.system.status' + capitalize(ov.system.postfixQueue.status || 'ok'))})`) : escapeHtml(t('admin.system.statusUnknown')))}</strong></div>
                     </div>
                 </section>
 
@@ -554,6 +554,10 @@ function renderBackupsTab(state) {
                             ${iconSvg('hard-drive', 'icon-sm')}
                             <span>${escapeHtml(t('admin.backups.runFullBtn'))}</span>
                         </button>
+                        <button type="button" class="btn btn-secondary btn-sm" id="admin-backup-retention-dry-run-btn">
+                            ${iconSvg('sliders-horizontal', 'icon-sm')}
+                            <span>${escapeHtml(t('admin.backups.retentionDryRunBtn'))}</span>
+                        </button>
                     </div>
                     <p class="field-hint" style="margin-top:10px;">${escapeHtml(t('admin.backups.lastGoodProtectedHint'))}</p>
                     ${
@@ -640,6 +644,16 @@ function renderBackupsTab(state) {
                             <input type="number" id="admin-bk-local-weekly" class="text-input" min="0" max="104" value="${Number(pol.localKeepWeekly ?? 4)}" required>
                         </div>
                     </div>
+                    <div class="admin-form-row">
+                        <div class="form-field">
+                            <label class="form-label" for="admin-bk-local-manual-full">${escapeHtml(t('admin.backups.localKeepManualFull'))}</label>
+                            <input type="number" id="admin-bk-local-manual-full" class="text-input" min="0" max="365" value="${Number(pol.localKeepManualFull ?? 3)}" required>
+                        </div>
+                        <div class="form-field">
+                            <label class="form-label" for="admin-bk-local-manual-essential">${escapeHtml(t('admin.backups.localKeepManualEssential'))}</label>
+                            <input type="number" id="admin-bk-local-manual-essential" class="text-input" min="0" max="365" value="${Number(pol.localKeepManualEssential ?? 1)}" required>
+                        </div>
+                    </div>
                     <label class="admin-checkbox-row">
                         <input type="checkbox" id="admin-bk-remote-enabled" ${pol.remoteEnabled ? 'checked' : ''}>
                         <span>${escapeHtml(t('admin.backups.remoteEnabled'))}</span>
@@ -654,6 +668,16 @@ function renderBackupsTab(state) {
                             <input type="number" id="admin-bk-remote-weekly" class="text-input" min="0" max="104" value="${Number(pol.remoteKeepWeekly ?? 12)}" required>
                         </div>
                     </div>
+                    <div class="admin-form-row">
+                        <div class="form-field">
+                            <label class="form-label" for="admin-bk-remote-manual-full">${escapeHtml(t('admin.backups.remoteKeepManualFull'))}</label>
+                            <input type="number" id="admin-bk-remote-manual-full" class="text-input" min="0" max="365" value="${Number(pol.remoteKeepManualFull ?? 10)}" required>
+                        </div>
+                        <div class="form-field">
+                            <label class="form-label" for="admin-bk-remote-manual-essential">${escapeHtml(t('admin.backups.remoteKeepManualEssential'))}</label>
+                            <input type="number" id="admin-bk-remote-manual-essential" class="text-input" min="0" max="365" value="${Number(pol.remoteKeepManualEssential ?? 3)}" required>
+                        </div>
+                    </div>
                     <label class="admin-checkbox-row">
                         <input type="checkbox" id="admin-bk-verify-upload" ${pol.verifyAfterUpload ? 'checked' : ''}>
                         <span>${escapeHtml(t('admin.backups.verifyAfterUpload'))}</span>
@@ -663,6 +687,8 @@ function renderBackupsTab(state) {
                     </div>
                 </form>
             </section>
+
+            ${renderRetentionDryRunPanel(state.adminData?.retentionDryRun)}
 
             <section class="admin-card">
                 <div class="admin-card-head">
@@ -679,9 +705,9 @@ function renderBackupsTab(state) {
                                        <div class="admin-run-meta">
                                            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
                                                <strong class="meta-mono">${escapeHtml(run.backupUid)}</strong>
-                                               <span class="domain-chip">${escapeHtml(run.mode)}</span>
-                                               <span class="domain-chip">${escapeHtml(run.triggerType)}</span>
-                                               ${run.isProtectedLastGood ? `<span class="admin-badge is-ok">${escapeHtml(t('admin.backups.lastGoodBadge'))}</span>` : ''}
+                                               <span class="domain-chip">${escapeHtml(formatBackupCategoryLabel(run))}</span>
+                                               ${(run.category === 'scheduled_daily' || run.category === 'scheduled_weekly') ? `<span class="domain-chip">${escapeHtml(run.mode)}</span>` : ''}
+                                               ${renderBackupProtectionBadges(run)}
                                            </div>
                                            <div class="field-hint">
                                                ${escapeHtml(formatLocalDateTime(run.createdAtUtc))} · ${escapeHtml(formatBytes(run.archiveBytes))}
@@ -1060,14 +1086,18 @@ function renderSystemTab(state) {
 
     const q = sys.postfixQueue || {};
     const paths = sys.paths || {};
-    const queueCountText = q.count !== null && q.count !== undefined
-        ? String(q.count)
-        : t('admin.system.statusUnknown');
+    const queueCountText = q.status === 'pending'
+        ? t('admin.system.statusPending')
+        : q.count !== null && q.count !== undefined
+            ? String(q.count)
+            : t('admin.system.statusUnknown');
     const queueAgeText = q.status === 'empty'
         ? t('admin.system.notApplicable')
-        : q.oldestAgeSeconds !== null && q.oldestAgeSeconds !== undefined
-            ? formatDurationHuman(q.oldestAgeSeconds)
-            : t('admin.system.statusUnknown');
+        : q.status === 'pending'
+            ? t('admin.system.statusPending')
+            : q.oldestAgeSeconds !== null && q.oldestAgeSeconds !== undefined
+                ? formatDurationHuman(q.oldestAgeSeconds)
+                : t('admin.system.statusUnknown');
     const isPartialTelemetry = sys.collectorAvailable && !sys.collectorStale && sys.systemdAvailable === false;
     const collectorBadgeClass = sys.collectorAvailable && !sys.collectorStale && sys.systemdAvailable !== false ? 'is-ok' : 'is-warning';
     const collectorBadgeLabel = !sys.collectorAvailable
@@ -1309,6 +1339,104 @@ function renderLogsSecurityTab(state) {
                 </div>
             </section>
         </div>
+    `;
+}
+
+function formatBackupCategoryLabel(run) {
+    const cat = String(
+        run.category ||
+            (run.triggerType === 'scheduled'
+                ? (run.scheduleTier === 'weekly' ? 'scheduled_weekly' : 'scheduled_daily')
+                : (run.mode === 'full' ? 'manual_full' : 'manual_essential'))
+    );
+    const key = 'admin.backups.categories.' + cat;
+    const translated = t(key);
+    return translated === key ? cat : translated;
+}
+
+function renderBackupProtectionBadges(run) {
+    const localMask = (run.isProtectedLocalLastGood ? 1 : 0) | (run.isProtectedLocalLastFull ? 2 : 0);
+    const remoteMask = (run.isProtectedRemoteLastGood ? 1 : 0) | (run.isProtectedRemoteLastFull ? 2 : 0);
+
+    if (localMask === 0 && remoteMask === 0) {
+        return run.isProtectedLastGood
+            ? `<span class="admin-badge is-ok">${escapeHtml(t('admin.backups.lastGoodBadge'))}</span>`
+            : '';
+    }
+
+    if (localMask === remoteMask) {
+        const key = localMask === 3
+            ? 'admin.backups.protectedBothGoodFull'
+            : localMask === 2
+                ? 'admin.backups.protectedBothFull'
+                : 'admin.backups.protectedBothGood';
+        return `<span class="admin-badge is-ok">${escapeHtml(t(key))}</span>`;
+    }
+
+    const badges = [];
+    if (localMask > 0) {
+        const lk = localMask === 3
+            ? 'admin.backups.protectedLocalGoodFull'
+            : localMask === 2
+                ? 'admin.backups.protectedLocalFull'
+                : 'admin.backups.protectedLocalGood';
+        badges.push(`<span class="admin-badge is-ok">${escapeHtml(t(lk))}</span>`);
+    }
+    if (remoteMask > 0) {
+        const rk = remoteMask === 3
+            ? 'admin.backups.protectedRemoteGoodFull'
+            : remoteMask === 2
+                ? 'admin.backups.protectedRemoteFull'
+                : 'admin.backups.protectedRemoteGood';
+        badges.push(`<span class="admin-badge is-ok">${escapeHtml(t(rk))}</span>`);
+    }
+    return badges.join(' ');
+}
+
+function renderRetentionDryRunPanel(dryRun) {
+    if (!dryRun) return '';
+    const sum = dryRun.summary || {};
+    const renderSide = (title, sideObj) => {
+        const entries = [...(sideObj?.prune || []), ...(sideObj?.keep || [])];
+        if (entries.length === 0) {
+            return `<div style="margin-top:8px;"><div class="form-label">${escapeHtml(title)}</div><p class="field-hint" style="margin:4px 0 0;">${escapeHtml(t('admin.backups.retentionDryRunEmpty'))}</p></div>`;
+        }
+        return `
+            <div style="margin-top:10px;">
+                <div class="form-label" style="margin-bottom:6px;">${escapeHtml(title)}</div>
+                <div class="admin-stack" style="gap:6px;">
+                    ${entries.map((item) => `
+                        <div class="admin-run-row" style="padding:8px 10px;">
+                            <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                                <span class="admin-badge ${item.action === 'keep' ? 'is-ok' : 'is-warning'}">${escapeHtml(item.action === 'keep' ? t('admin.backups.retentionDryRunKeep') : t('admin.backups.retentionDryRunPrune'))}</span>
+                                <span class="meta-mono">${escapeHtml(item.backupUid)}</span>
+                                <span class="domain-chip">${escapeHtml(formatBackupCategoryLabel(item))}</span>
+                            </div>
+                            <div class="field-hint">${escapeHtml((item.reasons || []).join(', '))}</div>
+                        </div>
+                    `).join('')}
+                </div>
+            </div>
+        `;
+    };
+
+    return `
+        <section class="admin-card" id="admin-retention-dry-run-card">
+            <div class="admin-card-head" style="flex-wrap:wrap; gap:8px;">
+                <h2 class="admin-card-title">${escapeHtml(t('admin.backups.retentionDryRunTitle'))}</h2>
+                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                    <span class="domain-chip">${escapeHtml(t('admin.backups.retentionDryRunSummary', {
+                        lk: sum.localKeepCount || 0,
+                        lp: sum.localPruneCount || 0,
+                        rk: sum.remoteKeepCount || 0,
+                        rp: sum.remotePruneCount || 0,
+                    }))}</span>
+                    <button type="button" class="btn btn-secondary btn-sm" id="admin-retention-dry-run-close">${escapeHtml(t('common.close'))}</button>
+                </div>
+            </div>
+            ${renderSide(t('admin.backups.retentionDryRunLocal'), dryRun.local)}
+            ${renderSide(t('admin.backups.retentionDryRunRemote'), dryRun.remote)}
+        </section>
     `;
 }
 

@@ -1,6 +1,6 @@
 [Unit]
 Description=Lunvex Mail read-only system health and Postfix queue telemetry collector
-After=mariadb.service
+After=mariadb.service lunvex-queue-probe.service
 
 [Service]
 Type=oneshot

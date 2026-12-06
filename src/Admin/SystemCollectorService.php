@@ -315,7 +315,9 @@ final class SystemCollectorService
 
         $queue = is_array($sysSummary['postfixQueue'] ?? null) ? $sysSummary['postfixQueue'] : [];
         $qStatus = (string) ($queue['status'] ?? 'unknown');
-        if (in_array($qStatus, ['error', 'stale', 'unknown'], true)) {
+        if ($qStatus === 'pending') {
+            $addWarning('QUEUE_TELEMETRY_PENDING', 'warning', 'Postfix queue telemetry is pending initial lunvex-queue-probe run.', ['status' => $qStatus], true);
+        } elseif (in_array($qStatus, ['error', 'stale', 'unknown'], true)) {
             $qDetail = is_string($queue['error'] ?? null) && $queue['error'] !== '' ? ' (' . $queue['error'] . ')' : '';
             $addWarning('QUEUE_TELEMETRY_' . strtoupper($qStatus), 'warning', sprintf('Postfix queue telemetry is %s%s.', $qStatus, $qDetail), ['status' => $qStatus], true);
         } elseif ($qStatus === 'queued') {
@@ -454,6 +456,10 @@ final class SystemCollectorService
     }
 
     /**
+     * Reads Postfix queue summary strictly from the unprivileged queue-probe snapshot JSON.
+     * Never spawns `postqueue` directly from unprivileged collector/web processes; returns honest
+     * 'pending' telemetry state when lunvex-queue-probe has not yet generated the initial file.
+     *
      * @return array<string, mixed>
      */
     private function readPostfixQueueSummary(): array
@@ -463,57 +469,23 @@ final class SystemCollectorService
             return $fromProbe;
         }
 
-        $res = $this->runSafeCommand(['postqueue', '-j']);
-        if ($res['exitCode'] !== 0) {
+        if ($this->config->postfixQueueProbePath === '') {
             return [
                 'count' => null,
                 'oldestAgeSeconds' => null,
                 'status' => 'unknown',
                 'source' => 'unavailable',
                 'collectedAtUtc' => null,
-                'error' => trim($res['stderr']) !== '' ? mb_substr(trim($res['stderr']), 0, 180) : 'Postfix queue telemetry requires lunvex-queue-probe.timer.',
+                'error' => 'POSTFIX_QUEUE_PROBE_PATH is not configured.',
             ];
         }
 
-        $trimmed = trim($res['stdout']);
-        if ($trimmed === '') {
-            return [
-                'count' => 0,
-                'oldestAgeSeconds' => null,
-                'status' => 'empty',
-                'source' => 'direct_postqueue',
-                'collectedAtUtc' => gmdate('Y-m-d\TH:i:s\Z', $this->nowUnix()),
-                'error' => null,
-            ];
-        }
-
-        $count = 0;
-        $oldestArrival = null;
-        foreach (preg_split('/\R+/', $trimmed) ?: [] as $line) {
-            $line = trim($line);
-            if ($line === '') {
-                continue;
-            }
-            $obj = json_decode($line, true);
-            if (!is_array($obj)) {
-                continue;
-            }
-            $count++;
-            if (isset($obj['arrival_time']) && is_numeric($obj['arrival_time'])) {
-                $ts = (int) $obj['arrival_time'];
-                if ($oldestArrival === null || $ts < $oldestArrival) {
-                    $oldestArrival = $ts;
-                }
-            }
-        }
-
-        $age = $oldestArrival !== null ? max(0, $this->nowUnix() - $oldestArrival) : null;
         return [
-            'count' => $count,
-            'oldestAgeSeconds' => $age,
-            'status' => $count > 0 ? 'queued' : 'empty',
-            'source' => 'direct_postqueue',
-            'collectedAtUtc' => gmdate('Y-m-d\TH:i:s\Z', $this->nowUnix()),
+            'count' => null,
+            'oldestAgeSeconds' => null,
+            'status' => 'pending',
+            'source' => 'queue_probe_pending',
+            'collectedAtUtc' => null,
             'error' => null,
         ];
     }

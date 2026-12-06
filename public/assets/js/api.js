@@ -98,6 +98,7 @@ export const api = {
     adminRecalculateStorage: () => request('POST', '/api/admin/storage/recalculate', {}),
     adminUpdateMailPolicy: (payload) => request('PATCH', '/api/admin/policy/mail', payload),
     adminGetBackups: () => request('GET', '/api/admin/backups'),
+    adminRetentionDryRun: () => request('GET', '/api/admin/backups/retention-dry-run'),
     adminUpdateBackupsPolicy: (payload) => request('PATCH', '/api/admin/policy/backups', payload),
     adminTestRemoteBackup: () => request('POST', '/api/admin/backups/test-remote', {}),
     adminRunBackup: (mode, uploadRemote = null) => request('POST', '/api/admin/backups/run', { mode, uploadRemote }),

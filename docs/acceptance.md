@@ -1,14 +1,26 @@
 # Acceptance Verification Report
 
-This report records automated, regression, and browser verification results for **Lunvex Mail**, covering the accepted `v1.0.0` baseline and the **`v1.1.0-rc.3`** release candidate.
+This report records automated, regression, and browser verification results for **Lunvex Mail**, covering the accepted `v1.0.0` baseline, the production-accepted **`v1.1.0-rc.3`**, and the **`v1.1.0-rc.4`** maintenance hardening release closing Issues `#1`, `#2`, and `#3`.
 
-## Environment Tested (`v1.1.0-rc.3`)
+## Environment Tested (`v1.1.0-rc.4`)
 
 - **OS / Services:** Isolated Docker test host (`docker/compose.test.yml`) running **Ubuntu 24.04 LTS**, **Nginx**, **PHP-FPM 8.3.6**, **Postfix** (`postfix-mysql` + `pipe` transport), **MariaDB 10.11**, and unprivileged system accounts **`lunvex`** (web/ingest/cleanup/collector), **`lunvex-backup`** (`Group=lunvex-backup`, `SupplementaryGroups=lunvex`), and **`postfix`** (`Group=lunvex`, `SupplementaryGroups=postdrop`).
 - **PHP Matrix:** Full PHPUnit `Unit` + `Integration` suite executed on **PHP 8.3.6** against live MariaDB 10.11, plus static `php -l` and PHPUnit `Unit` suite executed on **PHP 8.5.13**.
 - **Browser Engine:** Playwright **Firefox** headless across **`1920x1080`**, **`1440x900`**, **`1024x768`**, and **`390x844`** mobile, covering **Dark** & **Light** themes, **English** & **Russian** locales, **Interface scale `100%` / `125%` / `150%`**, **Density `Compact` / `Comfortable`**, and **all 8 Administration tabs** with **`0` `pageerror`**, **`0` `console.error`**, **`0` horizontal overflows**, and **`0` external outbound requests**.
 
-## Automated Test & Regression Results (`v1.1.0-rc.3`)
+## Automated Test & Regression Results (`v1.1.0-rc.4`)
+
+| Suite / Check | Environment | Result |
+| --- | --- | --- |
+| Composer validation (`composer validate --strict`) | `composer:2` | `./composer.json is valid` |
+| PHP syntax lint (`php -l`) across `bin`, `src`, `tests` | PHP 8.5.13 & PHP 8.3.6 CLI | Clean (`0` errors on both runtimes) |
+| Unit PHPUnit (`--testsuite Unit`) | PHP 8.5.13 CLI | `OK (36 tests, 231 assertions)` (includes `BackupRetentionUnitTest` + `WorkerIsolationAndCollectorUnitTest` cold-start `P2` cases) |
+| Full PHPUnit (`Unit` + `Integration`) | PHP 8.3.6 + MariaDB 10.11 (`lunvex_test`) | `OK (46 tests, 1465 assertions)` (`0` skipped; covers 4-category GFS/manual retention across all 7 `weeklyDay` settings, year crossings, partial weeks, same-day manual runs, independent Local/Cloud limits, upload outage/retry, dual `last_good` + `last_full` anchors, legacy preservation, failed scheduled retries with cooldown/cap, `--retention-dry-run` parity, and `P3` preview states) |
+| Upgrade & Retention Dry-Run Drill (`rc.3 -> rc.4`) | Container + MariaDB 10.11 (`lunvex_upg`) | Migrated live `rc.3` state (`appliedMigrations: []`), verified backward-compatible manual retention defaults (`3`/`10`/`1`/`3`), passed `bin/storage-permissions.php`, passed `preflight.php --verify-worker` (`posixIsolated: true`), and verified `bin/worker.php --retention-dry-run` JSON planning (`RETENTION_DRY_RUN_CLI_OK`) |
+| Cold-Start Collector / Queue Probe Drill (`#2`) | `lunvex` + `postfix:lunvex` + `PR_SET_NO_NEW_PRIVS` | Removed `/run/lunvex-mail` -> `bin/collector.php` reported `postfixQueue.status: pending`, `error: null` without running `postqueue` (`P2_COLD_START_PENDING_OK`); executed `bin/queue-probe.php` + Postfix UP/STOPPED/UP -> recovered to `empty` (`0` queued, `error: null`, `P2_RECOVERY_OK`) |
+| Playwright Firefox E2E (`run_rc4_e2e.py`) | Docker test host + Firefox headless | Passed cleanly (`0` console/page errors, `0` overflows): cold-start `Pending telemetry` / `Ожидание телеметрии` -> live probe recovery; Backups category chips, separate Local/Cloud protection badges, 4 manual retention settings save (`0` input safety), **Preview rotation (dry-run)** UI; **Restore / Preview** `Pending dry-run` / `Ожидает проверки` -> dry-run execution -> `Verified`; mobile `390x844` |
+
+## Prior Baseline Automated Results (`v1.1.0-rc.3`)
 
 | Suite / Check | Environment | Result |
 | --- | --- | --- |
@@ -40,5 +52,5 @@ This report records automated, regression, and browser verification results for 
 
 ## Pending Pre-Publication / Live VPS Acceptance Gates (`v1.1.0`)
 
-- **Live VPS `v1.1.0-rc.2 -> v1.1.0-rc.3` upgrade & production checks:** Execute the maintenance-window cutover in [../UPDATE_HANDOFF.md](../UPDATE_HANDOFF.md), clean up any temporary `rc.2` triage wrappers, verify actual live systemd units & timers on the VPS (`lunvex-queue-probe.timer`, `lunvex-collector.timer`, `lunvex-backup-worker.timer`, `lunvex-cleanup.timer`), verify real external SMTP delivery and POSIX `2750`/`0640` permissions, and test backup archive downloads + `rclone crypt` restoration before promoting stable `v1.1.0`.
+- **Live VPS `v1.1.0-rc.3 -> v1.1.0-rc.4` upgrade & final promotion:** Follow [../UPDATE_HANDOFF.md](../UPDATE_HANDOFF.md), run the mandatory `bin/worker.php --retention-dry-run` inspection before enabling `lunvex-backup-worker.timer`, verify updated systemd timer ordering (`lunvex-queue-probe.timer` / `lunvex-collector.timer`) and `#1`–`#3` fixes in production, and then tag stable `v1.1.0` prior to `v1.2.0 Design & Identity`.
 - **Public publication hold:** Updating [../LICENSE](../LICENSE) copyright attribution, creating public GitHub Releases, and changing the private `lunvex-mail` GitHub repository visibility remain intentionally deferred pending explicit owner sign-off.

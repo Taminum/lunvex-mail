@@ -19,7 +19,12 @@ use LunvexMail\Bootstrap;
  *
  * Executed via CLI / systemd timer (never by PHP-FPM).
  */
-$options = getopt('', ['tick', 'once', 'test-remote', 'run-now', 'mode::']);
+$options = getopt('', ['tick', 'once', 'test-remote', 'run-now', 'mode::', 'retention-dry-run', 'allow-legacy-prune', 'help']);
+
+if (array_key_exists('help', $options)) {
+    fwrite(STDOUT, "Usage: php bin/worker.php [--tick | --once | --test-remote | --run-now --mode=essential|full | --retention-dry-run [--allow-legacy-prune]]\n");
+    exit(0);
+}
 
 $config = Bootstrap::loadConfig();
 $pdo = Bootstrap::createAppPdo($config);
@@ -30,6 +35,13 @@ $policyService = new PolicyService($pdo, $config, $audit, $events);
 $backupService = new BackupService($pdo, $storage);
 $rclone = new RcloneTransport($config);
 $coordinator = new BackupCoordinator($pdo, $config, $storage, $policyService, $backupService, $rclone, $events, $audit);
+
+if (array_key_exists('retention-dry-run', $options)) {
+    $allowLegacy = array_key_exists('allow-legacy-prune', $options);
+    $plan = $coordinator->dryRunRetention($policyService->getEffectivePolicy()['backups'], $allowLegacy);
+    echo json_encode($plan, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . PHP_EOL;
+    exit(0);
+}
 
 $output = [];
 

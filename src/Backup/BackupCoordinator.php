@@ -30,6 +30,21 @@ final class BackupCoordinator
     public const JOB_RESTORE_DRY_RUN = 'backup_restore_dry_run';
     public const JOB_RESTORE_APPLY = 'backup_restore_apply';
 
+    public const CATEGORY_SCHEDULED_DAILY = 'scheduled_daily';
+    public const CATEGORY_SCHEDULED_WEEKLY = 'scheduled_weekly';
+    public const CATEGORY_MANUAL_FULL = 'manual_full';
+    public const CATEGORY_MANUAL_ESSENTIAL = 'manual_essential';
+    public const CATEGORY_LEGACY_UNKNOWN = 'legacy_unknown';
+
+    public const SCHEDULED_MAX_ATTEMPTS_PER_DAY = 2;
+    public const SCHEDULED_RETRY_COOLDOWN_SECONDS = 900;
+
+    /** @var null|(\Closure(): int) */
+    private ?\Closure $clock;
+
+    /**
+     * @param null|callable(): int $clock
+     */
     public function __construct(
         private readonly PDO $pdo,
         private readonly AppConfig $config,
@@ -40,7 +55,9 @@ final class BackupCoordinator
         private readonly ?EventLogger $events = null,
         private readonly ?AuditLogService $audit = null,
         private readonly FilesystemProbeInterface $probe = new NativeFilesystemProbe(),
+        ?callable $clock = null,
     ) {
+        $this->clock = $clock !== null ? \Closure::fromCallable($clock) : null;
     }
 
     /**
@@ -61,7 +78,9 @@ final class BackupCoordinator
         }
 
         $pol = $this->policyService->getEffectivePolicy()['backups'];
-        $backupUid = sprintf('%s-%s-%s', gmdate('Ymd\THis\Z'), $mode, bin2hex(random_bytes(4)));
+        $nowUnix = $this->nowUnix();
+        $createdAtUtc = gmdate('Y-m-d H:i:s', $nowUnix);
+        $backupUid = sprintf('%s-%s-%s', gmdate('Ymd\THis\Z', $nowUnix), $mode, bin2hex(random_bytes(4)));
         $uploadRemote = $overrideUploadRemote ?? (bool) $pol['remoteEnabled'];
 
         $this->pdo->beginTransaction();
@@ -71,7 +90,7 @@ final class BackupCoordinator
                     backup_uid, trigger_type, mode, schedule_tier, local_status, remote_status, verify_status,
                     remote_destination_id, created_at
                  ) VALUES (
-                    :uid, :trig, :mode, :tier, :lstat, :rstat, \'pending\', :rdest, UTC_TIMESTAMP()
+                    :uid, :trig, :mode, :tier, :lstat, :rstat, \'pending\', :rdest, :created_utc
                  )'
             );
             $insRun->execute([
@@ -82,6 +101,7 @@ final class BackupCoordinator
                 'lstat' => $pol['localEnabled'] ? 'pending' : 'none',
                 'rstat' => $uploadRemote ? 'pending' : 'none',
                 'rdest' => $uploadRemote ? 'gdrive_crypt' : null,
+                'created_utc' => $createdAtUtc,
             ]);
             $backupId = (int) $this->pdo->lastInsertId();
 
@@ -126,16 +146,19 @@ final class BackupCoordinator
     }
 
     /**
-     * Checks schedule due in configured owner timezone and enqueues due scheduled backups / retries.
+     * Checks schedule due in configured owner timezone and enqueues due scheduled backups / bounded retries.
+     * Prevents both silently skipping today's schedule after a transient failure and infinite retry loops.
      */
     public function scheduleTick(): array
     {
         $pol = $this->policyService->getEffectivePolicy()['backups'];
         $enqueued = [];
+        $status = 'idle';
 
         if (!empty($pol['scheduleEnabled'])) {
             $tz = new DateTimeZone((string) $pol['timezone']);
-            $localNow = new DateTimeImmutable('now', $tz);
+            $nowUtc = (new DateTimeImmutable('@' . $this->nowUnix()))->setTimezone(new DateTimeZone('UTC'));
+            $localNow = $nowUtc->setTimezone($tz);
             $localHour = (int) $localNow->format('G');
             $localDow = (int) $localNow->format('w');
 
@@ -144,19 +167,62 @@ final class BackupCoordinator
                 $tier = $isWeekly ? 'weekly' : 'daily';
                 $mode = $isWeekly ? (string) $pol['weeklyMode'] : (string) $pol['dailyMode'];
 
-                // Check if any scheduled run already created today in owner's local timezone
-                $localDayStartUtc = $localNow->setTime(0, 0, 0)->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d H:i:s');
+                // Evaluate all scheduled runs in today's local window (UTC bounds)
+                $utcTz = new DateTimeZone('UTC');
+                $localDayStartUtc = $localNow->setTime(0, 0, 0)->setTimezone($utcTz)->format('Y-m-d H:i:s');
+                $localDayEndUtc = $localNow->setTime(23, 59, 59)->setTimezone($utcTz)->format('Y-m-d H:i:s');
                 $chk = $this->pdo->prepare(
-                    'SELECT COUNT(*) FROM backup_runs WHERE trigger_type = \'scheduled\' AND created_at >= :start_utc'
+                    'SELECT id, local_status, remote_status, verify_status, created_at, completed_at
+                     FROM backup_runs
+                     WHERE trigger_type = \'scheduled\' AND created_at >= :start_utc AND created_at <= :end_utc
+                     ORDER BY id DESC'
                 );
-                $chk->execute(['start_utc' => $localDayStartUtc]);
-                if ((int) $chk->fetchColumn() === 0) {
+                $chk->execute(['start_utc' => $localDayStartUtc, 'end_utc' => $localDayEndUtc]);
+                $todayRuns = $chk->fetchAll();
+
+                $alreadyCovered = false;
+                foreach ($todayRuns as $r) {
+                    $ls = (string) ($r['local_status'] ?? '');
+                    $rs = (string) ($r['remote_status'] ?? '');
+                    $vs = (string) ($r['verify_status'] ?? '');
+                    $archiveCreated = ($vs === 'passed')
+                        && ($ls === 'verified' || in_array($rs, ['verified', 'uploaded', 'pending', 'uploading', 'failed'], true));
+                    if (in_array($ls, ['pending', 'running'], true) || $archiveCreated) {
+                        $alreadyCovered = true;
+                        break;
+                    }
+                }
+
+                if ($alreadyCovered) {
+                    $status = 'already_covered';
+                } elseif ($todayRuns === []) {
                     $enqueued[] = $this->enqueueBackup(null, $mode, 'scheduled', $tier);
+                    $status = 'enqueued';
+                } elseif (count($todayRuns) >= self::SCHEDULED_MAX_ATTEMPTS_PER_DAY) {
+                    $status = 'retry_exhausted';
+                } else {
+                    $latest = $todayRuns[0];
+                    $refTsRaw = (string) ($latest['completed_at'] ?? $latest['created_at'] ?? '');
+                    $refTs = $refTsRaw !== '' ? strtotime($refTsRaw . ' UTC') : false;
+                    $elapsed = $refTs !== false ? ($this->nowUnix() - $refTs) : self::SCHEDULED_RETRY_COOLDOWN_SECONDS;
+                    if ($elapsed < self::SCHEDULED_RETRY_COOLDOWN_SECONDS) {
+                        $status = 'cooldown_active';
+                    } else {
+                        $enqueued[] = $this->enqueueBackup(null, $mode, 'scheduled', $tier);
+                        $status = 'retried';
+                        $this->events?->log(
+                            EventLogger::CHANNEL_BACKUP,
+                            EventLogger::SEVERITY_WARNING,
+                            'BACKUP_SCHEDULED_RETRY',
+                            sprintf('Retrying failed scheduled %s (%s) backup after cooldown.', $tier, $mode),
+                            ['attempt' => count($todayRuns) + 1, 'maxAttempts' => self::SCHEDULED_MAX_ATTEMPTS_PER_DAY]
+                        );
+                    }
                 }
             }
         }
 
-        return ['enqueuedScheduled' => $enqueued];
+        return ['enqueuedScheduled' => $enqueued, 'status' => $status];
     }
 
     /**
@@ -196,20 +262,34 @@ final class BackupCoordinator
      */
     public function getUiSummary(int $limit = 30): array
     {
+        $pol = $this->policyService->getEffectivePolicy()['backups'];
+        $plan = $this->planRetention($pol);
+        $anchors = $plan['anchors'] ?? [];
+        $localGoodId = $anchors['localLastGoodId'] ?? null;
+        $localFullId = $anchors['localLastFullId'] ?? null;
+        $remoteGoodId = $anchors['remoteLastGoodId'] ?? null;
+        $remoteFullId = $anchors['remoteLastFullId'] ?? null;
+
         $runs = $this->pdo->query(
-            sprintf('SELECT * FROM backup_runs ORDER BY id DESC LIMIT %d', max(1, min(100, $limit)))
+            sprintf('SELECT * FROM backup_runs ORDER BY created_at DESC, id DESC LIMIT %d', max(1, min(100, $limit)))
         )->fetchAll();
 
         $formattedRuns = [];
         foreach ($runs as $row) {
+            $runId = (int) $row['id'];
             $counts = is_string($row['counts_json']) ? json_decode($row['counts_json'], true) : null;
             $localPath = is_string($row['local_rel_path']) ? $this->resolveSafeLocalArchive($row['local_rel_path']) : null;
+            $isLocalGood = $localGoodId === $runId;
+            $isLocalFull = $localFullId === $runId;
+            $isRemoteGood = $remoteGoodId === $runId;
+            $isRemoteFull = $remoteFullId === $runId;
             $formattedRuns[] = [
-                'id' => (int) $row['id'],
+                'id' => $runId,
                 'backupUid' => (string) $row['backup_uid'],
                 'triggerType' => (string) $row['trigger_type'],
                 'mode' => (string) $row['mode'],
                 'scheduleTier' => (string) $row['schedule_tier'],
+                'category' => $this->classifyRunCategory($row),
                 'localStatus' => (string) $row['local_status'],
                 'remoteStatus' => (string) $row['remote_status'],
                 'verifyStatus' => (string) $row['verify_status'],
@@ -219,7 +299,11 @@ final class BackupCoordinator
                 'archiveSha256' => $row['archive_sha256'] !== null ? (string) $row['archive_sha256'] : null,
                 'counts' => is_array($counts) ? $counts : null,
                 'lastError' => $row['last_error'] !== null ? (string) $row['last_error'] : null,
-                'isProtectedLastGood' => (int) $row['is_protected_last_good'] === 1,
+                'isProtectedLastGood' => $isLocalGood || $isLocalFull || $isRemoteGood || $isRemoteFull || (int) $row['is_protected_last_good'] === 1,
+                'isProtectedLocalLastGood' => $isLocalGood,
+                'isProtectedLocalLastFull' => $isLocalFull,
+                'isProtectedRemoteLastGood' => $isRemoteGood,
+                'isProtectedRemoteLastFull' => $isRemoteFull,
                 'verifiedAtUtc' => $row['verified_at'] !== null ? str_replace(' ', 'T', (string) $row['verified_at']) . 'Z' : null,
                 'createdAtUtc' => str_replace(' ', 'T', (string) $row['created_at']) . 'Z',
                 'completedAtUtc' => $row['completed_at'] !== null ? str_replace(' ', 'T', (string) $row['completed_at']) . 'Z' : null,
@@ -730,6 +814,13 @@ final class BackupCoordinator
                 $warnMsg = implode('; ', $preview['warnings'] ?? ['Incomplete or legacy backup archive.']);
                 $this->pdo->prepare('UPDATE backup_runs SET verify_status = \'failed\', last_error = :err WHERE id = :id')
                     ->execute(['err' => mb_substr($warnMsg, 0, 500), 'id' => $backupId]);
+            } else {
+                $updSql = 'UPDATE backup_runs SET verify_status = \'passed\', verified_at = COALESCE(verified_at, UTC_TIMESTAMP()), last_error = NULL';
+                if ($tempDownload !== null && in_array((string) $run['remote_status'], ['uploaded', 'failed', 'verified'], true)) {
+                    $updSql .= ', remote_status = \'verified\'';
+                }
+                $updSql .= ' WHERE id = :id';
+                $this->pdo->prepare($updSql)->execute(['id' => $backupId]);
             }
 
             return [
@@ -745,11 +836,90 @@ final class BackupCoordinator
                 'restoreDrillTested' => false,
                 'restoreDrillNote' => 'Dry-run checks archive SHA-256 and manifest completeness; run bin/restore.php into an isolated test DB for full restore drill verification.',
             ];
+        } catch (Throwable $e) {
+            $this->pdo->prepare('UPDATE backup_runs SET verify_status = \'failed\', last_error = :err WHERE id = :id')
+                ->execute(['err' => mb_substr($e->getMessage(), 0, 500), 'id' => $backupId]);
+            throw $e;
         } finally {
             if ($tempDownload !== null && is_file($tempDownload)) {
                 @unlink($tempDownload);
             }
         }
+    }
+
+    /**
+     * Resolves explicit integrity verification state ('pending' | 'passed' | 'failed') for Restore / Preview.
+     * Only considers explicit verify or restore-dry-run jobs so unopened archives show 'pending' instead of 'unknown'.
+     *
+     * @param array<string, mixed> $run
+     * @return array{status: string, checkedAtUtc: ?string, error: ?string}
+     */
+    public function getLatestIntegrityCheckForRun(array $run): array
+    {
+        $backupId = (int) ($run['id'] ?? 0);
+        $latestJob = null;
+
+        try {
+            $stmt = $this->pdo->prepare(
+                'SELECT id, job_type, status, payload_json, result_json, error_message, finished_at
+                 FROM admin_jobs
+                 WHERE job_type IN (:t1, :t2) AND status IN (\'succeeded\', \'failed\')
+                 ORDER BY id DESC
+                 LIMIT 100'
+            );
+            $stmt->execute([
+                't1' => self::JOB_VERIFY_BACKUP,
+                't2' => self::JOB_RESTORE_DRY_RUN,
+            ]);
+            foreach ($stmt->fetchAll() as $job) {
+                $payload = is_string($job['payload_json'] ?? null) ? json_decode($job['payload_json'], true) : null;
+                if (is_array($payload) && (int) ($payload['backupId'] ?? 0) === $backupId) {
+                    $latestJob = $job;
+                    break;
+                }
+            }
+        } catch (Throwable) {
+            $latestJob = null;
+        }
+
+        $verifyStatus = (string) ($run['verify_status'] ?? 'pending');
+        if ($verifyStatus === 'failed' || ($latestJob !== null && (string) ($latestJob['status'] ?? '') === 'failed')) {
+            $err = null;
+            if ($latestJob !== null && is_string($latestJob['error_message'] ?? null) && trim($latestJob['error_message']) !== '') {
+                $err = (string) $latestJob['error_message'];
+            } elseif (is_string($run['last_error'] ?? null) && trim($run['last_error']) !== '') {
+                $err = (string) $run['last_error'];
+            }
+            $checkedAt = $latestJob !== null && $latestJob['finished_at'] !== null
+                ? str_replace(' ', 'T', (string) $latestJob['finished_at']) . 'Z'
+                : null;
+            return [
+                'status' => 'failed',
+                'checkedAtUtc' => $checkedAt,
+                'error' => $err,
+            ];
+        }
+
+        if ($verifyStatus === 'passed' && $latestJob !== null && (string) ($latestJob['status'] ?? '') === 'succeeded') {
+            $res = is_string($latestJob['result_json'] ?? null) ? json_decode($latestJob['result_json'], true) : null;
+            $bytesOk = is_array($res) && !empty($res['bytesIntegrityVerified']);
+            if ($bytesOk) {
+                $checkedAt = $latestJob['finished_at'] !== null
+                    ? str_replace(' ', 'T', (string) $latestJob['finished_at']) . 'Z'
+                    : ($run['verified_at'] !== null ? str_replace(' ', 'T', (string) $run['verified_at']) . 'Z' : null);
+                return [
+                    'status' => 'passed',
+                    'checkedAtUtc' => $checkedAt,
+                    'error' => null,
+                ];
+            }
+        }
+
+        return [
+            'status' => 'pending',
+            'checkedAtUtc' => null,
+            'error' => null,
+        ];
     }
 
     /**
@@ -795,111 +965,483 @@ final class BackupCoordinator
     }
 
     /**
-     * Retains daily/weekly GFS slots while ALWAYS protecting the latest verified local and latest verified remote backup,
-     * as well as any local copy still awaiting a pending/failed remote upload.
+     * Classifies a backup_runs row into one of the four independent retention categories or 'legacy_unknown'.
+     *
+     * @param array<string, mixed> $row
+     */
+    public function classifyRunCategory(array $row): string
+    {
+        $trigger = (string) ($row['trigger_type'] ?? '');
+        $tier = (string) ($row['schedule_tier'] ?? '');
+        $mode = (string) ($row['mode'] ?? '');
+
+        if (!in_array($mode, [BackupService::MODE_ESSENTIAL, BackupService::MODE_FULL], true)) {
+            return self::CATEGORY_LEGACY_UNKNOWN;
+        }
+
+        if ($trigger === 'scheduled') {
+            return match ($tier) {
+                'weekly' => self::CATEGORY_SCHEDULED_WEEKLY,
+                'daily' => self::CATEGORY_SCHEDULED_DAILY,
+                default => self::CATEGORY_LEGACY_UNKNOWN,
+            };
+        }
+
+        if ($trigger === 'manual' && $tier === 'manual') {
+            return $mode === BackupService::MODE_FULL
+                ? self::CATEGORY_MANUAL_FULL
+                : self::CATEGORY_MANUAL_ESSENTIAL;
+        }
+
+        return self::CATEGORY_LEGACY_UNKNOWN;
+    }
+
+    /**
+     * Pure non-mutating retention planner shared identically by dry-run previews and applyRetention().
+     *
+     * @param array<string, mixed> $pol
+     * @return array<string, mixed>
+     */
+    public function dryRunRetention(array $pol, bool $allowPruneLegacy = false): array
+    {
+        $plan = $this->planRetention($pol, $allowPruneLegacy);
+        unset(
+            $plan['rowsById'],
+            $plan['localKeepIds'],
+            $plan['localPruneIds'],
+            $plan['remoteKeepIds'],
+            $plan['remotePruneIds']
+        );
+        return $plan;
+    }
+
+    /**
+     * Computes exact Keep/Prune decisions across all 4 categories independently for Local and Cloud.
+     *
+     * @param array<string, mixed> $pol
+     * @return array<string, mixed>
+     */
+    public function planRetention(array $pol, bool $allowPruneLegacy = false): array
+    {
+        $rows = $this->pdo->query('SELECT * FROM backup_runs ORDER BY created_at DESC, id DESC')->fetchAll();
+        $tz = new DateTimeZone((string) ($pol['timezone'] ?? 'UTC'));
+
+        $localPlan = $this->planSideRetention(
+            $rows,
+            'local',
+            max(1, (int) ($pol['localKeepDaily'] ?? 7)),
+            max(0, (int) ($pol['localKeepWeekly'] ?? 4)),
+            max(0, (int) ($pol['localKeepManualFull'] ?? 3)),
+            max(0, (int) ($pol['localKeepManualEssential'] ?? 1)),
+            $tz,
+            $allowPruneLegacy
+        );
+
+        $remotePlan = $this->planSideRetention(
+            $rows,
+            'remote',
+            max(1, (int) ($pol['remoteKeepDaily'] ?? 30)),
+            max(0, (int) ($pol['remoteKeepWeekly'] ?? 12)),
+            max(0, (int) ($pol['remoteKeepManualFull'] ?? 10)),
+            max(0, (int) ($pol['remoteKeepManualEssential'] ?? 3)),
+            $tz,
+            $allowPruneLegacy
+        );
+
+        return [
+            'dryRun' => true,
+            'evaluatedAtUtc' => gmdate('Y-m-d\TH:i:s\Z', $this->nowUnix()),
+            'allowPruneLegacy' => $allowPruneLegacy,
+            'timezone' => $tz->getName(),
+            'policy' => [
+                'localKeepDaily' => max(1, (int) ($pol['localKeepDaily'] ?? 7)),
+                'localKeepWeekly' => max(0, (int) ($pol['localKeepWeekly'] ?? 4)),
+                'localKeepManualFull' => max(0, (int) ($pol['localKeepManualFull'] ?? 3)),
+                'localKeepManualEssential' => max(0, (int) ($pol['localKeepManualEssential'] ?? 1)),
+                'remoteKeepDaily' => max(1, (int) ($pol['remoteKeepDaily'] ?? 30)),
+                'remoteKeepWeekly' => max(0, (int) ($pol['remoteKeepWeekly'] ?? 12)),
+                'remoteKeepManualFull' => max(0, (int) ($pol['remoteKeepManualFull'] ?? 10)),
+                'remoteKeepManualEssential' => max(0, (int) ($pol['remoteKeepManualEssential'] ?? 3)),
+            ],
+            'anchors' => [
+                'localLastGoodId' => $localPlan['lastGoodId'],
+                'localLastFullId' => $localPlan['lastFullId'],
+                'remoteLastGoodId' => $remotePlan['lastGoodId'],
+                'remoteLastFullId' => $remotePlan['lastFullId'],
+            ],
+            'summary' => [
+                'totalRuns' => count($rows),
+                'localKeepCount' => count($localPlan['keep']),
+                'localPruneCount' => count($localPlan['prune']),
+                'remoteKeepCount' => count($remotePlan['keep']),
+                'remotePruneCount' => count($remotePlan['prune']),
+                'legacyPreservedCount' => $localPlan['legacyPreservedCount'] + $remotePlan['legacyPreservedCount'],
+            ],
+            'local' => [
+                'keep' => $localPlan['keep'],
+                'prune' => $localPlan['prune'],
+            ],
+            'remote' => [
+                'keep' => $remotePlan['keep'],
+                'prune' => $remotePlan['prune'],
+            ],
+            'localKeepIds' => $localPlan['keepIds'],
+            'localPruneIds' => $localPlan['pruneIds'],
+            'remoteKeepIds' => $remotePlan['keepIds'],
+            'remotePruneIds' => $remotePlan['pruneIds'],
+            'rowsById' => $this->indexRowsById($rows),
+        ];
+    }
+
+    /**
+     * Retains 4 independent backup categories while ALWAYS protecting the latest verified backup and latest verified
+     * Full backup separately for Local and Cloud, preserving archives awaiting upload, and protecting legacy records.
      *
      * @param array<string, mixed> $pol
      */
-    public function applyRetention(array $pol): array
+    public function applyRetention(array $pol, bool $allowPruneLegacy = false): array
     {
-        $rows = $this->pdo->query('SELECT * FROM backup_runs ORDER BY id DESC')->fetchAll();
-        $tz = new DateTimeZone((string) ($pol['timezone'] ?? 'UTC'));
-
-        $latestVerifiedLocalId = null;
-        $latestVerifiedRemoteId = null;
-        foreach ($rows as $row) {
-            if ($latestVerifiedLocalId === null && $row['local_status'] === 'verified') {
-                $latestVerifiedLocalId = (int) $row['id'];
-            }
-            if ($latestVerifiedRemoteId === null && in_array((string) $row['remote_status'], ['verified', 'uploaded'], true)) {
-                $latestVerifiedRemoteId = (int) $row['id'];
-            }
-        }
+        $plan = $this->planRetention($pol, $allowPruneLegacy);
+        $anchors = $plan['anchors'];
+        $protectedIds = array_values(array_unique(array_filter([
+            $anchors['localLastGoodId'],
+            $anchors['localLastFullId'],
+            $anchors['remoteLastGoodId'],
+            $anchors['remoteLastFullId'],
+        ])));
 
         $this->pdo->exec('UPDATE backup_runs SET is_protected_last_good = 0');
-        $protectedIds = array_values(array_unique(array_filter([$latestVerifiedLocalId, $latestVerifiedRemoteId])));
         if ($protectedIds !== []) {
             $ph = implode(',', array_fill(0, count($protectedIds), '?'));
             $this->pdo->prepare("UPDATE backup_runs SET is_protected_last_good = 1 WHERE id IN ({$ph})")->execute($protectedIds);
         }
 
-        $localKeepIds = $this->selectGfsKeepIds(
-            array_filter($rows, static fn (array $r): bool => $r['local_status'] === 'verified'),
-            (int) ($pol['localKeepDaily'] ?? 7),
-            (int) ($pol['localKeepWeekly'] ?? 4),
-            $tz,
-            $latestVerifiedLocalId
-        );
-        $remoteKeepIds = $this->selectGfsKeepIds(
-            array_filter($rows, static fn (array $r): bool => in_array((string) $r['remote_status'], ['verified', 'uploaded'], true)),
-            (int) ($pol['remoteKeepDaily'] ?? 30),
-            (int) ($pol['remoteKeepWeekly'] ?? 12),
-            $tz,
-            $latestVerifiedRemoteId
-        );
-
+        $rowsById = $plan['rowsById'];
         $prunedLocal = 0;
-        $prunedRemote = 0;
-        foreach ($rows as $row) {
-            $id = (int) $row['id'];
-            $awaitingRemoteUpload = in_array((string) $row['remote_status'], ['pending', 'uploading', 'failed'], true);
-            if ($row['local_status'] === 'verified' && !isset($localKeepIds[$id]) && !$awaitingRemoteUpload) {
-                $path = $this->resolveSafeLocalArchive($row['local_rel_path'] !== null ? (string) $row['local_rel_path'] : null);
-                if ($path !== null && is_file($path)) {
-                    @unlink($path);
-                    @unlink($path . '.sha256');
-                }
-                $this->pdo->prepare('UPDATE backup_runs SET local_status = \'pruned\', local_rel_path = NULL WHERE id = :id')->execute(['id' => $id]);
-                $prunedLocal++;
+        foreach ($plan['localPruneIds'] as $id) {
+            $row = $rowsById[$id] ?? null;
+            if ($row === null || $row['local_status'] !== 'verified') {
+                continue;
             }
+            $path = $this->resolveSafeLocalArchive($row['local_rel_path'] !== null ? (string) $row['local_rel_path'] : null);
+            if ($path !== null && is_file($path)) {
+                @unlink($path);
+                @unlink($path . '.sha256');
+            }
+            $this->pdo->prepare('UPDATE backup_runs SET local_status = \'pruned\', local_rel_path = NULL WHERE id = :id')->execute(['id' => $id]);
+            $prunedLocal++;
+        }
 
-            if (in_array((string) $row['remote_status'], ['verified', 'uploaded'], true) && !isset($remoteKeepIds[$id]) && !empty($row['remote_object_name']) && $this->rclone !== null) {
-                if ($this->rclone->deleteRemoteObject((string) $row['remote_object_name'])) {
-                    $this->pdo->prepare('UPDATE backup_runs SET remote_status = \'pruned\' WHERE id = :id')->execute(['id' => $id]);
-                    $prunedRemote++;
-                }
+        $prunedRemote = 0;
+        foreach ($plan['remotePruneIds'] as $id) {
+            $row = $rowsById[$id] ?? null;
+            if (
+                $row === null
+                || !in_array((string) $row['remote_status'], ['verified', 'uploaded'], true)
+                || empty($row['remote_object_name'])
+                || $this->rclone === null
+            ) {
+                continue;
+            }
+            if ($this->rclone->deleteRemoteObject((string) $row['remote_object_name'])) {
+                $this->pdo->prepare('UPDATE backup_runs SET remote_status = \'pruned\' WHERE id = :id')->execute(['id' => $id]);
+                $prunedRemote++;
             }
         }
 
-        return ['prunedLocal' => $prunedLocal, 'prunedRemote' => $prunedRemote];
+        return [
+            'prunedLocal' => $prunedLocal,
+            'prunedRemote' => $prunedRemote,
+            'summary' => $plan['summary'],
+        ];
     }
 
     /**
-     * @param array<int, array<string, mixed>> $candidatesSortedDesc
-     * @return array<int, true>
+     * @param list<array<string, mixed>> $rowsDesc
+     * @return array<string, mixed>
      */
-    private function selectGfsKeepIds(
-        array $candidatesSortedDesc,
+    private function planSideRetention(
+        array $rowsDesc,
+        string $side,
         int $keepDaily,
         int $keepWeekly,
+        int $keepManualFull,
+        int $keepManualEssential,
         DateTimeZone $tz,
-        ?int $alwaysProtectId,
+        bool $allowPruneLegacy,
     ): array {
-        $keep = [];
-        if ($alwaysProtectId !== null) {
-            $keep[$alwaysProtectId] = true;
+        $present = [];
+        foreach ($rowsDesc as $row) {
+            $isPresent = $side === 'local'
+                ? ((string) ($row['local_status'] ?? '') === 'verified')
+                : in_array((string) ($row['remote_status'] ?? ''), ['verified', 'uploaded'], true);
+            if ($isPresent) {
+                $present[] = $row;
+            }
         }
 
-        $dailyDays = [];
-        $weeklyBuckets = [];
-        foreach ($candidatesSortedDesc as $row) {
+        // Parse timestamps once and classify strictly
+        $meta = [];
+        foreach ($present as $row) {
             $id = (int) $row['id'];
-            $dt = new DateTimeImmutable((string) $row['created_at'] . ' UTC');
-            $localDt = $dt->setTimezone($tz);
-            $dayKey = $localDt->format('Y-m-d');
-            $weekKey = $localDt->format('o-\WW');
-
-            if (!isset($dailyDays[$dayKey]) && count($dailyDays) < max(1, $keepDaily)) {
-                $dailyDays[$dayKey] = true;
-                $keep[$id] = true;
+            $cat = $this->classifyRunCategory($row);
+            $vs = (string) ($row['verify_status'] ?? 'pending');
+            $createdRaw = trim((string) ($row['created_at'] ?? ''));
+            try {
+                $dtUtc = new DateTimeImmutable($createdRaw !== '' ? $createdRaw : 'now', new DateTimeZone('UTC'));
+            } catch (Throwable) {
+                $dtUtc = new DateTimeImmutable('now', new DateTimeZone('UTC'));
             }
-            if ($keepWeekly > 0 && !isset($weeklyBuckets[$weekKey]) && count($weeklyBuckets) < $keepWeekly) {
-                $weeklyBuckets[$weekKey] = true;
-                $keep[$id] = true;
+            $localDt = $dtUtc->setTimezone($tz);
+            $meta[$id] = [
+                'row' => $row,
+                'category' => $cat,
+                'verified' => ($vs === 'passed'),
+                'classified' => ($cat !== self::CATEGORY_LEGACY_UNKNOWN),
+                'dayKey' => $localDt->format('Y-m-d'),
+                'weekKey' => $localDt->format('o-\WW'),
+                'epoch' => $dtUtc->getTimestamp(),
+            ];
+        }
+
+        // Order descending by actual timestamp then ID DESC for deterministic protection/slot selection
+        usort($present, static function (array $a, array $b) use ($meta): int {
+            $ma = $meta[(int) $a['id']];
+            $mb = $meta[(int) $b['id']];
+            if ($ma['epoch'] !== $mb['epoch']) {
+                return $mb['epoch'] <=> $ma['epoch'];
+            }
+            return (int) $b['id'] <=> (int) $a['id'];
+        });
+
+        // Anchors: newest verified + newest verified Full (verified & classified preferred; unverified never displace!)
+        $lastGoodId = null;
+        $lastFullId = null;
+        foreach ($present as $row) {
+            $id = (int) $row['id'];
+            $m = $meta[$id];
+            if (!$m['verified'] || !$m['classified']) {
+                continue;
+            }
+            if ($lastGoodId === null) {
+                $lastGoodId = $id;
+            }
+            if ($lastFullId === null && (string) ($row['mode'] ?? '') === BackupService::MODE_FULL) {
+                $lastFullId = $id;
+            }
+        }
+        // Fallback if only legacy verified archives exist
+        if ($lastGoodId === null || $lastFullId === null) {
+            foreach ($present as $row) {
+                $id = (int) $row['id'];
+                if (!$meta[$id]['verified']) {
+                    continue;
+                }
+                if ($lastGoodId === null) {
+                    $lastGoodId = $id;
+                }
+                if ($lastFullId === null && (string) ($row['mode'] ?? '') === BackupService::MODE_FULL) {
+                    $lastFullId = $id;
+                }
             }
         }
 
-        return $keep;
+        $slotReasons = []; // id => list<string>
+
+        // 1. Scheduled Weekly slots (exclusively verified scheduled_weekly runs, 1 per ISO week)
+        if ($keepWeekly > 0) {
+            $weeklyWinners = []; // weekKey => id
+            foreach ($present as $row) {
+                $id = (int) $row['id'];
+                $m = $meta[$id];
+                if (!$m['verified'] || $m['category'] !== self::CATEGORY_SCHEDULED_WEEKLY) {
+                    continue;
+                }
+                $wk = $m['weekKey'];
+                if (!isset($weeklyWinners[$wk])) {
+                    $weeklyWinners[$wk] = $id;
+                } else {
+                    $prevRow = $meta[$weeklyWinners[$wk]]['row'];
+                    if ((string) ($prevRow['mode'] ?? '') !== BackupService::MODE_FULL && (string) ($row['mode'] ?? '') === BackupService::MODE_FULL) {
+                        $weeklyWinners[$wk] = $id;
+                    }
+                }
+            }
+            $slotIdx = 0;
+            foreach ($weeklyWinners as $winId) {
+                $slotIdx++;
+                if ($slotIdx > $keepWeekly) {
+                    break;
+                }
+                $slotReasons[$winId][] = sprintf('weekly_slot_%d_of_%d', $slotIdx, $keepWeekly);
+            }
+        }
+
+        // 2. Scheduled Daily slots (1 scheduled run per dayKey; weekly preferred over daily on same day)
+        $dailyWinners = []; // dayKey => id
+        foreach ($present as $row) {
+            $id = (int) $row['id'];
+            $m = $meta[$id];
+            if (!$m['verified'] || !in_array($m['category'], [self::CATEGORY_SCHEDULED_DAILY, self::CATEGORY_SCHEDULED_WEEKLY], true)) {
+                continue;
+            }
+            $dk = $m['dayKey'];
+            if (!isset($dailyWinners[$dk])) {
+                $dailyWinners[$dk] = $id;
+            } else {
+                $prevMeta = $meta[$dailyWinners[$dk]];
+                $prevIsWeekly = $prevMeta['category'] === self::CATEGORY_SCHEDULED_WEEKLY;
+                $currIsWeekly = $m['category'] === self::CATEGORY_SCHEDULED_WEEKLY;
+                if (!$prevIsWeekly && $currIsWeekly) {
+                    $dailyWinners[$dk] = $id;
+                }
+            }
+        }
+        $dailyIdx = 0;
+        foreach ($dailyWinners as $winId) {
+            $dailyIdx++;
+            if ($dailyIdx > $keepDaily) {
+                break;
+            }
+            $slotReasons[$winId][] = sprintf('daily_slot_%d_of_%d', $dailyIdx, $keepDaily);
+        }
+
+        // 3. Manual Full slots (independent per-run count; multiple manual full backups same day preserved)
+        if ($keepManualFull > 0) {
+            $mfIdx = 0;
+            foreach ($present as $row) {
+                $id = (int) $row['id'];
+                $m = $meta[$id];
+                if (!$m['verified'] || $m['category'] !== self::CATEGORY_MANUAL_FULL) {
+                    continue;
+                }
+                $mfIdx++;
+                if ($mfIdx > $keepManualFull) {
+                    break;
+                }
+                $slotReasons[$id][] = sprintf('manual_full_slot_%d_of_%d', $mfIdx, $keepManualFull);
+            }
+        }
+
+        // 4. Manual Essential slots (independent per-run count)
+        if ($keepManualEssential > 0) {
+            $meIdx = 0;
+            foreach ($present as $row) {
+                $id = (int) $row['id'];
+                $m = $meta[$id];
+                if (!$m['verified'] || $m['category'] !== self::CATEGORY_MANUAL_ESSENTIAL) {
+                    continue;
+                }
+                $meIdx++;
+                if ($meIdx > $keepManualEssential) {
+                    break;
+                }
+                $slotReasons[$id][] = sprintf('manual_essential_slot_%d_of_%d', $meIdx, $keepManualEssential);
+            }
+        }
+
+        $keepList = [];
+        $pruneList = [];
+        $keepIds = [];
+        $pruneIds = [];
+        $legacyPreservedCount = 0;
+
+        foreach ($present as $row) {
+            $id = (int) $row['id'];
+            $m = $meta[$id];
+            $reasons = [];
+
+            if ($lastGoodId === $id) {
+                $reasons[] = 'protected_last_good_' . $side;
+            }
+            if ($lastFullId === $id) {
+                $reasons[] = 'protected_last_full_' . $side;
+            }
+            foreach ($slotReasons[$id] ?? [] as $sr) {
+                $reasons[] = $sr;
+            }
+            if ($side === 'local' && in_array((string) ($row['remote_status'] ?? ''), ['pending', 'uploading', 'failed'], true)) {
+                $reasons[] = 'awaiting_remote_upload';
+            }
+
+            $action = 'keep';
+            if ($reasons === []) {
+                if (!$m['classified']) {
+                    if ($allowPruneLegacy) {
+                        $action = 'prune';
+                        $reasons[] = 'legacy_unclassified_explicit_prune';
+                    } else {
+                        $action = 'keep';
+                        $reasons[] = 'legacy_unclassified_preserved';
+                        $legacyPreservedCount++;
+                    }
+                } elseif (!$m['verified']) {
+                    if ($allowPruneLegacy) {
+                        $action = 'prune';
+                        $reasons[] = 'unverified_explicit_prune';
+                    } else {
+                        $action = 'keep';
+                        $reasons[] = 'unverified_or_failed_preserved';
+                        $legacyPreservedCount++;
+                    }
+                } else {
+                    $action = 'prune';
+                    $reasons[] = 'exceeds_' . $m['category'] . '_retention';
+                }
+            }
+
+            $item = [
+                'id' => $id,
+                'backupUid' => (string) $row['backup_uid'],
+                'createdAtUtc' => str_replace(' ', 'T', (string) $row['created_at']) . 'Z',
+                'triggerType' => (string) $row['trigger_type'],
+                'scheduleTier' => (string) $row['schedule_tier'],
+                'mode' => (string) $row['mode'],
+                'category' => $m['category'],
+                'localStatus' => (string) $row['local_status'],
+                'remoteStatus' => (string) $row['remote_status'],
+                'verifyStatus' => (string) $row['verify_status'],
+                'archiveBytes' => (int) ($row['archive_bytes'] ?? 0),
+                'action' => $action,
+                'reasons' => $reasons,
+            ];
+
+            if ($action === 'keep') {
+                $keepList[] = $item;
+                $keepIds[] = $id;
+            } else {
+                $pruneList[] = $item;
+                $pruneIds[] = $id;
+            }
+        }
+
+        return [
+            'lastGoodId' => $lastGoodId,
+            'lastFullId' => $lastFullId,
+            'keep' => $keepList,
+            'prune' => $pruneList,
+            'keepIds' => $keepIds,
+            'pruneIds' => $pruneIds,
+            'legacyPreservedCount' => $legacyPreservedCount,
+        ];
+    }
+
+    /**
+     * @param list<array<string, mixed>> $rows
+     * @return array<int, array<string, mixed>>
+     */
+    private function indexRowsById(array $rows): array
+    {
+        $byId = [];
+        foreach ($rows as $r) {
+            $byId[(int) $r['id']] = $r;
+        }
+        return $byId;
+    }
+
+    private function nowUnix(): int
+    {
+        return $this->clock !== null ? (int) ($this->clock)() : time();
     }
 
     /**

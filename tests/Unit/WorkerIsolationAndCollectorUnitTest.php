@@ -381,6 +381,57 @@ final class WorkerIsolationAndCollectorUnitTest extends TestCase
         self::assertSame('critical', $stoppedAssess['healthStatus']);
         self::assertSame('critical', $stoppedAssess['healthDetail']);
 
+        // Case E (P2): cold boot / missing probe snapshot -> NEVER executes postqueue directly, returns pending & recovers
+        @unlink($probeFile);
+        $postqueueCalled = false;
+        $strictNoPostqueueRunner = static function (array $cmd) use (&$postqueueCalled, $runnerSingleUnit): array {
+            if (($cmd[0] ?? '') === 'postqueue') {
+                $postqueueCalled = true;
+                throw new \RuntimeException('Direct postqueue invocation from unprivileged collector is forbidden.');
+            }
+            return $runnerSingleUnit($cmd);
+        };
+        $coldCollector = new SystemCollectorService(
+            $pdo,
+            $cfg,
+            dirname(__DIR__, 2),
+            null,
+            $strictNoPostqueueRunner,
+            '8.3',
+            static fn (): bool => true,
+            static fn (): int => $now,
+        );
+        $coldCollected = $coldCollector->collectAndSave();
+        self::assertFalse($postqueueCalled);
+        self::assertSame('pending', $coldCollected['postfixQueue']['status']);
+        self::assertSame('queue_probe_pending', $coldCollected['postfixQueue']['source']);
+        self::assertNull($coldCollected['postfixQueue']['count']);
+        self::assertNull($coldCollected['postfixQueue']['error']);
+
+        $pendingSummary = $fakeSummaryHealthy;
+        $pendingSummary['systemdAvailable'] = true;
+        $pendingSummary['postfixQueue'] = $coldCollected['postfixQueue'];
+        $pendingAssess = $coldCollector->buildHealthAssessment($pendingSummary, ['spam' => ['rspamdEnabled' => false]], ['quotaStatus' => 'healthy']);
+        self::assertSame('warning', $pendingAssess['healthStatus']);
+        self::assertSame('partial_telemetry', $pendingAssess['healthDetail']);
+        self::assertSame('QUEUE_TELEMETRY_PENDING', $pendingAssess['warningItems'][0]['code']);
+
+        // Recovery once queue-probe populates valid JSON
+        file_put_contents($probeFile, json_encode([
+            'status' => 'empty',
+            'count' => 0,
+            'oldestAgeSeconds' => null,
+            'collectedAtUtc' => gmdate('Y-m-d\TH:i:s\Z', $now),
+            'error' => null,
+        ], JSON_THROW_ON_ERROR));
+        $recoveredCollected = $coldCollector->collectAndSave();
+        self::assertSame('empty', $recoveredCollected['postfixQueue']['status']);
+        $recoveredSummary = $fakeSummaryHealthy;
+        $recoveredSummary['postfixQueue'] = $recoveredCollected['postfixQueue'];
+        $recoveredAssess = $coldCollector->buildHealthAssessment($recoveredSummary, ['spam' => ['rspamdEnabled' => false]], ['quotaStatus' => 'healthy']);
+        self::assertSame('healthy', $recoveredAssess['healthStatus']);
+        self::assertSame([], $recoveredAssess['warnings']);
+
         @unlink($probeFile);
         @rmdir($tmpDir);
     }

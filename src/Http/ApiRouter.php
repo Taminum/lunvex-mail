@@ -976,6 +976,13 @@ final class ApiRouter
             ]);
         }
 
+        if ($method === 'GET' && $path === '/api/admin/backups/retention-dry-run') {
+            $pol = $this->policyService->getEffectivePolicy()['backups'];
+            return JsonResponse::ok([
+                'retentionDryRun' => $this->backupCoordinator->dryRunRetention($pol, false),
+            ]);
+        }
+
         if ($method === 'POST' && $path === '/api/admin/backups/test-remote') {
             $jobId = $this->backupCoordinator->enqueueJob(BackupCoordinator::JOB_TEST_DESTINATION, [], $ownerId, 1);
             $this->auditService?->record($ownerId, 'backup.test_remote', 'backup_destination', 'gdrive_crypt', null, ['jobId' => $jobId], $clientIp);
@@ -1026,27 +1033,43 @@ final class ApiRouter
                 : null;
             $counts = is_string($run['counts_json']) ? json_decode($run['counts_json'], true) : null;
             $inspected = null;
+            $inspectError = null;
             if ($localPath !== null && is_file($localPath) && $this->backupService !== null) {
                 try {
                     $inspected = $this->backupService->inspectArchive($localPath, false);
                 } catch (\Throwable $e) {
-                    return JsonResponse::error('BACKUP_CORRUPT', $e->getMessage(), 422);
+                    $inspectError = $e->getMessage();
                 }
             }
+            $integrityCheck = $this->backupCoordinator->getLatestIntegrityCheckForRun($run);
+            if ($inspectError !== null) {
+                $integrityCheck = [
+                    'status' => 'failed',
+                    'checkedAtUtc' => $integrityCheck['checkedAtUtc'] ?? null,
+                    'error' => $inspectError,
+                ];
+            }
+            $integrityStatus = (string) ($integrityCheck['status'] ?? 'pending');
+
             return JsonResponse::ok([
                 'backupUid' => (string) $run['backup_uid'],
                 'mode' => (string) $run['mode'],
+                'category' => $this->backupCoordinator->classifyRunCategory($run),
+                'verifyStatus' => (string) $run['verify_status'],
                 'archiveBytes' => (int) $run['archive_bytes'],
                 'archiveSha256' => $run['archive_sha256'],
                 'localAvailable' => $localPath !== null && is_file($localPath),
                 'remoteAvailable' => in_array((string) $run['remote_status'], ['uploaded', 'verified'], true),
                 'requiresMaintenanceForLiveWipe' => true,
-                'bytesIntegrityVerified' => $inspected !== null ? (bool) ($inspected['bytesIntegrityVerified'] ?? false) : false,
-                'completenessVerified' => $inspected !== null ? (bool) ($inspected['completenessVerified'] ?? false) : false,
+                'integrityCheckStatus' => $integrityStatus,
+                'integrityCheckedAtUtc' => $integrityCheck['checkedAtUtc'] ?? null,
+                'integrityError' => $integrityCheck['error'] ?? null,
+                'bytesIntegrityVerified' => $integrityStatus === 'passed',
+                'completenessVerified' => $inspected !== null ? (bool) ($inspected['completenessVerified'] ?? false) : ($inspectError === null && (string) $run['verify_status'] === 'passed'),
                 'legacyFormat' => $inspected !== null ? (bool) ($inspected['legacyFormat'] ?? false) : false,
                 'missingTables' => $inspected['missingTables'] ?? [],
                 'legacyUnverifiedTables' => $inspected['legacyUnverifiedTables'] ?? [],
-                'warnings' => $inspected['warnings'] ?? [],
+                'warnings' => $inspected['warnings'] ?? ($inspectError !== null ? [$inspectError] : []),
                 'restoreDrillTested' => false,
                 'excludedTablesPolicy' => BackupService::EXCLUDED_TABLES_POLICY,
                 'counts' => $inspected['counts'] ?? (is_array($counts) ? $counts : null),

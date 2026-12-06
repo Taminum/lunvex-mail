@@ -301,10 +301,14 @@ final class PolicyService
             'localEnabled' => array_key_exists('localEnabled', $saved) ? (bool) $saved['localEnabled'] : true,
             'localKeepDaily' => isset($saved['localKeepDaily']) && is_int($saved['localKeepDaily']) ? max(1, min(365, $saved['localKeepDaily'])) : 7,
             'localKeepWeekly' => isset($saved['localKeepWeekly']) && is_int($saved['localKeepWeekly']) ? max(0, min(104, $saved['localKeepWeekly'])) : 4,
+            'localKeepManualFull' => isset($saved['localKeepManualFull']) && is_int($saved['localKeepManualFull']) ? max(0, min(365, $saved['localKeepManualFull'])) : 3,
+            'localKeepManualEssential' => isset($saved['localKeepManualEssential']) && is_int($saved['localKeepManualEssential']) ? max(0, min(365, $saved['localKeepManualEssential'])) : 1,
             'remoteEnabled' => array_key_exists('remoteEnabled', $saved) ? (bool) $saved['remoteEnabled'] : false,
             'remoteDestinationId' => 'gdrive_crypt',
             'remoteKeepDaily' => isset($saved['remoteKeepDaily']) && is_int($saved['remoteKeepDaily']) ? max(1, min(365, $saved['remoteKeepDaily'])) : 30,
             'remoteKeepWeekly' => isset($saved['remoteKeepWeekly']) && is_int($saved['remoteKeepWeekly']) ? max(0, min(104, $saved['remoteKeepWeekly'])) : 12,
+            'remoteKeepManualFull' => isset($saved['remoteKeepManualFull']) && is_int($saved['remoteKeepManualFull']) ? max(0, min(365, $saved['remoteKeepManualFull'])) : 10,
+            'remoteKeepManualEssential' => isset($saved['remoteKeepManualEssential']) && is_int($saved['remoteKeepManualEssential']) ? max(0, min(365, $saved['remoteKeepManualEssential'])) : 3,
             'uploadRetries' => isset($saved['uploadRetries']) && is_int($saved['uploadRetries']) ? max(0, min(10, $saved['uploadRetries'])) : 3,
             'verifyAfterUpload' => array_key_exists('verifyAfterUpload', $saved) ? (bool) $saved['verifyAfterUpload'] : true,
         ];
@@ -576,6 +580,12 @@ final class PolicyService
             'localKeepWeekly' => array_key_exists('localKeepWeekly', $input)
                 ? $this->requireInt($input['localKeepWeekly'], 'localKeepWeekly', 0, 104)
                 : (int) $before['localKeepWeekly'],
+            'localKeepManualFull' => array_key_exists('localKeepManualFull', $input)
+                ? $this->requireInt($input['localKeepManualFull'], 'localKeepManualFull', 0, 365)
+                : (int) $before['localKeepManualFull'],
+            'localKeepManualEssential' => array_key_exists('localKeepManualEssential', $input)
+                ? $this->requireInt($input['localKeepManualEssential'], 'localKeepManualEssential', 0, 365)
+                : (int) $before['localKeepManualEssential'],
             'remoteEnabled' => $remoteEnabled,
             'remoteDestinationId' => 'gdrive_crypt',
             'remoteKeepDaily' => array_key_exists('remoteKeepDaily', $input)
@@ -584,6 +594,12 @@ final class PolicyService
             'remoteKeepWeekly' => array_key_exists('remoteKeepWeekly', $input)
                 ? $this->requireInt($input['remoteKeepWeekly'], 'remoteKeepWeekly', 0, 104)
                 : (int) $before['remoteKeepWeekly'],
+            'remoteKeepManualFull' => array_key_exists('remoteKeepManualFull', $input)
+                ? $this->requireInt($input['remoteKeepManualFull'], 'remoteKeepManualFull', 0, 365)
+                : (int) $before['remoteKeepManualFull'],
+            'remoteKeepManualEssential' => array_key_exists('remoteKeepManualEssential', $input)
+                ? $this->requireInt($input['remoteKeepManualEssential'], 'remoteKeepManualEssential', 0, 365)
+                : (int) $before['remoteKeepManualEssential'],
             'uploadRetries' => array_key_exists('uploadRetries', $input)
                 ? $this->requireInt($input['uploadRetries'], 'uploadRetries', 0, 10)
                 : (int) $before['uploadRetries'],

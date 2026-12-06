@@ -1446,6 +1446,23 @@ document.addEventListener('click', async (e) => {
         return;
     }
 
+    if (target.closest('#admin-backup-retention-dry-run-btn')) {
+        try {
+            const res = await api.adminRetentionDryRun();
+            state.adminData = { ...state.adminData, retentionDryRun: res.retentionDryRun || null };
+            applyWorkspaceViewUi();
+        } catch (err) {
+            showToast(translateApiError(err));
+        }
+        return;
+    }
+
+    if (target.closest('#admin-retention-dry-run-close')) {
+        state.adminData = { ...state.adminData, retentionDryRun: null };
+        applyWorkspaceViewUi();
+        return;
+    }
+
     const bkVerifyBtn = target.closest('[data-backup-verify]');
     if (bkVerifyBtn) {
         try {
@@ -1930,6 +1947,10 @@ document.addEventListener('submit', async (e) => {
 
     if (e.target.id === 'admin-backups-form') {
         e.preventDefault();
+        const readIntField = (id, fallback) => {
+            const raw = document.getElementById(id)?.value;
+            return raw === '' || raw === undefined || raw === null ? fallback : Number(raw);
+        };
         try {
             const res = await api.adminUpdateBackupsPolicy({
                 scheduleEnabled: Boolean(document.getElementById('admin-bk-sched-enabled')?.checked),
@@ -1939,12 +1960,16 @@ document.addEventListener('submit', async (e) => {
                 weeklyDay: parseInt(document.getElementById('admin-bk-weekly-day')?.value ?? '0', 10),
                 weeklyMode: document.getElementById('admin-bk-weekly-mode')?.value || 'full',
                 localEnabled: Boolean(document.getElementById('admin-bk-local-enabled')?.checked),
-                localKeepDaily: Number(document.getElementById('admin-bk-local-daily')?.value || 7),
-                localKeepWeekly: Number(document.getElementById('admin-bk-local-weekly')?.value || 4),
+                localKeepDaily: readIntField('admin-bk-local-daily', 7),
+                localKeepWeekly: readIntField('admin-bk-local-weekly', 4),
+                localKeepManualFull: readIntField('admin-bk-local-manual-full', 3),
+                localKeepManualEssential: readIntField('admin-bk-local-manual-essential', 1),
                 remoteEnabled: Boolean(document.getElementById('admin-bk-remote-enabled')?.checked),
-                remoteKeepDaily: Number(document.getElementById('admin-bk-remote-daily')?.value || 30),
-                remoteKeepWeekly: Number(document.getElementById('admin-bk-remote-weekly')?.value || 12),
-                uploadRetries: Number(document.getElementById('admin-bk-retries')?.value || 3),
+                remoteKeepDaily: readIntField('admin-bk-remote-daily', 30),
+                remoteKeepWeekly: readIntField('admin-bk-remote-weekly', 12),
+                remoteKeepManualFull: readIntField('admin-bk-remote-manual-full', 10),
+                remoteKeepManualEssential: readIntField('admin-bk-remote-manual-essential', 3),
+                uploadRetries: readIntField('admin-bk-retries', 3),
                 verifyAfterUpload: Boolean(document.getElementById('admin-bk-verify-upload')?.checked),
             });
             state.adminData = { ...state.adminData, error: null, policy: res.policy, storage: res.storage };
@@ -2120,9 +2145,27 @@ function openBackupRestoreModal(backupId, preview) {
     const c = preview.counts || {};
     const complete = preview.completenessVerified !== false;
     const warnings = preview.warnings || [];
+    const integrityStatus = String(
+        preview.integrityCheckStatus || (preview.bytesIntegrityVerified ? 'passed' : 'pending')
+    );
+    const integrityBadgeClass = integrityStatus === 'passed'
+        ? 'is-ok'
+        : integrityStatus === 'failed'
+            ? 'is-danger'
+            : 'is-muted';
+    const integrityBadgeText = integrityStatus === 'passed'
+        ? t('admin.backups.integrityPassed')
+        : integrityStatus === 'failed'
+            ? t('admin.backups.integrityFailed')
+            : t('admin.backups.integrityPending');
     body.innerHTML = `
         <div class="admin-form">
             <div class="reader-notice is-warning">${escapeHtml(t('admin.backups.requiresMaintenanceNotice'))}</div>
+            ${
+                integrityStatus === 'failed' && preview.integrityError
+                    ? `<div class="reader-notice is-warning">${iconSvg('shield-alert', 'icon-sm')}<span>${escapeHtml(preview.integrityError)}</span></div>`
+                    : ''
+            }
             ${
                 !complete && warnings.length > 0
                     ? `<div class="reader-notice is-warning">${iconSvg('shield-alert', 'icon-sm')}<span>${escapeHtml(warnings.join(' '))}</span></div>`
@@ -2131,7 +2174,7 @@ function openBackupRestoreModal(backupId, preview) {
             <div class="admin-kv-list">
                 <div class="admin-kv-row"><span>UID</span><strong class="meta-mono">${escapeHtml(preview.backupUid)}</strong></div>
                 <div class="admin-kv-row"><span>Mode</span><strong>${escapeHtml(preview.mode)}</strong></div>
-                <div class="admin-kv-row"><span>${escapeHtml(t('admin.backups.bytesVerifiedLabel'))}</span><span class="admin-badge ${preview.bytesIntegrityVerified ? 'is-ok' : 'is-warning'}">${escapeHtml(preview.bytesIntegrityVerified ? t('admin.system.statusOk') : t('admin.system.statusUnknown'))}</span></div>
+                <div class="admin-kv-row"><span>${escapeHtml(t('admin.backups.bytesVerifiedLabel'))}</span><span class="admin-badge ${integrityBadgeClass}">${escapeHtml(integrityBadgeText)}</span></div>
                 <div class="admin-kv-row"><span>${escapeHtml(t('admin.backups.completenessLabel'))}</span><span class="admin-badge ${complete ? 'is-ok' : 'is-danger'}">${escapeHtml(complete ? t('admin.backups.completenessComplete') : t('admin.backups.completenessIncomplete'))}</span></div>
                 <div class="admin-kv-row"><span>${escapeHtml(t('admin.backups.restoreDrillLabel'))}</span><span class="field-hint">${escapeHtml(t('admin.backups.restoreDrillNotRun'))}</span></div>
                 <div class="admin-kv-row"><span>SHA-256</span><span class="meta-mono" style="word-break:break-all;">${escapeHtml(preview.archiveSha256 || '—')}</span></div>

@@ -1,6 +1,6 @@
 # Lunvex Mail — Product Roadmap
 
-**Status:** `v1.0.0` stable baseline closed; **`v1.1.0-rc.3` (`Administration & Usability`)** accepted in production VPS exploitation (3 non-blocking post-acceptance hardening follow-ups P1–P3 tracked in GitHub Issues `#1`–`#3`; `v1.1.0-rc.4` held pending P1 review); next major milestone is **`v1.2.0 — Design & Identity`**.  
+**Status:** `v1.0.0` stable baseline closed; **`v1.1.0-rc.3`** accepted in production VPS exploitation and maintenance release **`v1.1.0-rc.4`** prepared closing follow-up Issues `#1`–`#3` (pending live VPS `rc.4` verification before promoting stable `v1.1.0`); next major milestone is **`v1.2.0 — Design & Identity`**.  
 **Product:** Independent, self-hosted, single-owner, receive-only personal email address manager.  
 **Repository:** Private GitHub repository (`main` default branch; public release, `LICENSE` copyright holder notice, and public GitHub Releases held pending explicit owner sign-off).
 
@@ -28,7 +28,7 @@
 | `v1.0.0-rc.1` | Full Web App & Deployment Kit | Dark-first EN/RU web UI, safe static-shell PWA, Linux/Postfix/Nginx/PHP-FPM templates, preflight checker, clean-install VPS handoff, CI, PHP 8.3/8.5 + Firefox E2E verification (**Completed**) |
 | `v1.0.0-rc.2` | Reader Dark Mode & Layout Patch | Theme-adapted dark HTML email body, per-message `Original` look toggle with full tracker blocking intact, compact short-message sizing (no artificial min-height), non-resetting polling, full-card **Compact / Full width** reading pane toggle (`Maximize2`/`Minimize2`), seamless upgrade preserving `rc.1` data/settings (**Completed**) |
 | `v1.0.0` | Foundation / Production Acceptance | Stable production baseline promoted from `v1.0.0-rc.2` after live VPS exploitation acceptance (`v1.0.0` tagged on private repo; public publication & `LICENSE` holder held) (**Completed**) |
-| `v1.1.0` | Administration & Usability | Reader Mode, working Interface scale (`90%–150%`) & Density, unified View menu, per-message height & Reset, Web Administration console, unified runtime policy, dynamic storage quota (`KiB`/`MiB`/`GiB`), Backup v3 completeness & encrypted Google Drive backups (`rclone crypt`), POSIX storage/queue probes (`bin/storage-permissions.php`, `lunvex-queue-probe`), anti-spam/quarantine & optional Rspamd, retention policy, operational visibility & UTC logs (**`v1.1.0-rc.3` Production-Accepted**; follow-ups P1–P3 tracked in `#1`–`#3`) |
+| `v1.1.0` | Administration & Usability | Reader Mode, working Interface scale (`90%–150%`) & Density, unified View menu, per-message height & Reset, Web Administration console, unified runtime policy, dynamic storage quota (`KiB`/`MiB`/`GiB`), Backup v3 completeness & encrypted Google Drive backups (`rclone crypt`), 4-category GFS/manual backup retention + dry-run (`#1`), POSIX storage/queue probes (`bin/storage-permissions.php`, `lunvex-queue-probe`, cold-start `Pending telemetry` `#2`), `Pending dry-run` preview (`#3`), anti-spam/quarantine & optional Rspamd, retention policy, operational visibility & UTC logs (**`v1.1.0-rc.4` Ready — Closing `#1`–`#3`**) |
 | `v1.2.0` | Design & Identity | Unified design system, token architecture, typography/surface/dark-light contrast polish, visual identity, and desktop/mobile component refinement (no feature expansion) |
 | `v1.3.0` | Integration | Address notes/tags, site filters, bulk actions with preview, versioned REST API with scoped revocable tokens, SSRF-safe signed webhooks |
 | `v1.4.0` | Companion (Firefox First) | Native Firefox WebExtension for alias generation/selection, OTP copy, recent inbox popup, minimal permissions |
@@ -62,7 +62,7 @@ Versions describe release goals rather than fixed calendar dates. The `v1.0.x` r
 
 ---
 
-## 5. `v1.1.0` — Administration & Usability (`v1.1.0-rc.3` Production-Accepted)
+## 5. `v1.1.0` — Administration & Usability (`v1.1.0-rc.3` Accepted -> `v1.1.0-rc.4` Hardening Complete)
 
 ### 5.1. P0/P1 — Reader Experience, OTP/Classifier Accuracy, i18n & Migration Fixes *(Implemented in `v1.1.0-rc.1`)*
 *(Building upon `v1.0.0-rc.2` dark reader, Original look toggle, Compact/Full width layout, and non-resetting poll handling)*
@@ -104,11 +104,11 @@ Versions describe release goals rather than fixed calendar dates. The `v1.0.x` r
 - Verified across PHP 8.5.13 Unit (`34/34`), PHP 8.3.6 Unit+Integration (`43/43` with MariaDB 10.11), `v1.1.0-rc.2 -> v1.1.0-rc.3` upgrade/rollback/re-upgrade drill, backup v3 restore drill, POSIX `umask 0077` & `rclone.conf` isolation, `lunvex-queue-probe`, and Playwright Firefox E2E (`1920x1080`, `1440x900`, `1024x768`, `390x844`, Dark/Light, EN/RU, `100%/125%/150%`).
 - **VPS production acceptance completed (`v1.1.0-rc.3`):** Live VPS deployment, mail ingest, admin console, backup workflows, and hardened timers verified in production exploitation; no functional feature expansion is active prior to `v1.2.0 Design & Identity`.
 
-### 5.8. Post-Acceptance Follow-Up Items (Tracked in GitHub Issues; `rc.4` Held)
-- **P1 ([#1](https://github.com/Taminum/lunvex-mail/issues/1)) — Daily/Weekly backup classification, GFS rotation, local/cloud independence & manual Full retention:** Investigate `daily`/`weekly`/`manual` backup classification and `BackupCoordinator` GFS rotation (`selectGfsKeepIds`, `applyRetention`, `scheduleTick`), ensure strict independence of local vs. encrypted cloud retention policies including manual `Full` backups, and add automated regression tests verifying preservation of weekly (and manual `Full`) backups.
-- **P2 ([#2](https://github.com/Taminum/lunvex-mail/issues/2)) — Collector vs. initial queue-probe startup ordering:** Eliminate the transient `Permission denied` error when `lunvex-collector` executes before the first run of `lunvex-queue-probe`, without expanding `collector` or `lunvex` privileges (`NoNewPrivileges=true`, no `postdrop` or `sudo`).
-- **P3 ([#3](https://github.com/Taminum/lunvex-mail/issues/3)) — Restore / Preview pending status wording:** Replace `Unknown` with localized `Pending dry-run` in **Administration -> Backups -> Restore / Preview** whenever deep archive integrity verification has not yet run.
-- **Release posture:** Hold `v1.1.0-rc.4` and live VPS changes until P1 root-cause investigation is reviewed and scoped fixes for P1–P3 are approved.
+### 5.8. Post-Acceptance Maintenance Release (`v1.1.0-rc.4` — Resolves `#1`, `#2`, `#3`)
+- **P1 ([#1](https://github.com/Taminum/lunvex-mail/issues/1)) — Resolved:** Split retention into 4 independent categories (**Scheduled Daily**, **Scheduled Weekly**, **Manual Full**, **Manual Essential**), added configurable manual limits (`localKeepManualFull = 3`, `remoteKeepManualFull = 10`, `localKeepManualEssential = 1`, `remoteKeepManualEssential = 3`), enforced separate Local vs. Cloud protection for newest verified & newest verified `Full` snapshots, protected unclassified/legacy and unverified archives by default, hardened `scheduleTick()` with cooldown + daily attempt caps after transient failures, added `bin/worker.php --retention-dry-run` + Backups UI category/protection badges & dry-run preview, and verified across all 7 weekdays, year boundaries, partial weeks, same-day manual runs, outage/retry, and policy edits (`46` PHPUnit tests / `1465` assertions).
+- **P2 ([#2](https://github.com/Taminum/lunvex-mail/issues/2)) — Resolved:** Removed direct `postqueue` calls from unprivileged `collector`, surfaced neutral `Pending telemetry` (`Ожидание телеметрии`) on cold boot before the initial probe run, and updated `lunvex-queue-probe.timer` / `lunvex-collector.{service,timer}` boot ordering without expanding `lunvex` privileges.
+- **P3 ([#3](https://github.com/Taminum/lunvex-mail/issues/3)) — Resolved:** Updated `Restore / Preview` (`GET /api/admin/backups/{id}/preview` + modal UI) to distinguish `Pending dry-run` (`Ожидает проверки`) from `Verified` and `Verification failed` instead of showing `Unknown`.
+- **Next gate:** Verify `v1.1.0-rc.4` on production VPS (starting with mandatory CLI `--retention-dry-run` review prior to first rotation run), then promote stable **`v1.1.0`** and begin **`v1.2.0 — Design & Identity`**.
 
 ---
 

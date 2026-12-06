@@ -30,6 +30,7 @@ use LunvexMail\Mail\SpamFilterService;
 use LunvexMail\Migration\ImportService;
 use LunvexMail\Storage\FileStorage;
 use LunvexMail\Storage\FilesystemProbeInterface;
+use LunvexMail\Storage\NativeFilesystemProbe;
 use LunvexMail\Storage\StorageMetricsService;
 use LunvexMail\Storage\StorageQuotaService;
 use PDO;
@@ -1298,5 +1299,237 @@ final class DatabaseWorkflowTest extends TestCase
         $healthStale = $staleProbeCollector->buildHealthAssessment($staleSum, $policySvc->getEffectivePolicy());
         self::assertSame('warning', $healthStale['healthStatus']);
         self::assertNotEmpty($healthStale['warnings']);
+    }
+
+    public function testBackupRetentionFourCategoriesScheduleRetriesAndPreviewStates(): void
+    {
+        $pdo = $this->pdo;
+        self::assertNotNull($pdo);
+
+        $auth = new OwnerAuthService($pdo, $this->config);
+        $ownerId = $auth->createOrResetOwner('owner', 'TestOwner#2026!');
+        $audit = new AuditLogService($pdo);
+        $events = new EventLogger($pdo);
+        $policySvc = new PolicyService($pdo, $this->config, $audit, $events);
+        $storage = new FileStorage($this->config->storagePath, $this->config->maxStorageBytes);
+        $backupSvc = new BackupService($pdo, $storage);
+
+        $remoteVault = $this->tmpDir . '/ret-vault';
+        mkdir($remoteVault, 0750, true);
+        $remoteEnabledFlag = true;
+
+        $mockTransport = new class ($remoteVault, $remoteEnabledFlag) implements RcloneTransportInterface {
+            /** @var list<string> */
+            public array $deleted = [];
+
+            public function __construct(private readonly string $vault, public bool &$uploadOk)
+            {
+            }
+
+            public function isConfigured(): bool { return true; }
+            public function testDestination(): array
+            {
+                return ['ok' => true, 'status' => 'connected', 'remoteName' => 'gdrive-crypt:Lunvex-Mail/backups', 'quotaTotalBytes' => 10_000_000, 'quotaUsedBytes' => 1000, 'quotaFreeBytes' => 9_999_000, 'error' => null];
+            }
+            public function uploadVerifiedArchive(string $localArchivePath, string $archiveSha256, string $backupUid, bool $verifyAfterUpload): array
+            {
+                if (!$this->uploadOk) {
+                    return ['ok' => false, 'remoteObjectName' => null, 'verified' => false, 'error' => 'Simulated outage'];
+                }
+                copy($localArchivePath, $this->vault . '/' . $backupUid . '.tar.gz');
+                return ['ok' => true, 'remoteObjectName' => $backupUid, 'verified' => true, 'error' => null];
+            }
+            public function downloadAndVerify(string $remoteObjectName, string $expectedSha256, string $targetLocalPath): array
+            {
+                $src = $this->vault . '/' . $remoteObjectName . '.tar.gz';
+                if (!is_file($src)) {
+                    return ['ok' => false, 'localPath' => null, 'sha256' => null, 'error' => 'Missing'];
+                }
+                copy($src, $targetLocalPath);
+                return ['ok' => true, 'localPath' => $targetLocalPath, 'sha256' => hash_file('sha256', $targetLocalPath), 'error' => null];
+            }
+            public function deleteRemoteObject(string $remoteObjectName): bool
+            {
+                $this->deleted[] = $remoteObjectName;
+                @unlink($this->vault . '/' . $remoteObjectName . '.tar.gz');
+                return true;
+            }
+        };
+
+        $clockTs = strtotime('2026-12-01 03:00:00 UTC');
+        $coord = new BackupCoordinator($pdo, $this->config, $storage, $policySvc, $backupSvc, $mockTransport, $events, $audit, new NativeFilesystemProbe(), static function () use (&$clockTs): int {
+            return $clockTs;
+        });
+
+        // 1. Verify scheduleTick + Weekly Full preservation for ALL 7 weekdays (0..6) with trailing daily essential runs
+        for ($weeklyDay = 0; $weeklyDay <= 6; $weeklyDay++) {
+            $pdo->exec('DELETE FROM backup_runs');
+            $pdo->exec('DELETE FROM admin_jobs');
+            $policySvc->updateSection($ownerId, PolicyService::SECTION_BACKUPS, [
+                'scheduleEnabled' => true,
+                'timezone' => 'UTC',
+                'dailyHour' => 3,
+                'weeklyDay' => $weeklyDay,
+                'dailyMode' => 'essential',
+                'weeklyMode' => 'full',
+                'localKeepDaily' => 7,
+                'localKeepWeekly' => 4,
+                'localKeepManualFull' => 3,
+                'localKeepManualEssential' => 1,
+                'remoteEnabled' => false,
+                'remoteKeepDaily' => 30,
+                'remoteKeepWeekly' => 12,
+                'remoteKeepManualFull' => 10,
+                'remoteKeepManualEssential' => 3,
+            ]);
+
+            $startTs = strtotime('2026-11-30 03:05:00 UTC');
+            $weeklyUids = [];
+            for ($day = 0; $day < 35; $day++) {
+                $clockTs = $startTs + ($day * 86400);
+                $tick = $coord->scheduleTick();
+                self::assertCount(1, $tick['enqueuedScheduled'], "Day {$day} for weeklyDay={$weeklyDay} must enqueue exactly 1 run.");
+                $bid = $tick['enqueuedScheduled'][0]['backupId'];
+                $uid = $tick['enqueuedScheduled'][0]['backupUid'];
+                $dow = (int) gmdate('w', $clockTs);
+                $runRow = $coord->findRunById($bid);
+                self::assertNotNull($runRow);
+                if ($dow === $weeklyDay) {
+                    self::assertSame('weekly', $runRow['schedule_tier']);
+                    self::assertSame('full', $runRow['mode']);
+                    $weeklyUids[] = $uid;
+                } else {
+                    self::assertSame('daily', $runRow['schedule_tier']);
+                    self::assertSame('essential', $runRow['mode']);
+                }
+                // Mark run verified directly & run retention without tar overhead for 35*7=245 iterations
+                $pdo->prepare('UPDATE backup_runs SET local_status = \'verified\', verify_status = \'passed\', archive_sha256 = :sha, verified_at = created_at, completed_at = created_at WHERE id = :id')
+                    ->execute(['sha' => str_repeat('e', 64), 'id' => $bid]);
+            }
+            $pdo->exec('DELETE FROM admin_jobs');
+            $coord->applyRetention($policySvc->getEffectivePolicy()['backups']);
+            $keptWeekly = $pdo->query("SELECT backup_uid FROM backup_runs WHERE schedule_tier = 'weekly' AND local_status = 'verified' ORDER BY id ASC")->fetchAll(PDO::FETCH_COLUMN);
+            self::assertSame(array_slice($weeklyUids, -4), $keptWeekly, "Latest 4 weekly full runs must survive for weeklyDay={$weeklyDay}");
+        }
+
+        // 2. Real files, different Local/Cloud retention limits, Manual before & after scheduled, retry outage, failed scheduled retry, policy edit & dry-run parity
+        $pdo->exec('DELETE FROM backup_runs');
+        $pdo->exec('DELETE FROM admin_jobs');
+        $policySvc->updateSection($ownerId, PolicyService::SECTION_BACKUPS, [
+            'scheduleEnabled' => true,
+            'timezone' => 'Asia/Yekaterinburg',
+            'dailyHour' => 3,
+            'weeklyDay' => 0,
+            'dailyMode' => 'essential',
+            'weeklyMode' => 'full',
+            'localKeepDaily' => 1,
+            'localKeepWeekly' => 1,
+            'localKeepManualFull' => 2,
+            'localKeepManualEssential' => 1,
+            'remoteEnabled' => true,
+            'remoteKeepDaily' => 5,
+            'remoteKeepWeekly' => 4,
+            'remoteKeepManualFull' => 5,
+            'remoteKeepManualEssential' => 3,
+        ]);
+
+        // Dec 28 (Mon): manual full BEFORE scheduled, then scheduled daily essential -> manual full must NOT be deleted!
+        $clockTs = strtotime('2026-12-28 01:00:00 UTC'); // 06:00 Yekaterinburg
+        $mf1 = $coord->enqueueBackup($ownerId, BackupService::MODE_FULL, 'manual', 'manual', true);
+        $coord->processPendingJobs(2);
+        // Same day afternoon: manual essential & 2nd/3rd manual fulls (same day!)
+        $clockTs = strtotime('2026-12-28 06:00:00 UTC');
+        $sd1 = $coord->enqueueBackup(null, BackupService::MODE_ESSENTIAL, 'scheduled', 'daily', true);
+        $coord->processPendingJobs(2);
+        $clockTs = strtotime('2026-12-28 08:00:00 UTC');
+        $mf2 = $coord->enqueueBackup($ownerId, BackupService::MODE_FULL, 'manual', 'manual', true);
+        $coord->processPendingJobs(2);
+        $clockTs = strtotime('2026-12-28 10:00:00 UTC');
+        $mf3 = $coord->enqueueBackup($ownerId, BackupService::MODE_FULL, 'manual', 'manual', true);
+        $coord->processPendingJobs(2);
+
+        $mf1Row = $coord->findRunById($mf1['backupId']);
+        $mf2Row = $coord->findRunById($mf2['backupId']);
+        $mf3Row = $coord->findRunById($mf3['backupId']);
+        self::assertSame('pruned', $mf1Row['local_status'], 'Oldest of 3 manual fulls pruned locally when localKeepManualFull=2.');
+        self::assertSame('verified', $mf1Row['remote_status'], 'Oldest of 3 manual fulls KEPT on Cloud when remoteKeepManualFull=5.');
+        self::assertFileExists($this->config->backupsPath . '/local/' . $mf2['backupUid'] . '.tar.gz');
+        self::assertFileExists($this->config->backupsPath . '/local/' . $mf3['backupUid'] . '.tar.gz');
+        self::assertFileExists($remoteVault . '/' . $mf1['backupUid'] . '.tar.gz');
+
+        // Upload outage prevents local pruning while awaiting retry; subsequent success allows local rotation on next cycle
+        $remoteEnabledFlag = false;
+        $clockTs = strtotime('2026-12-29 03:00:00 UTC');
+        $sdFailUp = $coord->enqueueBackup(null, BackupService::MODE_ESSENTIAL, 'scheduled', 'daily', true);
+        $coord->processPendingJobs(2);
+        $clockTs = strtotime('2026-12-30 03:00:00 UTC');
+        $remoteEnabledFlag = true;
+        $sdOk = $coord->enqueueBackup(null, BackupService::MODE_ESSENTIAL, 'scheduled', 'daily', true);
+        $coord->processPendingJobs(2);
+        $sdFailRowDuringOutage = $coord->findRunById($sdFailUp['backupId']);
+        self::assertSame('verified', $sdFailRowDuringOutage['local_status'], 'Local copy awaiting failed remote upload must stay protected.');
+        self::assertSame('failed', $sdFailRowDuringOutage['remote_status']);
+
+        // Execute retry upload once Drive recovers -> local copy now eligible for local pruning on next cycle (keeping remote copy)
+        $pdo->exec("UPDATE admin_jobs SET next_attempt_at = UTC_TIMESTAMP() WHERE job_type = 'backup_retry_upload'");
+        $coord->processPendingJobs(3);
+        $sdAfterRetry = $coord->findRunById($sdFailUp['backupId']);
+        self::assertSame('verified', $sdAfterRetry['remote_status']);
+        self::assertSame('pruned', $sdAfterRetry['local_status']);
+
+        // Dry-run matches policy edit cleanly without mutating DB
+        $policySvc->updateSection($ownerId, PolicyService::SECTION_BACKUPS, ['localKeepManualFull' => 1]);
+        $dryBefore = $coord->dryRunRetention($policySvc->getEffectivePolicy()['backups']);
+        $dryPruneIds = array_column($dryBefore['local']['prune'], 'id');
+        self::assertContains($mf2['backupId'], $dryPruneIds);
+        $applied = $coord->applyRetention($policySvc->getEffectivePolicy()['backups']);
+        self::assertSame(count($dryPruneIds), $applied['prunedLocal']);
+        self::assertFileDoesNotExist($this->config->backupsPath . '/local/' . $mf2['backupUid'] . '.tar.gz');
+
+        // Rule 10: Failed scheduled run -> cooldown respected -> bounded retry ONCE -> retry_exhausted cap prevents infinite loop
+        $pdo->exec('DELETE FROM backup_runs');
+        $pdo->exec('DELETE FROM admin_jobs');
+        $policySvc->updateSection($ownerId, PolicyService::SECTION_BACKUPS, ['timezone' => 'UTC', 'dailyHour' => 3, 'weeklyDay' => 0]);
+        $clockTs = strtotime('2026-12-13 03:10:00 UTC'); // Sunday
+        $t1 = $coord->scheduleTick();
+        self::assertSame('enqueued', $t1['status']);
+        $firstId = $t1['enqueuedScheduled'][0]['backupId'];
+        // Simulate failure during archive build
+        $pdo->prepare("UPDATE backup_runs SET local_status = 'failed', verify_status = 'failed', completed_at = :c WHERE id = :id")
+            ->execute(['c' => gmdate('Y-m-d H:i:s', $clockTs), 'id' => $firstId]);
+        // 5 minutes later -> cooldown blocks retry
+        $clockTs += 300;
+        self::assertSame('cooldown_active', $coord->scheduleTick()['status']);
+        // 20 minutes after failure -> bounded retry fires preserving weekly tier
+        $clockTs += 950;
+        $tRetry = $coord->scheduleTick();
+        self::assertSame('retried', $tRetry['status']);
+        $retryRow = $coord->findRunById($tRetry['enqueuedScheduled'][0]['backupId']);
+        self::assertSame('weekly', $retryRow['schedule_tier']);
+        // Fail retry too -> exhausted cap stops further retries today
+        $pdo->prepare("UPDATE backup_runs SET local_status = 'failed', verify_status = 'failed', completed_at = :c WHERE id = :id")
+            ->execute(['c' => gmdate('Y-m-d H:i:s', $clockTs), 'id' => $retryRow['id']]);
+        $clockTs += 3600;
+        self::assertSame('retry_exhausted', $coord->scheduleTick()['status']);
+
+        // Rule 13 (P3): Restore / Preview integrity status transitions: pending -> passed -> failed
+        $pdo->exec('DELETE FROM backup_runs');
+        $pdo->exec('DELETE FROM admin_jobs');
+        $p3Run = $coord->enqueueBackup($ownerId, BackupService::MODE_ESSENTIAL, 'manual', 'manual', false);
+        $coord->processPendingJobs(2);
+        $rRow = $coord->findRunById($p3Run['backupId']);
+        self::assertSame('pending', $coord->getLatestIntegrityCheckForRun($rRow)['status'], 'Uninspected backup preview must report pending (not unknown).');
+
+        $coord->enqueueJob(BackupCoordinator::JOB_RESTORE_DRY_RUN, ['backupId' => $p3Run['backupId']], $ownerId, 1);
+        $coord->processPendingJobs(1);
+        $rRowAfterDry = $coord->findRunById($p3Run['backupId']);
+        self::assertSame('passed', $coord->getLatestIntegrityCheckForRun($rRowAfterDry)['status']);
+
+        // Tamper archive file and verify dry-run failure switches status cleanly to 'failed'
+        file_put_contents($this->config->backupsPath . '/local/' . $p3Run['backupUid'] . '.tar.gz', 'corrupted-bytes');
+        $coord->enqueueJob(BackupCoordinator::JOB_RESTORE_DRY_RUN, ['backupId' => $p3Run['backupId']], $ownerId, 1);
+        $coord->processPendingJobs(1);
+        $rRowFailed = $coord->findRunById($p3Run['backupId']);
+        self::assertSame('failed', $coord->getLatestIntegrityCheckForRun($rRowFailed)['status']);
     }
 }

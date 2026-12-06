@@ -61,7 +61,7 @@ For local development and verification, a self-contained Docker test stack is av
 - [Migration Format (`lunvex-export-v1`)](docs/migration-format.md)
 - [Production Cutover & Rollback Plan](docs/migration-cutover.md)
 - [VPS Deployment & Cutover Handoff](DEPLOY_HANDOFF.md)
-- [Routine VPS Upgrade Guide (`v1.1.0-rc.2` / `v1.0.0` -> `v1.1.0-rc.3`)](UPDATE_HANDOFF.md)
+- [Routine VPS Upgrade Guide (`v1.1.0-rc.3` / `rc.2` / `v1.0.0` -> `v1.1.0-rc.4`)](UPDATE_HANDOFF.md)
 - [Encrypted Google Drive Backups (`rclone crypt`) & DR](docs/backups-rclone.md)
 - [Dependencies & Licenses](docs/dependencies.md)
 - [Acceptance Verification Report](docs/acceptance.md)
