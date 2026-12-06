@@ -1,12 +1,24 @@
 # Acceptance Verification Report
 
-This report records automated, regression, and browser verification results for **Lunvex Mail**, covering the accepted `v1.0.0` baseline, the production-accepted **`v1.1.0-rc.3`**, and the **`v1.1.0-rc.4`** maintenance hardening release closing Issues `#1`, `#2`, and `#3`.
+This report records automated, regression, and browser verification results for **Lunvex Mail**, covering the accepted `v1.0.0` baseline, the production-accepted **`v1.1.0-rc.3`** and **`v1.1.0-rc.4`** milestones, and the promoted stable **`v1.1.0`** release with MariaDB `11.8.6` `ER_CHECKREAD (1020)` concurrent delivery hardening.
+
+## Environment Tested (`v1.1.0`)
+
+- **Containerized Database Matrix:** Official **MariaDB 11.8.6** (matching production VPS InnoDB behavior) and **MariaDB 10.11** (CI target), verified against real parallel `bin/ingest.php` processes.
+- **PHP Matrix:** Full PHPUnit `Unit` + `Integration` suite executed on **PHP 8.3.6** against both **MariaDB 11.8.6** and **MariaDB 10.11**, plus static `php -l` and PHPUnit `Unit` suite executed on **PHP 8.5.13**.
+- **Production Baseline & Browser Matrix (`v1.1.0-rc.4`):** Live Ubuntu 24.04 VPS (`PHP 8.5.4`, `MariaDB 11.8.6`, Nginx, Postfix, Rspamd 3.8.1, Google Drive `rclone crypt`) and Chromium/Firefox headless across desktop & mobile (`390x844`) with `0` console/page errors and `0` unexpected `>= 400` responses prior to final `1020` concurrency hardening promotion.
+
+## Automated Test & Regression Results (`v1.1.0`)
+
+| Suite / Check | Environment | Result |
+| --- | --- | --- |
+| Composer validation (`composer validate --strict`) | `composer:2` | `./composer.json is valid` |
+| PHP syntax lint (`php -l`) across `bin`, `src`, `public`, `tests` | PHP 8.5.13 & PHP 8.3.6 CLI | Clean (`0` errors on both runtimes) |
+| Unit PHPUnit (`--testsuite Unit`) | PHP 8.5.13 CLI | `OK (44 tests, 282 assertions)` (includes `ConcurrencyRetryTest` covering native MariaDB `1020`/`1213`/`1205`/`40001`, rollback & retry, nested tx boundaries, non-transient fail-fast, and retry exhaustion cleanup) |
+| Full PHPUnit (`Unit` + `Integration`) | PHP 8.3.6 + MariaDB 11.8.6 (`lunvex_test`) | `OK (55 tests, 1702 assertions)` (`0` skipped; includes `testConcurrentIngestWavesDeduplicationAndExTempfail` running parallel `bin/ingest.php` bursts of `2`, `10`, and `50` messages with attachments, `10`-way duplicate races, and lock/quota `EX_TEMPFAIL=75` recovery) |
+| Integration PHPUnit (`--testsuite Integration`) | PHP 8.3.6 + MariaDB 10.11 (`lunvex_test`) | `OK (11 tests, 1418 assertions)` (`0` skipped) |
 
 ## Environment Tested (`v1.1.0-rc.4`)
-
-- **OS / Services:** Isolated Docker test host (`docker/compose.test.yml`) running **Ubuntu 24.04 LTS**, **Nginx**, **PHP-FPM 8.3.6**, **Postfix** (`postfix-mysql` + `pipe` transport), **MariaDB 10.11**, and unprivileged system accounts **`lunvex`** (web/ingest/cleanup/collector), **`lunvex-backup`** (`Group=lunvex-backup`, `SupplementaryGroups=lunvex`), and **`postfix`** (`Group=lunvex`, `SupplementaryGroups=postdrop`).
-- **PHP Matrix:** Full PHPUnit `Unit` + `Integration` suite executed on **PHP 8.3.6** against live MariaDB 10.11, plus static `php -l` and PHPUnit `Unit` suite executed on **PHP 8.5.13**.
-- **Browser Engine:** Playwright **Firefox** headless across **`1920x1080`**, **`1440x900`**, **`1024x768`**, and **`390x844`** mobile, covering **Dark** & **Light** themes, **English** & **Russian** locales, **Interface scale `100%` / `125%` / `150%`**, **Density `Compact` / `Comfortable`**, and **all 8 Administration tabs** with **`0` `pageerror`**, **`0` `console.error`**, **`0` horizontal overflows**, and **`0` external outbound requests**.
 
 ## Automated Test & Regression Results (`v1.1.0-rc.4`)
 
@@ -50,7 +62,7 @@ This report records automated, regression, and browser verification results for 
 ### 3. Visual Inspection (`v1.1.0-rc.3`, Dark & Light, Desktop & Mobile)
 - Visually inspected rendered Playwright screenshots covering inbox (`rc3_01`), open email (`rc3_02`), `View` dropdown (`rc3_02b`), `Full width` (`rc3_02c`), `…` secondary menu (`rc3_02d`), `Original HTML` (`rc3_reader_original`), `Settings` (`rc3_03`), `150%` scale (`rc3_scale_150`), all 8 Administration tabs (`rc3_04_admin_1..8`), mobile `390x844` (`rc3_05_mobile_*`), and Light theme (`rc3_06_light_*`). Updated showcase captures in [screenshots/](screenshots/).
 
-## Pending Pre-Publication / Live VPS Acceptance Gates (`v1.1.0`)
+## Private Baseline Status (`v1.1.0`)
 
-- **Live VPS `v1.1.0-rc.3 -> v1.1.0-rc.4` upgrade & final promotion:** Follow [../UPDATE_HANDOFF.md](../UPDATE_HANDOFF.md), run the mandatory `bin/worker.php --retention-dry-run` inspection before enabling `lunvex-backup-worker.timer`, verify updated systemd timer ordering (`lunvex-queue-probe.timer` / `lunvex-collector.timer`) and `#1`–`#3` fixes in production, and then tag stable `v1.1.0` prior to `v1.2.0 Design & Identity`.
+- **Administration & Usability milestone (`v1.1.0`) closed:** `v1.1.0-rc.4` accepted on production VPS (`#1`–`#3` verified), MariaDB `11.8.6` `ER_CHECKREAD (1020)` concurrency patch verified and promoted as stable **`v1.1.0`**. Upgrade path on VPS (`v1.1.0-rc.4 -> v1.1.0`) documented in [../UPDATE_HANDOFF.md](../UPDATE_HANDOFF.md) (awaiting explicit owner rollout authorization; do not deploy automatically).
 - **Public publication hold:** Updating [../LICENSE](../LICENSE) copyright attribution, creating public GitHub Releases, and changing the private `lunvex-mail` GitHub repository visibility remain intentionally deferred pending explicit owner sign-off.

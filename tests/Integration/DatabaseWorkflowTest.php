@@ -1532,4 +1532,227 @@ final class DatabaseWorkflowTest extends TestCase
         $rRowFailed = $coord->findRunById($p3Run['backupId']);
         self::assertSame('failed', $coord->getLatestIntegrityCheckForRun($rRowFailed)['status']);
     }
+
+    public function testConcurrentIngestWavesDeduplicationAndExTempfail(): void
+    {
+        self::assertNotNull($this->pdo);
+        $pdo = $this->pdo;
+        $auth = new OwnerAuthService($pdo, $this->config);
+        $ownerId = $auth->createOrResetOwner('owner', 'StrongPass#2026');
+        $addrRepo = new AddressRepository($pdo);
+        $addr = $addrRepo->create($ownerId, 'example.test', false, 'burst', TtlPreset::Never, null);
+        $recipient = $addr['fullAddress'];
+
+        $host = (string) (getenv('LUNVEX_TEST_DB_HOST') ?: '127.0.0.1');
+        $port = (int) (getenv('LUNVEX_TEST_DB_PORT') ?: 3306);
+        $dbName = (string) (getenv('LUNVEX_TEST_DB_NAME') ?: 'lunvex_test');
+        $user = (string) (getenv('LUNVEX_TEST_DB_USER') ?: 'lunvex_app');
+        $pass = (string) (getenv('LUNVEX_TEST_DB_PASSWORD') ?: 'test-app-password');
+
+        $envPath = $this->tmpDir . '/concurrent.env';
+        $logDir = $this->tmpDir . '/logs';
+        @mkdir($logDir, 0750, true);
+        file_put_contents($envPath, implode("\n", [
+            'APP_ENV=testing',
+            'APP_DEBUG=false',
+            'APP_URL=https://temp.example.test',
+            'APP_SECRET=' . str_repeat('k', 64),
+            'MAIL_PRIMARY_DOMAIN=example.test',
+            'MAIL_HOST=mail.example.test',
+            'DB_HOST=' . $host,
+            'DB_PORT=' . $port,
+            'DB_NAME=' . $dbName,
+            'DB_USER=' . $user,
+            'DB_PASSWORD=' . $pass,
+            'DB_CHARSET=utf8mb4',
+            'INGEST_DB_USER=' . $user,
+            'INGEST_DB_PASSWORD=' . $pass,
+            'STORAGE_PATH=' . $this->config->storagePath,
+            'BACKUPS_PATH=' . $this->config->backupsPath,
+            'LOG_PATH=' . $logDir,
+            'MAX_STORAGE_BYTES=104857600',
+            'DISK_RESERVE_BYTES=0',
+            'DISK_RESERVE_MIN_BYTES=0',
+            'RSPAMD_URL=',
+            '',
+        ]));
+
+        $ingestBin = dirname(__DIR__, 2) . '/bin/ingest.php';
+        $storage = new FileStorage($this->config->storagePath, 104_857_600);
+
+        $resetWaveState = function () use ($pdo): void {
+            $pdo->exec('DELETE FROM message_attachments');
+            $pdo->exec('DELETE FROM messages');
+            $pdo->exec('DELETE FROM storage_reservations');
+            $pdo->exec('DELETE FROM system_events');
+            $pdo->exec('UPDATE storage_usage_counters SET committed_bytes = 0, reconciled_at = UTC_TIMESTAMP() WHERE id = 1');
+            foreach (['eml', 'attachments', 'staging'] as $sub) {
+                $dir = $this->config->storagePath . '/' . $sub;
+                if (!is_dir($dir)) {
+                    continue;
+                }
+                $it = new \RecursiveIteratorIterator(
+                    new \RecursiveDirectoryIterator($dir, \FilesystemIterator::SKIP_DOTS),
+                    \RecursiveIteratorIterator::CHILD_FIRST
+                );
+                foreach ($it as $item) {
+                    $item->isDir() ? @rmdir($item->getPathname()) : @unlink($item->getPathname());
+                }
+            }
+        };
+
+        $runBurst = function (array $payloads) use ($ingestBin, $envPath, $recipient): array {
+            $procs = [];
+            foreach ($payloads as $i => $eml) {
+                $desc = [
+                    0 => ['pipe', 'r'],
+                    1 => ['pipe', 'w'],
+                    2 => ['pipe', 'w'],
+                ];
+                $env = ['LUNVEX_ENV_FILE' => $envPath, 'PATH' => (string) getenv('PATH')];
+                $cmd = [PHP_BINARY, $ingestBin, '--recipient=' . $recipient, '--sender=sender' . $i . '@example.org'];
+                $proc = proc_open($cmd, $desc, $pipes, dirname(__DIR__, 2), $env);
+                self::assertIsResource($proc);
+                fwrite($pipes[0], $eml);
+                fclose($pipes[0]);
+                $procs[] = ['proc' => $proc, 'pipes' => $pipes];
+            }
+
+            $results = [];
+            foreach ($procs as $entry) {
+                $stdout = stream_get_contents($entry['pipes'][1]);
+                $stderr = stream_get_contents($entry['pipes'][2]);
+                fclose($entry['pipes'][1]);
+                fclose($entry['pipes'][2]);
+                $code = proc_close($entry['proc']);
+                $results[] = ['exitCode' => $code, 'stdout' => (string) $stdout, 'stderr' => (string) $stderr];
+            }
+            return $results;
+        };
+
+        // 1. Concurrent waves of 2, 10, and 50 distinct emails with attachments
+        foreach ([2, 10, 50] as $waveSize) {
+            $resetWaveState();
+            $payloads = [];
+            for ($i = 1; $i <= $waveSize; $i++) {
+                $b = 'B' . $waveSize . '_' . $i;
+                $payloads[] = "From: Burst {$i} <s{$i}@example.org>\r\n"
+                    . "To: {$recipient}\r\n"
+                    . "Subject: Concurrent Wave {$waveSize} #{$i}\r\n"
+                    . "Message-ID: <w{$waveSize}-{$i}-" . bin2hex(random_bytes(3)) . "@example.org>\r\n"
+                    . "MIME-Version: 1.0\r\n"
+                    . "Content-Type: multipart/mixed; boundary=\"{$b}\"\r\n\r\n"
+                    . "--{$b}\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\nCode 424242\r\n"
+                    . "--{$b}\r\nContent-Type: text/plain; name=\"att_{$i}.txt\"\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=\"att_{$i}.txt\"\r\n\r\n"
+                    . base64_encode("Payload {$waveSize}-{$i}\n") . "\r\n--{$b}--\r\n";
+            }
+
+            $results = $runBurst($payloads);
+            foreach ($results as $idx => $res) {
+                self::assertSame(0, $res['exitCode'], "Wave {$waveSize} item {$idx} failed: {$res['stderr']}");
+            }
+
+            $msgCount = (int) $pdo->query('SELECT COUNT(*) FROM messages')->fetchColumn();
+            $attCount = (int) $pdo->query('SELECT COUNT(*) FROM message_attachments')->fetchColumn();
+            $resCount = (int) $pdo->query('SELECT COUNT(*) FROM storage_reservations')->fetchColumn();
+            $committed = (int) $pdo->query('SELECT committed_bytes FROM storage_usage_counters WHERE id = 1')->fetchColumn();
+            $logical = (int) $pdo->query('SELECT COALESCE(SUM(raw_eml_size), 0) + COALESCE((SELECT SUM(size_bytes) FROM message_attachments), 0) FROM messages')->fetchColumn();
+            $diskBytes = $storage->getUsedBytes();
+            $stagingLeft = glob($this->config->storagePath . '/staging/*.tmp') ?: [];
+            $tempfailCount = (int) $pdo->query("SELECT COUNT(*) FROM system_events WHERE event_code = 'INGEST_TEMPFAIL'")->fetchColumn();
+
+            self::assertSame($waveSize, $msgCount, "Wave {$waveSize} message count mismatch");
+            self::assertSame($waveSize, $attCount, "Wave {$waveSize} attachment count mismatch");
+            self::assertSame(0, $resCount, "Wave {$waveSize} leaked storage reservations");
+            self::assertSame([], $stagingLeft, "Wave {$waveSize} leaked staging files");
+            self::assertSame($logical, $committed, "Wave {$waveSize} committed_bytes mismatch");
+            self::assertSame($diskBytes, $committed, "Wave {$waveSize} disk bytes mismatch");
+            self::assertSame(0, $tempfailCount, "Wave {$waveSize} produced unexpected INGEST_TEMPFAIL");
+        }
+
+        // 2. Concurrent duplicate race: 10 identical copies -> strictly 1 stored row & 1 EML file
+        $resetWaveState();
+        $dupEml = "From: Dup <dup@example.org>\r\nTo: {$recipient}\r\nSubject: Identical Copy\r\nMessage-ID: <dup-race@example.org>\r\n\r\nSame body.\r\n";
+        $dupResults = $runBurst(array_fill(0, 10, $dupEml));
+        foreach ($dupResults as $res) {
+            self::assertSame(0, $res['exitCode'], 'Concurrent duplicate delivery must exit EX_OK: ' . $res['stderr']);
+        }
+        self::assertSame(1, (int) $pdo->query('SELECT COUNT(*) FROM messages')->fetchColumn());
+        self::assertSame(0, (int) $pdo->query('SELECT COUNT(*) FROM storage_reservations')->fetchColumn());
+        self::assertSame(strlen($dupEml), (int) $pdo->query('SELECT committed_bytes FROM storage_usage_counters WHERE id = 1')->fetchColumn());
+        self::assertSame(strlen($dupEml), $storage->getUsedBytes());
+
+        // 3. Exhaustion / lock contention keeps EX_TEMPFAIL=75, zero leaks, and allows subsequent recovery
+        $resetWaveState();
+        $blockingPdo = Connection::connect($host, $port, $dbName, $user, $pass);
+        $blockingPdo->beginTransaction();
+        $blockingPdo->query('SELECT committed_bytes FROM storage_usage_counters WHERE id = 1 FOR UPDATE');
+
+        $contendedPdo = Connection::connect($host, $port, $dbName, $user, $pass);
+        $contendedPdo->exec('SET SESSION innodb_lock_wait_timeout = 1');
+        $contendedQuota = new StorageQuotaService($contendedPdo, $this->config->storagePath, new NativeFilesystemProbe(), 2);
+        $contendedDelivery = new DeliveryService(
+            $contendedPdo,
+            AppConfig::fromArray([
+                'APP_ENV' => 'testing',
+                'APP_SECRET' => str_repeat('k', 64),
+                'APP_URL' => 'https://temp.example.test',
+                'MAIL_PRIMARY_DOMAIN' => 'example.test',
+                'MAIL_HOST' => 'mail.example.test',
+                'DB_HOST' => $host,
+                'DB_PORT' => (string) $port,
+                'DB_NAME' => $dbName,
+                'DB_USER' => $user,
+                'DB_PASSWORD' => $pass,
+                'STORAGE_PATH' => $this->config->storagePath,
+                'BACKUPS_PATH' => $this->config->backupsPath,
+                'MAX_STORAGE_BYTES' => '104857600',
+                'DISK_RESERVE_BYTES' => '0',
+            ]),
+            $storage,
+            new MimeParserAdapter(104_857_600, 2_097_152, 20, 100, 12),
+            new HtmlSanitizerService(),
+            new OtpExtractor(),
+            new MessageClassifier(),
+            null,
+            $contendedQuota,
+            null,
+            null,
+            null,
+            2
+        );
+
+        try {
+            $contendedDelivery->deliver($recipient, 'lock@example.org', $dupEml);
+            self::fail('Expected lock timeout exception after retry exhaustion.');
+        } catch (\Throwable $e) {
+            self::assertTrue(StorageQuotaService::isRetryableDatabaseConflict($e));
+        } finally {
+            if ($blockingPdo->inTransaction()) {
+                $blockingPdo->commit();
+            }
+        }
+        self::assertSame(0, (int) $pdo->query('SELECT COUNT(*) FROM messages')->fetchColumn());
+        self::assertSame(0, (int) $pdo->query('SELECT COUNT(*) FROM storage_reservations')->fetchColumn());
+        self::assertSame(0, $storage->getUsedBytes());
+
+        // Also confirm bin/ingest.php returns EX_TEMPFAIL (75) when capacity/quota check aborts delivery
+        $policySvc = new PolicyService($pdo, $this->config);
+        $policySvc->updateSection($ownerId, PolicyService::SECTION_STORAGE, ['quotaBytes' => 10_485_760]);
+        $pdo->exec('UPDATE storage_usage_counters SET committed_bytes = 10485750 WHERE id = 1');
+        $exTempfailRun = $runBurst([$dupEml])[0];
+        self::assertSame(75, $exTempfailRun['exitCode']);
+        self::assertSame(0, (int) $pdo->query('SELECT COUNT(*) FROM messages')->fetchColumn());
+        self::assertSame(0, (int) $pdo->query('SELECT COUNT(*) FROM storage_reservations')->fetchColumn());
+        self::assertSame(0, $storage->getUsedBytes());
+
+        // Reconcile counter back to disk usage (0) and confirm retry delivery succeeds with EX_OK (0)
+        $reconciled = (new StorageQuotaService($pdo, $this->config->storagePath))->reconcileQuotaState(0, true);
+        self::assertSame(0, $reconciled['reconciledCommittedBytes']);
+        $recoveryRun = $runBurst([$dupEml])[0];
+        self::assertSame(0, $recoveryRun['exitCode'], $recoveryRun['stderr']);
+        self::assertSame(1, (int) $pdo->query('SELECT COUNT(*) FROM messages')->fetchColumn());
+        self::assertSame(strlen($dupEml), (int) $pdo->query('SELECT committed_bytes FROM storage_usage_counters WHERE id = 1')->fetchColumn());
+        self::assertSame(strlen($dupEml), $storage->getUsedBytes());
+    }
 }

@@ -7,7 +7,16 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ## [Unreleased]
 
-- Next major milestone: **`v1.2.0` Design & Identity** (pending final live VPS acceptance of `v1.1.0-rc.4` and stable `v1.1.0` tagging).
+- Next major milestone: **`v1.2.0` Design & Identity** (pending design direction and requirements sign-off; feature scope frozen until agreed).
+
+## [1.1.0] - 2026-12-07
+
+### Promoted to Stable Release & Concurrent Delivery Hardening
+- Promoted **`v1.1.0`** as the stable **Administration & Usability** release on `main` following live VPS production acceptance of `v1.1.0-rc.4` (Issues `#1`, `#2`, `#3` verified).
+- **MariaDB `11.8.6` `ER_CHECKREAD (1020)` Concurrency Fix (`StorageQuotaService`, `DeliveryService`):** Added shared `StorageQuotaService::isRetryableDatabaseConflict()` detecting native driver code `1020` (`Record has changed since last read`, `SQLSTATE[HY000]`) alongside `1213` / `40001` deadlocks and `1205` lock wait timeouts (including wrapped exceptions).
+- **Canonical Lock Ordering & Jittered Exponential Backoff:** Acquired `storage_usage_counters(id=1) FOR UPDATE` via `StorageQuotaService::lockCounterForCommit()` at the start of `DeliveryService` commit transactions before recipient shared locks and `INSERT`s, and upgraded retry loops in `StorageQuotaService::reserveForIngest()`, `reconcileQuotaState()`, and `DeliveryService::deliver()` to `10` bounded attempts (`maxLockRetries` / `maxTxAttempts`) with full transaction rollback and randomized exponential backoff (`sleepRetryBackoff`), preserving strict nested-transaction boundaries and guaranteeing file/reservation cleanup + `EX_TEMPFAIL (75)` via `bin/ingest.php` upon retry exhaustion.
+- **Concurrency & Regression Tests:** Added `tests/Unit/ConcurrencyRetryTest.php` and `DatabaseWorkflowTest::testConcurrentIngestWavesDeduplicationAndExTempfail()` verifying concurrent `bin/ingest.php` bursts of `2`, `10`, and `50` messages with attachments, `10`-way duplicate races, and lock-exhaustion / quota `EX_TEMPFAIL` recovery against live **MariaDB 11.8.6** and **MariaDB 10.11**.
+- **Release Version & Cache Alignment:** Bumped `AppVersion::VERSION` to `'1.1.0'` and `public/sw.js` `SHELL_CACHE` to `'lunvex-shell-v1.1.0'`; kept private GitHub repository and `LICENSE` copyright holder notice unchanged until explicit public publication approval.
 
 ## [1.1.0-rc.4] - 2026-12-06
 

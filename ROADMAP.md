@@ -1,6 +1,6 @@
 # Lunvex Mail — Product Roadmap
 
-**Status:** `v1.0.0` stable baseline closed; **`v1.1.0-rc.3`** accepted in production VPS exploitation and maintenance release **`v1.1.0-rc.4`** prepared closing follow-up Issues `#1`–`#3` (pending live VPS `rc.4` verification before promoting stable `v1.1.0`); next major milestone is **`v1.2.0 — Design & Identity`**.  
+**Status:** `v1.0.0` baseline closed; **`v1.1.0` Administration & Usability** completed and promoted on `main` (following live VPS acceptance of `v1.1.0-rc.4` and MariaDB `11.8.6` `ER_CHECKREAD (1020)` concurrent delivery hardening); next major milestone is **`v1.2.0 — Design & Identity`** (design concepts & requirements to be agreed separately before starting implementation).  
 **Product:** Independent, self-hosted, single-owner, receive-only personal email address manager.  
 **Repository:** Private GitHub repository (`main` default branch; public release, `LICENSE` copyright holder notice, and public GitHub Releases held pending explicit owner sign-off).
 
@@ -28,7 +28,7 @@
 | `v1.0.0-rc.1` | Full Web App & Deployment Kit | Dark-first EN/RU web UI, safe static-shell PWA, Linux/Postfix/Nginx/PHP-FPM templates, preflight checker, clean-install VPS handoff, CI, PHP 8.3/8.5 + Firefox E2E verification (**Completed**) |
 | `v1.0.0-rc.2` | Reader Dark Mode & Layout Patch | Theme-adapted dark HTML email body, per-message `Original` look toggle with full tracker blocking intact, compact short-message sizing (no artificial min-height), non-resetting polling, full-card **Compact / Full width** reading pane toggle (`Maximize2`/`Minimize2`), seamless upgrade preserving `rc.1` data/settings (**Completed**) |
 | `v1.0.0` | Foundation / Production Acceptance | Stable production baseline promoted from `v1.0.0-rc.2` after live VPS exploitation acceptance (`v1.0.0` tagged on private repo; public publication & `LICENSE` holder held) (**Completed**) |
-| `v1.1.0` | Administration & Usability | Reader Mode, working Interface scale (`90%–150%`) & Density, unified View menu, per-message height & Reset, Web Administration console, unified runtime policy, dynamic storage quota (`KiB`/`MiB`/`GiB`), Backup v3 completeness & encrypted Google Drive backups (`rclone crypt`), 4-category GFS/manual backup retention + dry-run (`#1`), POSIX storage/queue probes (`bin/storage-permissions.php`, `lunvex-queue-probe`, cold-start `Pending telemetry` `#2`), `Pending dry-run` preview (`#3`), anti-spam/quarantine & optional Rspamd, retention policy, operational visibility & UTC logs (**`v1.1.0-rc.4` Ready — Closing `#1`–`#3`**) |
+| `v1.1.0` | Administration & Usability | Reader Mode, working Interface scale (`90%–150%`) & Density, unified View menu, per-message height & Reset, Web Administration console, unified runtime policy, dynamic storage quota (`KiB`/`MiB`/`GiB`), Backup v3 completeness & encrypted Google Drive backups (`rclone crypt`), 4-category GFS/manual backup retention + dry-run (`#1`), POSIX storage/queue probes (`bin/storage-permissions.php`, `lunvex-queue-probe`, cold-start `Pending telemetry` `#2`), `Pending dry-run` preview (`#3`), MariaDB `ER_CHECKREAD (1020)` concurrent delivery hardening, anti-spam/quarantine & optional Rspamd, retention policy, operational visibility & UTC logs (**Completed**) |
 | `v1.2.0` | Design & Identity | Unified design system, token architecture, typography/surface/dark-light contrast polish, visual identity, and desktop/mobile component refinement (no feature expansion) |
 | `v1.3.0` | Integration | Address notes/tags, site filters, bulk actions with preview, versioned REST API with scoped revocable tokens, SSRF-safe signed webhooks |
 | `v1.4.0` | Companion (Firefox First) | Native Firefox WebExtension for alias generation/selection, OTP copy, recent inbox popup, minimal permissions |
@@ -62,7 +62,7 @@ Versions describe release goals rather than fixed calendar dates. The `v1.0.x` r
 
 ---
 
-## 5. `v1.1.0` — Administration & Usability (`v1.1.0-rc.3` Accepted -> `v1.1.0-rc.4` Hardening Complete)
+## 5. `v1.1.0` — Administration & Usability (Completed)
 
 ### 5.1. P0/P1 — Reader Experience, OTP/Classifier Accuracy, i18n & Migration Fixes *(Implemented in `v1.1.0-rc.1`)*
 *(Building upon `v1.0.0-rc.2` dark reader, Original look toggle, Compact/Full width layout, and non-resetting poll handling)*
@@ -108,7 +108,7 @@ Versions describe release goals rather than fixed calendar dates. The `v1.0.x` r
 - **P1 ([#1](https://github.com/Taminum/lunvex-mail/issues/1)) — Resolved:** Split retention into 4 independent categories (**Scheduled Daily**, **Scheduled Weekly**, **Manual Full**, **Manual Essential**), added configurable manual limits (`localKeepManualFull = 3`, `remoteKeepManualFull = 10`, `localKeepManualEssential = 1`, `remoteKeepManualEssential = 3`), enforced separate Local vs. Cloud protection for newest verified & newest verified `Full` snapshots, protected unclassified/legacy and unverified archives by default, hardened `scheduleTick()` with cooldown + daily attempt caps after transient failures, added `bin/worker.php --retention-dry-run` + Backups UI category/protection badges & dry-run preview, and verified across all 7 weekdays, year boundaries, partial weeks, same-day manual runs, outage/retry, and policy edits (`46` PHPUnit tests / `1465` assertions).
 - **P2 ([#2](https://github.com/Taminum/lunvex-mail/issues/2)) — Resolved:** Removed direct `postqueue` calls from unprivileged `collector`, surfaced neutral `Pending telemetry` (`Ожидание телеметрии`) on cold boot before the initial probe run, and updated `lunvex-queue-probe.timer` / `lunvex-collector.{service,timer}` boot ordering without expanding `lunvex` privileges.
 - **P3 ([#3](https://github.com/Taminum/lunvex-mail/issues/3)) — Resolved:** Updated `Restore / Preview` (`GET /api/admin/backups/{id}/preview` + modal UI) to distinguish `Pending dry-run` (`Ожидает проверки`) from `Verified` and `Verification failed` instead of showing `Unknown`.
-- **Next gate:** Verify `v1.1.0-rc.4` on production VPS (starting with mandatory CLI `--retention-dry-run` review prior to first rotation run), then promote stable **`v1.1.0`** and begin **`v1.2.0 — Design & Identity`**.
+- **Production acceptance & stable promotion (`v1.1.0`):** Live VPS acceptance of `v1.1.0-rc.4` completed cleanly (`#1`–`#3` verified), MariaDB `11.8.6` `ER_CHECKREAD (1020)` concurrent delivery retry + canonical counter serialization verified across 2/10/50-message bursts, and stable **`v1.1.0`** promoted and tagged prior to **`v1.2.0 — Design & Identity`** (implementation held until visual concepts are approved).
 
 ---
 

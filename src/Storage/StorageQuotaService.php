@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace LunvexMail\Storage;
 
 use PDO;
+use PDOException;
 use Throwable;
 
 /**
@@ -13,11 +14,17 @@ use Throwable;
  */
 final class StorageQuotaService
 {
+    public const DEFAULT_MAX_LOCK_RETRIES = 10;
+
+    private readonly int $maxLockRetries;
+
     public function __construct(
         private readonly PDO $pdo,
         private readonly string $storagePath,
         private readonly FilesystemProbeInterface $probe = new NativeFilesystemProbe(),
+        int $maxLockRetries = self::DEFAULT_MAX_LOCK_RETRIES,
     ) {
+        $this->maxLockRetries = max(1, $maxLockRetries);
     }
 
     /**
@@ -29,7 +36,7 @@ final class StorageQuotaService
     {
         $needed = max(0, $neededBytes);
         $ownTx = !$this->pdo->inTransaction();
-        $maxAttempts = $ownTx ? 4 : 1;
+        $maxAttempts = $ownTx ? $this->maxLockRetries : 1;
 
         for ($attempt = 0; $attempt < $maxAttempts; $attempt++) {
             $token = bin2hex(random_bytes(16));
@@ -98,8 +105,8 @@ final class StorageQuotaService
                 if ($ownTx && $this->pdo->inTransaction()) {
                     $this->pdo->rollBack();
                 }
-                if ($ownTx && $attempt + 1 < $maxAttempts && $this->isDeadlockOrLockWait($e)) {
-                    usleep(15_000 * ($attempt + 1));
+                if ($ownTx && $attempt + 1 < $maxAttempts && self::isRetryableDatabaseConflict($e)) {
+                    self::sleepRetryBackoff($attempt);
                     continue;
                 }
                 throw $e;
@@ -107,6 +114,16 @@ final class StorageQuotaService
         }
 
         return ['ok' => false, 'token' => null, 'reason' => 'Concurrent quota reservation retry limit reached.'];
+    }
+
+    /**
+     * Acquires the canonical storage counter row lock at the start of an ingest commit transaction.
+     * Serializing on id=1 before consistent-read SELECTs avoids MariaDB 11.x ER_CHECKREAD (1020)
+     * conflicts and deadlocks across concurrent deliveries.
+     */
+    public function lockCounterForCommit(): void
+    {
+        $this->pdo->query('SELECT committed_bytes FROM storage_usage_counters WHERE id = 1 FOR UPDATE');
     }
 
     /**
@@ -121,7 +138,7 @@ final class StorageQuotaService
             );
             $upd->execute(['delta' => $actualCommittedBytes]);
         } else {
-            $this->pdo->query('SELECT committed_bytes FROM storage_usage_counters WHERE id = 1 FOR UPDATE');
+            $this->lockCounterForCommit();
         }
 
         if ($token !== null && $token !== '') {
@@ -130,14 +147,51 @@ final class StorageQuotaService
         }
     }
 
-    private function isDeadlockOrLockWait(Throwable $e): bool
+    /**
+     * Recognizes transient InnoDB/MariaDB concurrency conflicts safe for full-transaction rollback and retry,
+     * including MariaDB ER_CHECKREAD (1020), deadlock (1213 / SQLSTATE 40001), and lock wait timeout (1205).
+     */
+    public static function isRetryableDatabaseConflict(Throwable $e): bool
     {
-        $code = (string) $e->getCode();
-        if ($code === '40001' || $code === '1213' || $code === '1205') {
-            return true;
+        for ($cur = $e; $cur !== null; $cur = $cur->getPrevious()) {
+            $sqlState = strtoupper((string) $cur->getCode());
+            if ($sqlState === '40001' || $sqlState === '1213' || $sqlState === '1205' || $sqlState === '1020') {
+                return true;
+            }
+            if ($cur instanceof PDOException && is_array($cur->errorInfo ?? null)) {
+                $driverCode = isset($cur->errorInfo[1]) ? (int) $cur->errorInfo[1] : 0;
+                if (in_array($driverCode, [1020, 1205, 1213], true)) {
+                    return true;
+                }
+                $driverSqlState = strtoupper((string) ($cur->errorInfo[0] ?? ''));
+                if ($driverSqlState === '40001') {
+                    return true;
+                }
+            }
+            $msg = $cur->getMessage();
+            if (
+                str_contains($msg, '1020 Record has changed since last read')
+                || str_contains($msg, 'Record has changed since last read')
+                || str_contains($msg, '1213 Deadlock')
+                || str_contains($msg, 'Deadlock found when trying to get lock')
+                || str_contains($msg, '1205 Lock wait timeout')
+                || str_contains($msg, 'Lock wait timeout exceeded')
+            ) {
+                return true;
+            }
         }
-        $msg = $e->getMessage();
-        return str_contains($msg, '1213 Deadlock') || str_contains($msg, '1205 Lock wait timeout');
+
+        return false;
+    }
+
+    /**
+     * Sleeps with bounded exponential backoff and jitter to break retry lockstep under concurrency.
+     */
+    public static function sleepRetryBackoff(int $attempt): void
+    {
+        $capUs = min(120_000, 12_000 * (1 << min(max(0, $attempt), 4)));
+        $minUs = max(1_000, intdiv($capUs, 3));
+        usleep(random_int($minUs, $capUs));
     }
 
     public function releaseReservation(?string $token): void
@@ -202,46 +256,56 @@ final class StorageQuotaService
     {
         $diskBytes = max(0, $actualDiskUsedBytes);
         $ownTx = !$this->pdo->inTransaction();
-        if ($ownTx) {
-            $this->pdo->beginTransaction();
-        }
+        $maxAttempts = $ownTx ? $this->maxLockRetries : 1;
 
-        try {
-            $prevStmt = $this->pdo->query('SELECT committed_bytes FROM storage_usage_counters WHERE id = 1 FOR UPDATE');
-            $prevBytes = (int) ($prevStmt !== false ? $prevStmt->fetchColumn() : 0);
-
-            if ($purgeAllReservations) {
-                $cleared = (int) $this->pdo->exec('DELETE FROM storage_reservations');
-            } else {
-                $cleared = (int) $this->pdo->exec('DELETE FROM storage_reservations WHERE expires_at <= UTC_TIMESTAMP()');
-            }
-
-            $remStmt = $this->pdo->query('SELECT COUNT(*) FROM storage_reservations WHERE expires_at > UTC_TIMESTAMP()');
-            $remaining = (int) ($remStmt !== false ? $remStmt->fetchColumn() : 0);
-
-            $upsert = $this->pdo->prepare(
-                'INSERT INTO storage_usage_counters (id, committed_bytes, reconciled_at)
-                 VALUES (1, :bytes, UTC_TIMESTAMP())
-                 ON DUPLICATE KEY UPDATE committed_bytes = VALUES(committed_bytes), reconciled_at = VALUES(reconciled_at)'
-            );
-            $upsert->execute(['bytes' => $diskBytes]);
-
+        for ($attempt = 0; $attempt < $maxAttempts; $attempt++) {
             if ($ownTx) {
-                $this->pdo->commit();
+                $this->pdo->beginTransaction();
             }
 
-            return [
-                'previousCommittedBytes' => max(0, $prevBytes),
-                'reconciledCommittedBytes' => $diskBytes,
-                'clearedReservations' => max(0, $cleared),
-                'activeReservationsRemaining' => max(0, $remaining),
-                'deletedMessages' => 0,
-            ];
-        } catch (Throwable $e) {
-            if ($ownTx && $this->pdo->inTransaction()) {
-                $this->pdo->rollBack();
+            try {
+                $prevStmt = $this->pdo->query('SELECT committed_bytes FROM storage_usage_counters WHERE id = 1 FOR UPDATE');
+                $prevBytes = (int) ($prevStmt !== false ? $prevStmt->fetchColumn() : 0);
+
+                if ($purgeAllReservations) {
+                    $cleared = (int) $this->pdo->exec('DELETE FROM storage_reservations');
+                } else {
+                    $cleared = (int) $this->pdo->exec('DELETE FROM storage_reservations WHERE expires_at <= UTC_TIMESTAMP()');
+                }
+
+                $remStmt = $this->pdo->query('SELECT COUNT(*) FROM storage_reservations WHERE expires_at > UTC_TIMESTAMP()');
+                $remaining = (int) ($remStmt !== false ? $remStmt->fetchColumn() : 0);
+
+                $upsert = $this->pdo->prepare(
+                    'INSERT INTO storage_usage_counters (id, committed_bytes, reconciled_at)
+                     VALUES (1, :bytes, UTC_TIMESTAMP())
+                     ON DUPLICATE KEY UPDATE committed_bytes = VALUES(committed_bytes), reconciled_at = VALUES(reconciled_at)'
+                );
+                $upsert->execute(['bytes' => $diskBytes]);
+
+                if ($ownTx) {
+                    $this->pdo->commit();
+                }
+
+                return [
+                    'previousCommittedBytes' => max(0, $prevBytes),
+                    'reconciledCommittedBytes' => $diskBytes,
+                    'clearedReservations' => max(0, $cleared),
+                    'activeReservationsRemaining' => max(0, $remaining),
+                    'deletedMessages' => 0,
+                ];
+            } catch (Throwable $e) {
+                if ($ownTx && $this->pdo->inTransaction()) {
+                    $this->pdo->rollBack();
+                }
+                if ($ownTx && $attempt + 1 < $maxAttempts && self::isRetryableDatabaseConflict($e)) {
+                    self::sleepRetryBackoff($attempt);
+                    continue;
+                }
+                throw $e;
             }
-            throw $e;
         }
+
+        throw new \RuntimeException('Quota reconciliation exceeded concurrent retry limit.');
     }
 }

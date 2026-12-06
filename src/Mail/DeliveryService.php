@@ -24,6 +24,9 @@ final class DeliveryService
     public const STATUS_REJECTED_INVALID = 'rejected_invalid';
     public const STATUS_REJECTED_SPAM = 'rejected_spam';
     public const STATUS_QUOTA_EXCEEDED = 'quota_exceeded';
+    public const DEFAULT_MAX_TX_ATTEMPTS = 10;
+
+    private readonly int $maxTxAttempts;
 
     public function __construct(
         private readonly PDO $pdo,
@@ -38,7 +41,9 @@ final class DeliveryService
         private readonly ?EventLogger $eventLogger = null,
         private readonly ?SpamFilterService $spamFilter = null,
         private readonly ?RspamdAdapterInterface $rspamd = null,
+        int $maxTxAttempts = self::DEFAULT_MAX_TX_ATTEMPTS,
     ) {
+        $this->maxTxAttempts = max(1, $maxTxAttempts);
     }
 
     /**
@@ -233,10 +238,13 @@ final class DeliveryService
                 : null;
 
             $messageId = 0;
-            $maxTxAttempts = 4;
+            $maxTxAttempts = $this->maxTxAttempts;
             for ($txAttempt = 0; $txAttempt < $maxTxAttempts; $txAttempt++) {
                 $this->pdo->beginTransaction();
                 try {
+                    // Canonical lock order first: serialize quota counter updates before reading/inserting
+                    $this->quotaService?->lockCounterForCommit();
+
                     // Re-verify active status and expiration under shared lock to avoid races with pause/delete/TTL
                     $lockedTarget = $this->findActiveRecipient($recipient, true);
                     if ($lockedTarget === null) {
@@ -353,12 +361,8 @@ final class DeliveryService
                     if ($this->pdo->inTransaction()) {
                         $this->pdo->rollBack();
                     }
-                    $code = (string) $txEx->getCode();
-                    $isRetryable = $code === '40001' || $code === '1213' || $code === '1205'
-                        || str_contains($txEx->getMessage(), '1213 Deadlock')
-                        || str_contains($txEx->getMessage(), '1205 Lock wait timeout');
-                    if ($isRetryable && ($txAttempt + 1) < $maxTxAttempts) {
-                        usleep(20_000 * ($txAttempt + 1));
+                    if (($txAttempt + 1) < $maxTxAttempts && StorageQuotaService::isRetryableDatabaseConflict($txEx)) {
+                        StorageQuotaService::sleepRetryBackoff($txAttempt);
                         continue;
                     }
                     throw $txEx;
