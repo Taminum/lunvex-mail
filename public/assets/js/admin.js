@@ -1127,7 +1127,7 @@ function renderSystemTab(state) {
                     ${sys.collectorStale ? `<p class="field-hint" style="margin:0 0 10px; color:var(--status-warning);">${escapeHtml(t('admin.system.collectorStale'))}</p>` : ''}
                     ${isPartialTelemetry ? `<p class="field-hint" style="margin:0 0 10px;">${escapeHtml(t('admin.system.collectorSystemdUnavailable'))}</p>` : ''}
                     <div class="admin-kv-list">
-                        <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.appVersion'))}</span><strong>v${escapeHtml(sys.version || state.appVersion || '1.2.0-rc.1')}</strong></div>
+                        <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.appVersion'))}</span><strong>v${escapeHtml(sys.version || state.appVersion || '1.2.0')}</strong></div>
                         <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.gitCommit'))}</span><strong class="meta-mono">${escapeHtml(sys.gitCommit || '—')}</strong></div>
                         <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.phpVersion'))}</span><strong class="meta-mono">${escapeHtml(sys.phpVersion || '—')}${sys.phpFpmUnit ? ` (${escapeHtml(sys.phpFpmUnit)})` : ''}</strong></div>
                         <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.dbVersion'))}</span><strong class="meta-mono">${escapeHtml(sys.dbVersion || t('admin.system.statusUnknown'))}</strong></div>

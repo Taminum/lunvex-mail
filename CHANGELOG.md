@@ -7,7 +7,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ## [Unreleased]
 
-- Pending live VPS production acceptance of `v1.2.0-rc.1` before promotion to stable **`v1.2.0`**.
+- Next major milestone: **`v1.3.0` Domains & Users** (awaiting separate technical specification; no implementation prior to sign-off).
+
+## [1.2.0] - 2026-12-07
+
+### Promoted to Stable Release (`Design & Identity`)
+- Promoted **`v1.2.0`** as the stable **Design & Identity** release on `main` following owner production acceptance of `v1.2.0-rc.1` (visual direction approved; non-blocking cosmetic polish items moved cleanly to the backlog in [ROADMAP.md](ROADMAP.md)).
+- **Additional Pre-Release Verification (`v1.2.0`):** Verified external SMTP boundary delivery (`Postfix :25 -> bin/ingest.php`, `5xx` `RCPT TO` rejection of unknown and paused addresses, delivery of multipart HTML/OTP email with PDF attachment into custom non-empty collection `ExternalOps`, HTTP attachment download with `nosniff`), followed by full **Backup Manifest v4** creation (`lunvex-backup`) and **isolated target database & private storage restoration** (`lunvex_iso_restore` + `/tmp/v120_iso_env/storage` under strict CRUD-only runtime grants after initial DDL migration revocation) preserving `ExternalOps`, address linkages, OTP, `.eml`, and exact PDF SHA-256 checksum on disk.
+- **Release Version & Cache Alignment:** Bumped `AppVersion::VERSION` to `'1.2.0'` and `public/sw.js` `SHELL_CACHE` to `'lunvex-shell-v1.2.0'`; kept private GitHub repository and `LICENSE` copyright notice held until explicit owner publication authorization.
 
 ## [1.2.0-rc.1] - 2026-12-07
 

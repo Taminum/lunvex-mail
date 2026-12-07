@@ -1,6 +1,6 @@
 # Lunvex Mail — Product Roadmap
 
-**Status:** `v1.0.0` and `v1.1.0` baselines accepted and running; **`v1.2.0-rc.1` Design & Identity** (Relay Flow 11 + Carbon Industrial + Address Collections) implemented on `feat/v1.2.0-design-identity` and packaged for live VPS acceptance before promotion to stable `v1.2.0`.  
+**Status:** `v1.0.0`, `v1.1.0`, and **`v1.2.0` Design & Identity** accepted and promoted cleanly to stable on `main` (Relay Flow 11 + Carbon Industrial + Address Collections + Backup v4); next major development stage is **`v1.3.0 — Domains & Users`** (feature specification and implementation held until separate TZ approval).  
 **Product:** Independent, self-hosted, single-owner, receive-only personal email address manager.  
 **Repository:** Private GitHub repository (`main` default branch; public release, `LICENSE` copyright holder notice, and public GitHub Releases held pending explicit owner sign-off).
 
@@ -29,11 +29,11 @@
 | `v1.0.0-rc.2` | Reader Dark Mode & Layout Patch | Theme-adapted dark HTML email body, per-message `Original` look toggle with full tracker blocking intact, compact short-message sizing (no artificial min-height), non-resetting polling, full-card **Compact / Full width** reading pane toggle (`Maximize2`/`Minimize2`), seamless upgrade preserving `rc.1` data/settings (**Completed**) |
 | `v1.0.0` | Foundation / Production Acceptance | Stable production baseline promoted from `v1.0.0-rc.2` after live VPS exploitation acceptance (`v1.0.0` tagged on private repo; public publication & `LICENSE` holder held) (**Completed**) |
 | `v1.1.0` | Administration & Usability | Reader Mode, working Interface scale (`90%–150%`) & Density, unified View menu, per-message height & Reset, Web Administration console, unified runtime policy, dynamic storage quota (`KiB`/`MiB`/`GiB`), Backup v3 completeness & encrypted Google Drive backups (`rclone crypt`), 4-category GFS/manual backup retention + dry-run (`#1`), POSIX storage/queue probes (`bin/storage-permissions.php`, `lunvex-queue-probe`, cold-start `Pending telemetry` `#2`), `Pending dry-run` preview (`#3`), MariaDB `ER_CHECKREAD (1020)` concurrent delivery hardening, anti-spam/quarantine & optional Rspamd, retention policy, operational visibility & UTC logs (**Completed**) |
-| `v1.2.0` | Design & Identity | Relay Flow 11 / Carbon Industrial design system, tokens (`#0C0D0E`/`#17191B`/`#C4E86B`), collapsible/resizable panes & mobile UX, real DB-backed Address Collections + Backup v4, adapted Addresses/Settings/Admin/Login (**Candidate `v1.2.0-rc.1` Ready**) |
-| `v1.3.0` | Integration | Address notes/tags, site filters, bulk actions with preview, versioned REST API with scoped revocable tokens, SSRF-safe signed webhooks |
-| `v1.4.0` | Companion (Firefox First) | Native Firefox WebExtension for alias generation/selection, OTP copy, recent inbox popup, minimal permissions |
-| `v1.5.0` | Mobility & Security | Enhanced PWA install/offline shell UX, opt-in privacy-preserving Web Push, Passkeys/WebAuthn, active session/device management |
-| `v1.6.0` | Expansion | Multiple owned mail domains, primary domain switching, per-domain policies & usage stats, guided DNS/MX verification, additional backup targets (S3/SFTP/WebDAV) |
+| `v1.2.0` | Design & Identity | Relay Flow 11 / Carbon Industrial design system, tokens (`#0C0D0E`/`#17191B`/`#C4E86B`), collapsible/resizable panes & mobile UX, real DB-backed Address Collections + Backup v4, adapted Addresses/Settings/Admin/Login (**Completed**) |
+| `v1.3.0` | Domains & Users | Next major stage: multi-domain & multi-user management (scope and architecture deferred pending separate technical specification) |
+| `v1.4.0` | Integration & Automation | Address notes/tags, site filters, bulk actions with preview, versioned REST API with scoped revocable tokens, SSRF-safe signed webhooks |
+| `v1.5.0` | Companion (Firefox First) | Native Firefox WebExtension for alias generation/selection, OTP copy, recent inbox popup, minimal permissions |
+| `v1.6.0` | Mobility & Security | Enhanced PWA install/offline shell UX, opt-in privacy-preserving Web Push, Passkeys/WebAuthn, active session/device management, extra backup targets |
 
 Versions describe release goals rather than fixed calendar dates. The `v1.0.x` reader & layout improvements ship immediately before/alongside `v1.0.0` acceptance rather than waiting for all `v1.1.0` administration modules.
 
@@ -112,21 +112,25 @@ Versions describe release goals rather than fixed calendar dates. The `v1.0.x` r
 
 ---
 
-## 6. `v1.2.0` — Design & Identity (`v1.2.0-rc.1` Candidate Ready)
+## 6. `v1.2.0` — Design & Identity (`Completed`)
 
-Implemented the approved **Relay Flow 11** interface and **Carbon Industrial + Acid Lime (`#C4E86B`)** design system directly in the production PHP/MariaDB/vanilla-JS application (`docs/design-system.md`), preserving 100% of `v1.1.0` security boundaries, MariaDB concurrency hardening, backup/retention policies, and telemetry:
+Implemented and accepted the **Relay Flow 11** interface and **Carbon Industrial + Acid Lime (`#C4E86B`)** design system directly in the production PHP/MariaDB/vanilla-JS application ([docs/design-system.md](docs/design-system.md)), preserving 100% of `v1.1.0` security boundaries, MariaDB concurrency hardening, backup/retention policies, and telemetry:
 - **Design System & Shell:** Unified dark (`#0C0D0E`/`#17191B`) & neutral light (`#F1F3F1`/`#FFFFFF`) tokens, `LV` SVG mark, independent `Interface scale` (`90%–150%`) and `Density` (`Comfortable`/`Compact`), EN/RU localization, `<meta name="color-scheme">` anti-flash hydration, collapsible/resizable sidebar rail & closed-by-default reader pane, inline quick address bar & searchable picker, safe extracted message links block, and dedicated **Addresses** + consolidated **Settings** + adapted **Administration** & **Login** views across desktop (`1920x1080`, `1440x900`, `1024x768`), tablet (`768x1024`), and mobile (`390x844`).
-- **Address Collections (`005_v120_collections_and_ui_prefs.sql`):** Single optional collection per address (`Uncategorized` = `NULL`), one-time seeded defaults (`Personal`, `Temporary`, `Work` never recreated after deletion), `Auto collection` (`never` -> `Personal`, finite -> `Temporary`), non-destructive upgrades (`existing -> Uncategorized`), rollback-compatible schema, and **Backup Manifest v4** with legacy `v2`/`v3` protection (`--allow-incomplete` preserving target collections).
-- **Pending Acceptance:** Live VPS upgrade test (`v1.1.0 -> v1.2.0-rc.1`) and owner sign-off before promoting stable `v1.2.0` and moving to `v1.3.0 Integration`.
+- **Address Collections (`005_v120_collections_and_ui_prefs.sql`):** Single optional collection per address (`Uncategorized` = `NULL`), one-time seeded defaults (`Personal`, `Temporary`, `Work` never recreated after deletion), `Auto collection` (`never` -> `Personal`, finite -> `Temporary`), non-destructive upgrades (`existing -> Uncategorized`), rollback-compatible schema, and **Backup Manifest v4** with legacy `v2`/`v3` protection (`--allow-incomplete` preserving target collections), plus isolated environment restore verification covering collections, incoming SMTP mail, and binary attachments.
+
+### Cosmetic Backlog (Deferred from `v1.2.0`)
+- Singular/plural English grammar refinement on the `Addresses` summary header (`1 address` vs `1 addresses` in `addresses.summaryTotal`).
+- Optional scroll-indicator hint on the horizontal `390px` Administration tab bar when scrolling past `Mail policy`.
+- Optional fine-tuning of bold Cyrillic heading tracking across Windows/Linux fallback sans-serif fonts.
 
 ---
 
 ## 7. Post-`v1.2.0` Roadmap (`v1.3.0` – `v1.6.0`)
 
-- **`v1.3.0` Integration:** Address notes/tags, site associations, richer search/filters, bulk pause/delete/TTL actions with pinned-mail protection, versioned REST API with hashed scoped revocable tokens & rate limits, and SSRF-protected signed webhooks (body/OTP excluded unless explicitly scoped).
-- **`v1.4.0` Companion (Firefox First):** Native Firefox WebExtension backed by scoped API tokens — one-click alias creation/insertion in email inputs, popup OTP copy & inbox preview, site binding, minimal permissions, no password storage or auto-submission of verification codes.
-- **`v1.5.0` Mobility & Security:** PWA install/offline-shell refinements, opt-in privacy-preserving Web Push without paid push services, Passkeys/WebAuthn with safe recovery alongside password login, and full session/device management.
-- **`v1.6.0` Expansion:** Multiple owned mail domains, primary domain management, per-domain policies and usage stats, guided DNS/MX validation helpers, and evaluation of additional backup transports (S3-compatible, SFTP, WebDAV).
+- **`v1.3.0` Domains & Users *(Next Stage — Held Until Separate TZ)*:** Multi-domain & multi-user architecture specification and implementation; **no development or feature changes prior to explicit TZ sign-off**.
+- **`v1.4.0` Integration & Automation:** Address notes/tags, site associations, richer search/filters, bulk pause/delete/TTL actions with pinned-mail protection, versioned REST API with hashed scoped revocable tokens & rate limits, and SSRF-protected signed webhooks (body/OTP excluded unless explicitly scoped).
+- **`v1.5.0` Companion (Firefox First):** Native Firefox WebExtension backed by scoped API tokens — one-click alias creation/insertion in email inputs, popup OTP copy & inbox preview, site binding, minimal permissions, no password storage or auto-submission of verification codes.
+- **`v1.6.0` Mobility & Security:** PWA install/offline-shell refinements, opt-in privacy-preserving Web Push without paid push services, Passkeys/WebAuthn with safe recovery alongside password login, full session/device management, and additional backup targets (S3-compatible, SFTP, WebDAV).
 
 ---
 
