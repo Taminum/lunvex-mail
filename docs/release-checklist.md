@@ -1,6 +1,6 @@
 # Public Release Checklist
 
-Private baseline **`v1.1.0`** (Administration & Usability, superseding `v1.0.0`) has been accepted in production (`v1.1.0-rc.4` VPS acceptance + MariaDB 11.8.6 concurrent `ER_CHECKREAD (1020)` hardening), packaged, tagged, and pushed to the private repository (`origin/main`). Complete these remaining items before making the `lunvex-mail` GitHub repository public or publishing a public GitHub Release:
+Private production baseline **`v1.1.0`** (Administration & Usability) is active on `main`, and release candidate **`v1.2.0-rc.1`** (**Design & Identity**, Relay Flow 11 + Carbon Industrial + Address Collections) is tagged on branch `feat/v1.2.0-design-identity` awaiting live VPS acceptance before promotion to stable `v1.2.0`. Complete these remaining items before making the `lunvex-mail` GitHub repository public or publishing a public GitHub Release:
 
 1. **Confirm License Copyright Holder:** Replace `[Copyright holder name to be finalized prior to public release]` in [LICENSE](../LICENSE) with the agreed copyright notice.
 2. **Secret & Provenance Audit:**

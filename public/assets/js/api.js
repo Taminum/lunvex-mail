@@ -72,16 +72,26 @@ export const api = {
     listAddresses: () => request('GET', '/api/addresses'),
     createAddress: (payload) => request('POST', '/api/addresses', payload),
     updateAddressTtl: (id, ttlPreset) => request('PATCH', `/api/addresses/${id}/ttl`, { ttlPreset }),
+    updateAddressCollection: (id, collectionId) =>
+        request('PATCH', `/api/addresses/${id}/collection`, { collectionId }),
     setAddressPaused: (id, paused) => request('PATCH', `/api/addresses/${id}/pause`, { paused }),
     deleteAddress: (id) => request('DELETE', `/api/addresses/${id}`),
+    listCollections: () => request('GET', '/api/collections'),
+    createCollection: (name) => request('POST', '/api/collections', { name }),
+    renameCollection: (id, name) => request('PATCH', `/api/collections/${id}`, { name }),
+    deleteCollection: (id) => request('DELETE', `/api/collections/${id}`),
     listMessages: (params) => {
         const qs = new URLSearchParams();
         if (params.addressId) qs.set('address_id', String(params.addressId));
+        else if (params.uncategorizedOnly) qs.set('collection_id', 'uncategorized');
+        else if (params.collectionId) qs.set('collection_id', String(params.collectionId));
         if (params.category && params.category !== 'all') qs.set('category', params.category);
+        if (params.codesOnly) qs.set('codes', '1');
         if (params.unreadOnly) qs.set('unread', '1');
         if (params.pinnedOnly) qs.set('pinned', '1');
         if (params.attachmentsOnly) qs.set('attachments', '1');
         if (params.spamOnly) qs.set('spam', '1');
+        if (params.sort === 'asc') qs.set('sort', 'asc');
         if (params.search) qs.set('q', params.search);
         qs.set('page', String(params.page || 1));
         qs.set('per_page', String(params.perPage || 30));

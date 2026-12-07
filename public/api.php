@@ -5,6 +5,7 @@ declare(strict_types=1);
 require_once dirname(__DIR__) . '/vendor/autoload.php';
 
 use LunvexMail\Address\AddressRepository;
+use LunvexMail\Address\CollectionRepository;
 use LunvexMail\Admin\AuditLogService;
 use LunvexMail\Admin\EventLogger;
 use LunvexMail\Admin\PolicyService;
@@ -53,6 +54,7 @@ try {
         $rspamd,
         $retentionService,
         $collector,
+        new CollectionRepository($pdo),
     );
 
     $method = (string) ($_SERVER['REQUEST_METHOD'] ?? 'GET');

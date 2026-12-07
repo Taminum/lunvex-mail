@@ -77,8 +77,9 @@ header(
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
     <meta name="text-scale" content="scale">
-    <meta name="theme-color" content="#0b0c0e">
+    <meta name="theme-color" content="#0C0D0E">
     <meta name="lunvex-login-csrf" content="<?= htmlspecialchars((string) $_SESSION['login_csrf'], ENT_QUOTES) ?>">
     <title>Lunvex Mail</title>
     <link rel="icon" type="image/svg+xml" href="/assets/icons/lunvex-mark.svg?v=<?= htmlspecialchars($assetVersion, ENT_QUOTES) ?>">

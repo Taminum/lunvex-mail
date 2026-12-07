@@ -1,14 +1,31 @@
 # Acceptance Verification Report
 
-This report records automated, regression, and browser verification results for **Lunvex Mail**, covering the accepted `v1.0.0` baseline, the production-accepted **`v1.1.0-rc.3`** and **`v1.1.0-rc.4`** milestones, and the promoted stable **`v1.1.0`** release with MariaDB `11.8.6` `ER_CHECKREAD (1020)` concurrent delivery hardening.
+This report records automated, regression, and browser verification results for **Lunvex Mail**, covering the **`v1.2.0-rc.1` Design & Identity** candidate (Relay Flow 11 + Carbon Industrial + Address Collections + Backup v4), the prior stable **`v1.1.0`** baseline, and earlier accepted milestones.
 
-## Environment Tested (`v1.1.0`)
+## Environment Tested (`v1.2.0-rc.1`)
+
+- **Containerized Database Matrix:** Official **MariaDB 11.8.10** (Ubuntu 24.04) and **MariaDB 10.11.20** (Ubuntu 22.04) running real concurrent `bin/ingest.php` bursts alongside `lunvex_test` and `lunvex_upg`.
+- **PHP Matrix:** Static `php -l` and full PHPUnit (`Unit` + `Integration`) on **PHP 8.3.6** against both **MariaDB 10.11.20** and **MariaDB 11.8.10**, plus static `php -l`, strict `composer validate`, and `--testsuite Unit` on **PHP 8.5.13**.
+- **Browser & Responsive Matrix (`run_e2e_v120.ps1` / `run_v120_e2e.py`):** Docker app stack (`Nginx` + `PHP-FPM` + `Postfix` SMTP `:25` + `MariaDB 10.11`) driven by **Playwright Firefox headless** (full interactive journey + visual screenshot matrix `v120_01`..`v120_14` across `1920x1080`, `1440x900`, `1024x768`, `768x1024`, `390x844`; `90%/100%/110%/125%/150%` UI scales; `Compact`/`Comfortable` density; `Dark`/`Light`/`System` themes; `EN`/`RU`) plus **Chromium headless** (`1440x900` + `390x844`) with `0` console/page errors and `0` horizontal overflows.
+- **Simulated / Deferred Scope (Pending VPS Acceptance):** Real host `systemd` timer units (container lacks `/run/systemd/system`, surfaced honestly as `Partial telemetry`), live Google Drive `rclone` remote transfers (verified via mocked `RcloneTransportInterface` + POSIX `lunvex-backup` directory/permission boundaries), and external public internet SMTP routing (tested locally via Docker `Postfix :25 -> bin/ingest.php`, transferred for final verification onto production VPS during `v1.2.0-rc.1` acceptance).
+
+## Automated Test & Regression Results (`v1.2.0-rc.1`)
+
+| Suite / Check | Environment | Result |
+| --- | --- | --- |
+| Composer & JS syntax validation | `composer:2` & Node.js | `./composer.json is valid`; `node --check` passed on all `public/**/*.js` (`0` errors) |
+| PHP syntax lint (`php -l`) across `bin`, `public`, `src`, `tests` | PHP 8.5.13 & PHP 8.3.6 CLI | Clean (`0` errors on both runtimes) |
+| Unit PHPUnit (`--testsuite Unit`) | PHP 8.5.13 CLI | `OK (47 tests, 295 assertions)` (includes `CollectionValidationUnitTest` verifying name normalization, control-char rejection, and v4 manifest ordering alongside `ConcurrencyRetryTest`, `BackupRetentionUnitTest`, and collector cold-start unit tests) |
+| Full PHPUnit (`Unit` + `Integration`) | PHP 8.3.6 + MariaDB 10.11.20 (`lunvex_test`) | `OK (59 tests, 1779 assertions)` (`0` skipped; includes `CollectionsAndUiPrefsWorkflowTest` covering one-time defaults, `Auto collection`, non-respawn deletes, UI layout persistence, v4 backup/restore & v3 legacy blocking, plus full `DatabaseWorkflowTest`) |
+| Full PHPUnit + Concurrency Suite | PHP 8.3.6 + MariaDB 11.8.10 (`lunvex_test`) | `OK (59 tests, 1779 assertions)` (`0` skipped; verifies `ER_CHECKREAD (1020)` retry, `2`/`10`/`50`-process ingest bursts, duplicate races, and 4-category backup rotation) |
+| Upgrade / Rollback / Re-Upgrade & v4 Backup Drill (`v1.1.0 -> v1.2.0-rc.1 -> v1.1.0 -> v1.2.0-rc.1`) | Container + MariaDB 10.11.20 (`lunvex_upg`) | Stage A applied `001..004` (`v1.1.0`), ingested mail & set `light`/`ru`/`110%`; Stage B applied `005_v120_collections_and_ui_prefs`, preserved settings & mapped legacy address to `Uncategorized`, passed `--verify-db` & `--verify-worker` (`posixIsolated: true`); Stage C rolled back cleanly to `v1.1.0` without dropping collections and delivered live mail; Stage D re-upgraded idempotently (`appliedMigrations: []`), preserved custom collection `Servers`, created v4 full verified archive (`completenessVerified: true`), and restored cleanly (`REUPGRADE_AND_V4_RESTORE_OK`) |
+| Browser E2E & Visual Matrix (`run_v120_e2e.py`) | Firefox + Chromium headless + Postfix | Passed cleanly (`0` errors, `0` overflows): EN/Dark clean start with closed reader & 3 defaults; quick create, validation, conflict & denied-clipboard notice; live Postfix SMTP arrival -> OTP copy without marking read -> `<iframe sandbox="">` + safe extracted links + PDF attachment HTTP 200; 100 addresses / 100 messages scale corpus & search; Collection CRUD + safe delete (`Work` never respawns); mouse & keyboard arrow divider resize persisting across reload, mobile viewport switch, and logout/re-login; polling scroll preservation; `90%`–`150%` scale, `Compact`/`Comfortable` density, `Dark`/`Light`/`System` themes & `EN`/`RU`; all 8 Admin tabs + cold-start `Pending telemetry` -> `queue-probe` recovery without `Permission denied` + `Pending dry-run` restore preview; responsive sweep (`1920x1080`, `1024x768`, `768x1024`, `390x844` drawer/list/reader/admin); visually verified across all 14 rendered captures (`v120_01`..`v120_14`) |
+
+## Prior Baseline Automated Results (`v1.1.0`)
 
 - **Containerized Database Matrix:** Official **MariaDB 11.8.6** (matching production VPS InnoDB behavior) and **MariaDB 10.11** (CI target), verified against real parallel `bin/ingest.php` processes.
 - **PHP Matrix:** Full PHPUnit `Unit` + `Integration` suite executed on **PHP 8.3.6** against both **MariaDB 11.8.6** and **MariaDB 10.11**, plus static `php -l` and PHPUnit `Unit` suite executed on **PHP 8.5.13**.
 - **Production Baseline & Browser Matrix (`v1.1.0-rc.4`):** Live Ubuntu 24.04 VPS (`PHP 8.5.4`, `MariaDB 11.8.6`, Nginx, Postfix, Rspamd 3.8.1, Google Drive `rclone crypt`) and Chromium/Firefox headless across desktop & mobile (`390x844`) with `0` console/page errors and `0` unexpected `>= 400` responses prior to final `1020` concurrency hardening promotion.
-
-## Automated Test & Regression Results (`v1.1.0`)
 
 | Suite / Check | Environment | Result |
 | --- | --- | --- |
@@ -62,7 +79,8 @@ This report records automated, regression, and browser verification results for 
 ### 3. Visual Inspection (`v1.1.0-rc.3`, Dark & Light, Desktop & Mobile)
 - Visually inspected rendered Playwright screenshots covering inbox (`rc3_01`), open email (`rc3_02`), `View` dropdown (`rc3_02b`), `Full width` (`rc3_02c`), `…` secondary menu (`rc3_02d`), `Original HTML` (`rc3_reader_original`), `Settings` (`rc3_03`), `150%` scale (`rc3_scale_150`), all 8 Administration tabs (`rc3_04_admin_1..8`), mobile `390x844` (`rc3_05_mobile_*`), and Light theme (`rc3_06_light_*`). Updated showcase captures in [screenshots/](screenshots/).
 
-## Private Baseline Status (`v1.1.0`)
+## Private Candidate & Baseline Status (`v1.2.0-rc.1`)
 
-- **Administration & Usability milestone (`v1.1.0`) closed:** `v1.1.0-rc.4` accepted on production VPS (`#1`–`#3` verified), MariaDB `11.8.6` `ER_CHECKREAD (1020)` concurrency patch verified and promoted as stable **`v1.1.0`**. Upgrade path on VPS (`v1.1.0-rc.4 -> v1.1.0`) documented in [../UPDATE_HANDOFF.md](../UPDATE_HANDOFF.md) (awaiting explicit owner rollout authorization; do not deploy automatically).
+- **Design & Identity candidate (`v1.2.0-rc.1`) ready for acceptance:** Verified across PHP `8.5.13` (`47` tests / `295` assertions), PHP `8.3.6` + MariaDB `10.11.20` & `11.8.10` (`59` tests / `1779` assertions each), upgrade/rollback drill (`v1.1.0 -> v1.2.0-rc.1 -> v1.1.0 -> v1.2.0-rc.1` with manifest v4 backup), and Playwright Firefox + Chromium headless matrix (`0` errors, `0` overflows). Upgrade and non-destructive rollback steps (`v1.1.0 <-> v1.2.0-rc.1`) are documented in [../UPDATE_HANDOFF.md](../UPDATE_HANDOFF.md); production VPS remains untouched until owner sign-off.
+- **Prior stable baseline (`v1.1.0`):** `v1.1.0-rc.4` accepted on production VPS (`#1`–`#3` verified) and promoted with MariaDB `11.8.6` `ER_CHECKREAD (1020)` concurrency hardening.
 - **Public publication hold:** Updating [../LICENSE](../LICENSE) copyright attribution, creating public GitHub Releases, and changing the private `lunvex-mail` GitHub repository visibility remain intentionally deferred pending explicit owner sign-off.

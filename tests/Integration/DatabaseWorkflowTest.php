@@ -951,10 +951,15 @@ final class DatabaseWorkflowTest extends TestCase
         ]);
         $transientId = (int) $pdo->lastInsertId();
 
-        // Upgrade from v1.0.0 -> v1.1.0-rc.2 (002, 003, 004 applied, counter backfilled)
+        // Upgrade from v1.0.0 -> v1.2.0-rc.1 (002..005 applied, counter backfilled)
         $fullMigrator = new Migrator($pdo, dirname(__DIR__, 2) . '/migrations');
         self::assertSame(
-            ['002_v110_policy_and_quota', '003_v110_backups_and_jobs', '004_v110_antispam_and_telemetry'],
+            [
+                '002_v110_policy_and_quota',
+                '003_v110_backups_and_jobs',
+                '004_v110_antispam_and_telemetry',
+                '005_v120_collections_and_ui_prefs',
+            ],
             $fullMigrator->migrate()
         );
         self::assertSame([], $fullMigrator->migrate());
@@ -1161,7 +1166,7 @@ final class DatabaseWorkflowTest extends TestCase
         self::assertFalse($essInspect['legacyFormat']);
         self::assertSame([], $essInspect['missingTables']);
         self::assertSame([], $essInspect['warnings']);
-        self::assertSame(3, $essInspect['manifestVersion']);
+        self::assertSame(4, $essInspect['manifestVersion']);
         self::assertGreaterThanOrEqual(2, $essInspect['counts']['policies']);
         self::assertSame(1, $essInspect['counts']['spamRules']);
         self::assertSame(1, $essInspect['counts']['spamListEntries']);

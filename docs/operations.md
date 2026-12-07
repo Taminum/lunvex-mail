@@ -60,7 +60,7 @@ Resetting the password via CLI or web settings updates `password_changed_at`, in
   sudo -u lunvex LUNVEX_ENV_FILE=/etc/lunvex-mail/.env php /opt/lunvex-mail/app/bin/storage-permissions.php --check --group=lunvex --json
   sudo -u lunvex LUNVEX_ENV_FILE=/etc/lunvex-mail/.env php /opt/lunvex-mail/app/bin/storage-permissions.php --apply --group=lunvex --json
   ```
-- **Restore into an isolated/clean database** (manifest v3 + SHA-256 verified; inspect first with `--dry-run`):
+- **Restore into an isolated/clean database** (manifest v4 + SHA-256 verified; inspect first with `--dry-run`; legacy `v3`/`v2` bundles require `--allow-incomplete` for `--wipe` and map addresses to `Uncategorized`):
   ```bash
   sudo -u lunvex LUNVEX_ENV_FILE=/etc/lunvex-mail/.env php /opt/lunvex-mail/app/bin/restore.php --from=/var/backups/lunvex-mail/local/<backup_uid>.tar.gz --dry-run
   sudo -u lunvex LUNVEX_ENV_FILE=/etc/lunvex-mail/.env php /opt/lunvex-mail/app/bin/restore.php --from=/var/backups/lunvex-mail/local/<backup_uid>.tar.gz

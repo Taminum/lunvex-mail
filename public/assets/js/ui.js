@@ -1,4 +1,4 @@
-/* DOM rendering and localization-aware UI helpers for Lunvex Mail */
+/* DOM rendering, safe HTML adaptation, and localization-aware UI helpers for Lunvex Mail v1.2.0 */
 
 import { getLocale, t } from '/assets/js/i18n.js';
 import { getSavedReaderHeight, normalizeUiScale } from '/assets/js/state.js';
@@ -24,6 +24,10 @@ export function escapeHtml(str) {
 
 export function iconSvg(name, extraClass = '') {
     return `<svg class="icon ${extraClass}" aria-hidden="true"><use href="${getSpriteUrl(name)}"></use></svg>`;
+}
+
+export function lunvexBrandSvg() {
+    return `<svg viewBox="0 0 32 32" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5v22h22M12 5l8 14L28 5"/></svg>`;
 }
 
 export function formatBytes(bytes) {
@@ -78,21 +82,34 @@ export function formatLocalDateTime(utcIso) {
     });
 }
 
+export function getDayGroupLabel(utcIso) {
+    if (!utcIso) return '';
+    const d = new Date(utcIso);
+    if (Number.isNaN(d.getTime())) return '';
+    const now = new Date();
+    const yesterday = new Date(now.getTime() - 86400000);
+    if (d.toDateString() === now.toDateString()) return t('common.today');
+    if (d.toDateString() === yesterday.toDateString()) return t('common.yesterday');
+    return d.toLocaleDateString(getIntlLocale(), {
+        month: 'short',
+        day: 'numeric',
+        year: d.getFullYear() !== now.getFullYear() ? 'numeric' : undefined,
+    });
+}
+
 export function formatRelativeTime(utcIso) {
     if (!utcIso) return '';
     const d = new Date(utcIso);
     if (Number.isNaN(d.getTime())) return '';
-    const intlLocale = getIntlLocale();
     const now = new Date();
-    const diffSec = Math.floor((now.getTime() - d.getTime()) / 1000);
-    if (diffSec < 60) return d.toLocaleTimeString(intlLocale, { hour: '2-digit', minute: '2-digit' });
-    if (diffSec < 86400 && d.toDateString() === now.toDateString()) {
-        return d.toLocaleTimeString(intlLocale, { hour: '2-digit', minute: '2-digit' });
+    if (d.toDateString() === now.toDateString()) {
+        return d.toLocaleTimeString(getIntlLocale(), { hour: '2-digit', minute: '2-digit' });
     }
-    return d.toLocaleDateString(intlLocale, { month: 'short', day: 'numeric' });
+    return d.toLocaleDateString(getIntlLocale(), { month: 'short', day: 'numeric' });
 }
 
 export function formatAddressTtlLabel(addr) {
+    if (!addr) return '';
     if (addr.effectiveState === 'paused') return t('ttl.paused');
     if (addr.effectiveState === 'expired' || addr.effectiveState === 'deleted') return t('ttl.expired');
     if (addr.isPermanent || !addr.expiresAtUtc) return t('ttl.never');
@@ -111,6 +128,64 @@ export function formatAddressTtlLabel(addr) {
     return t('ttl.remainingDays', { d: days, h: remHours });
 }
 
+export function getSenderDomain(senderAddress) {
+    const raw = String(senderAddress || '').trim();
+    const at = raw.lastIndexOf('@');
+    if (at === -1 || at === raw.length - 1) return '';
+    return raw.slice(at + 1).toLowerCase();
+}
+
+export function getSenderInitials(senderName, senderAddress) {
+    const src = (senderName || getSenderDomain(senderAddress) || senderAddress || 'M').trim();
+    const words = src.split(/[\s.@_-]+/).filter(Boolean);
+    if (words.length >= 2) {
+        const a = Array.from(words[0])[0] || '';
+        const b = Array.from(words[1])[0] || '';
+        return (a + b).toUpperCase();
+    }
+    const chars = Array.from(words[0] || 'M');
+    return chars.slice(0, 2).join('').toUpperCase();
+}
+
+export function scopeIsAll(scope) {
+    return !scope || scope.type === 'all';
+}
+
+export function scopeIsAddress(scope, id = null) {
+    return Boolean(scope && scope.type === 'address' && (id === null || scope.id === id));
+}
+
+export function scopeIsCollection(scope, id = null) {
+    return Boolean(scope && scope.type === 'collection' && (id === null || scope.id === id));
+}
+
+export function scopeIsUncategorized(scope) {
+    return Boolean(scope && scope.type === 'uncategorized');
+}
+
+export function getCollectionDisplayName(collectionId, collections) {
+    if (collectionId === null || collectionId === undefined) return t('sidebar.uncategorized');
+    const col = (collections || []).find((c) => c.id === Number(collectionId));
+    return col ? col.name : t('sidebar.uncategorized');
+}
+
+export function getScopeTitle(state) {
+    if (state.filters.tab === 'spam' && scopeIsAll(state.selectedScope)) {
+        return t('list.spamTitle');
+    }
+    if (scopeIsAddress(state.selectedScope)) {
+        const addr = state.addresses.find((a) => a.id === state.selectedScope.id);
+        return addr ? addr.fullAddress : t('list.inboxTitle');
+    }
+    if (scopeIsCollection(state.selectedScope)) {
+        return getCollectionDisplayName(state.selectedScope.id, state.collections);
+    }
+    if (scopeIsUncategorized(state.selectedScope)) {
+        return t('sidebar.uncategorized');
+    }
+    return t('list.allInboxTitle');
+}
+
 export function renderLoginView(root, state, errorText = '') {
     root.innerHTML = `
         <div class="auth-screen">
@@ -125,7 +200,7 @@ export function renderLoginView(root, state, errorText = '') {
             </div>
             <div class="auth-card">
                 <div class="auth-brand">
-                    <img src="/assets/icons/lunvex-mark.svg" alt="" width="28" height="28">
+                    ${lunvexBrandSvg()}
                     <h1>${escapeHtml(t('appName'))}</h1>
                 </div>
                 <p class="auth-subtitle">${escapeHtml(t('auth.subtitle'))}</p>
@@ -139,7 +214,7 @@ export function renderLoginView(root, state, errorText = '') {
                         <label class="form-label" for="login-password">${escapeHtml(t('auth.password'))}</label>
                         <input type="password" id="login-password" name="password" class="text-input" autocomplete="current-password" required>
                     </div>
-                    <button type="submit" class="btn btn-primary" id="login-submit-btn" style="height: 40px;">
+                    <button type="submit" class="btn btn-primary" id="login-submit-btn">
                         ${escapeHtml(t('auth.signIn'))}
                     </button>
                 </form>
@@ -150,575 +225,825 @@ export function renderLoginView(root, state, errorText = '') {
 }
 
 export function renderWorkspaceShell(root, state) {
+    const versionSuffix = state.appVersion ? ` v${escapeHtml(state.appVersion)}` : '';
+    const ttlOptions = (state.enabledTtlPresets || ['10m', '1h', '24h', '7d', 'never'])
+        .map((p) => `<option value="${escapeHtml(p)}" ${state.uiRefs.quickTtl === p ? 'selected' : ''}>${escapeHtml(t('ttl.' + p))}</option>`)
+        .join('');
+
     root.innerHTML = `
-        <div class="app-shell" id="app-shell" data-mobile-view="${escapeHtml(state.mobileView)}">
-            <header class="topbar">
-                <div class="topbar-left">
-                    <button type="button" class="btn btn-ghost mobile-only" id="mobile-back-btn" hidden aria-label="${escapeHtml(t('common.back'))}">
-                        ${iconSvg('arrow-left')}
-                        <span id="mobile-back-label">${escapeHtml(t('common.back'))}</span>
+        <div class="app" id="app-shell">
+            <header class="top">
+                <button type="button" class="icon-btn" id="toggleSidebar" title="${escapeHtml(t('sidebar.toggle'))}" aria-label="${escapeHtml(t('sidebar.toggle'))}" aria-expanded="true" aria-controls="addressSidebar">
+                    ${iconSvg('panel-left')}
+                </button>
+                <a href="#mail" class="brand" id="brandLink" aria-label="${escapeHtml(t('appName'))}">
+                    ${lunvexBrandSvg()}
+                    <span>Lunvex <em>Mail</em></span>
+                </a>
+                <nav class="nav" aria-label="Primary navigation">
+                    <button type="button" id="navMail" class="active">${escapeHtml(t('nav.mail'))}</button>
+                    <button type="button" id="navAddresses">${escapeHtml(t('nav.addresses'))}</button>
+                    <button type="button" id="navAdmin">${escapeHtml(t('nav.admin'))}</button>
+                </nav>
+                <div class="spacer"></div>
+                <span class="live ${state.offline || !state.backendReachable ? 'is-offline' : ''}" id="sync-status" role="status">
+                    <i class="dot" aria-hidden="true"></i>
+                    <span id="sync-status-text">${escapeHtml(state.offline ? t('common.offline') : state.backendReachable ? t('common.listening') : t('common.backendDown'))}</span>
+                </span>
+                <div class="top-actions">
+                    <button type="button" class="icon-btn" id="open-cmd-btn" title="${escapeHtml(t('topbar.commandPaletteTitle'))}" aria-label="${escapeHtml(t('topbar.commandPaletteTitle'))}">
+                        ${iconSvg('command')}
                     </button>
-                    <a href="#top" class="brand" aria-label="${escapeHtml(t('appName'))}">
-                        <img src="/assets/icons/lunvex-mark.svg" alt="" class="brand-mark" width="24" height="24">
-                        <span>${escapeHtml(t('appName'))}</span>
-                    </a>
-                    <span class="domain-chip">${escapeHtml(state.primaryDomain)}</span>
-                    <span class="sync-status ${state.offline ? 'is-offline' : ''}" id="sync-status">
-                        <span class="sync-dot" aria-hidden="true"></span>
-                        <span class="sync-status-text" id="sync-status-text">${escapeHtml(state.offline ? t('common.offline') : t('common.onlineSync', { sec: 5 }))}</span>
-                    </span>
-                </div>
-
-                <div class="topbar-center">
-                    <label class="search-box" for="search-input">
-                        ${iconSvg('search', 'icon-sm search-icon')}
-                        <input type="search" id="search-input" class="search-input" value="${escapeHtml(state.filters.search)}" placeholder="${escapeHtml(t('topbar.searchPlaceholder'))}" autocomplete="off">
-                        <span class="kbd-hint">/</span>
-                    </label>
-                </div>
-
-                <div class="topbar-actions">
-                    <div class="btn-group">
-                        <button type="button" class="btn btn-primary" id="open-create-btn">
-                            ${iconSvg('plus', 'icon-sm')}
-                            <span>${escapeHtml(t('topbar.createShort'))}<span class="create-btn-suffix"> ${state.settings.locale === 'en' ? 'address' : 'адрес'}</span></span>
-                        </button>
-                        ${
-                            state.allowRandomAddressGeneration
-                                ? `<button type="button" class="btn btn-primary" id="quick-random-btn" title="${escapeHtml(t('topbar.quickRandomTitle'))}" aria-label="${escapeHtml(t('topbar.quickRandomTitle'))}">${iconSvg('shuffle', 'icon-sm')}</button>`
-                                : ''
-                        }
-                    </div>
-                    <button type="button" class="btn btn-secondary btn-icon desktop-only" id="open-cmd-btn" title="${escapeHtml(t('topbar.commandPaletteTitle'))}" aria-label="${escapeHtml(t('topbar.commandPaletteTitle'))}">
-                        ${iconSvg('command', 'icon-sm')}
-                    </button>
-                    <button type="button" class="btn btn-secondary btn-icon" id="open-settings-btn" title="${escapeHtml(t('topbar.settingsTitle'))}" aria-label="${escapeHtml(t('topbar.settingsTitle'))}" aria-expanded="false">
-                        ${iconSvg('settings', 'icon-sm')}
+                    <button type="button" class="icon-btn" id="open-settings-btn" title="${escapeHtml(t('nav.settings'))}" aria-label="${escapeHtml(t('nav.settings'))}">
+                        ${iconSvg('settings')}
                     </button>
                 </div>
             </header>
 
-            <div class="status-banner" id="status-banner" ${state.offline ? '' : 'hidden'} role="status">
-                <span>${escapeHtml(t('offlineBanner.text'))}</span>
+            <div class="status-banner" id="status-banner" ${state.offline || !state.backendReachable ? '' : 'hidden'} role="status">
+                <span id="status-banner-text">${escapeHtml(t('offlineBanner.text'))}</span>
                 <button type="button" class="btn btn-secondary btn-sm" id="offline-retry-btn">${escapeHtml(t('offlineBanner.retry'))}</button>
             </div>
 
-            <main class="workspace" id="workspace">
-                <aside class="pane pane-rail" aria-label="${escapeHtml(t('rail.mailboxes'))}">
-                    <div class="rail-section-head">
-                        <h2 class="rail-title">${escapeHtml(t('rail.mailboxes'))}</h2>
-                    </div>
+            <div class="shell" id="shell">
+                <div class="side-shade" id="sideShade" aria-hidden="true"></div>
 
-                    <div class="rail-scroll" id="rail-scroll">
-                        <button type="button" class="scope-row ${state.selectedScope === 'all' ? 'is-active' : ''}" id="all-inbox-btn">
-                            <span class="scope-row-main">
-                                ${iconSvg('inbox', 'icon-sm')}
-                                <span>${escapeHtml(t('rail.allInbox'))}</span>
-                            </span>
-                            <span class="count-pill" id="all-unread-count" hidden>0</span>
-                        </button>
-                        <button type="button" class="scope-row ${state.selectedScope === 'spam' ? 'is-active' : ''}" id="spam-folder-btn">
-                            <span class="scope-row-main">
-                                ${iconSvg('shield-alert', 'icon-sm')}
-                                <span>${escapeHtml(t('rail.spamFolder'))}</span>
-                            </span>
-                            <span class="count-pill" id="spam-folder-count" hidden>0</span>
-                        </button>
-
-                        <div class="rail-divider" role="separator"></div>
-
-                        <div class="rail-tabs" role="tablist">
-                            <button type="button" class="rail-tab ${state.addressTab === 'active' ? 'is-active' : ''}" data-rail-tab="active" role="tab">${escapeHtml(t('rail.tabActive'))}</button>
-                            <button type="button" class="rail-tab ${state.addressTab === 'archive' ? 'is-active' : ''}" data-rail-tab="archive" role="tab">${escapeHtml(t('rail.tabArchive'))}</button>
+                <aside class="address-sidebar" id="addressSidebar" aria-label="${escapeHtml(t('sidebar.title'))}">
+                    <div class="side-top">
+                        <div class="side-title">
+                            <span>${escapeHtml(t('sidebar.title'))}</span>
+                            <span id="sideTotal" class="muted small">0</span>
                         </div>
-
-                        <div id="address-list"></div>
+                        <button type="button" class="icon-btn" id="hideSidebar" title="${escapeHtml(t('sidebar.collapse'))}" aria-label="${escapeHtml(t('sidebar.collapse'))}">
+                            ${iconSvg('panel-left')}
+                        </button>
                     </div>
-
-                    <div class="rail-footer" id="rail-footer">
-                        <span>${escapeHtml(t('common.receiveOnlyBadge'))}</span>
-                        <span id="rail-storage-text"></span>
+                    <div class="side-search">
+                        ${iconSvg('search', 'icon-sm')}
+                        <input type="search" id="sideSearch" value="${escapeHtml(state.sidebarSearch)}" placeholder="${escapeHtml(t('sidebar.searchPlaceholder'))}" aria-label="${escapeHtml(t('sidebar.searchPlaceholder'))}" autocomplete="off">
+                    </div>
+                    <button type="button" class="side-all" id="sideAll"></button>
+                    <div class="collection-head">
+                        <span>${escapeHtml(t('sidebar.collections'))}</span>
+                        <button type="button" class="icon-btn" id="addFolderBtn" title="${escapeHtml(t('sidebar.newCollection'))}" aria-label="${escapeHtml(t('sidebar.newCollection'))}">
+                            ${iconSvg('plus', 'icon-sm')}
+                        </button>
+                    </div>
+                    <div class="side-tree" id="sideTree"></div>
+                    <div class="side-bottom">
+                        <button type="button" id="manageSideBtn">
+                            ${iconSvg('sliders-horizontal', 'icon-sm')}
+                            <span>${escapeHtml(t('sidebar.manageAddresses'))}</span>
+                        </button>
                     </div>
                 </aside>
 
-                <div class="splitter" id="splitter-rail" role="separator" aria-orientation="vertical"></div>
+                <div class="sidebar-resizer" id="sidebarResizer" role="separator" aria-label="${escapeHtml(t('sidebar.resizeLabel'))}" aria-orientation="vertical" aria-valuemin="180" aria-valuemax="420" tabindex="0"></div>
 
-                <section class="pane pane-list" aria-label="Inbox">
-                    <div class="mobile-search-wrap">
-                        <label class="search-box" for="mobile-search-input">
-                            ${iconSvg('search', 'icon-sm search-icon')}
-                            <input type="search" id="mobile-search-input" class="search-input" value="${escapeHtml(state.filters.search)}" placeholder="${escapeHtml(t('topbar.mobileSearchPlaceholder'))}" autocomplete="off">
-                        </label>
-                    </div>
+                <div class="main-area" id="mainArea">
+                    <section class="addressbar" id="addressBarSection" aria-label="Quick address bar">
+                        <div class="address-tool">
+                            <div class="current-row">
+                                <div class="addrmark" aria-hidden="true">${iconSvg('mail')}</div>
+                                <div class="address-info">
+                                    <div class="eyebrow" id="currentLabel">${escapeHtml(t('addressBar.currentAddress'))}</div>
+                                    <button type="button" class="current-btn" id="switchAddress" title="${escapeHtml(t('addressBar.chooseAddress'))}" aria-label="${escapeHtml(t('addressBar.chooseAddress'))}" aria-expanded="false">
+                                        <span id="currentAddressText">—</span>
+                                        <span class="current-chevron" aria-hidden="true">${iconSvg('chevron-down', 'icon-sm')}</span>
+                                    </button>
+                                    <div class="ttl" id="currentTtl"></div>
+                                </div>
+                                <div class="addr-actions">
+                                    <button type="button" class="addr-copy-btn" id="copyAddressBtn" disabled>
+                                        ${iconSvg('copy', 'icon-sm')}
+                                        <span>${escapeHtml(t('common.copy'))}</span>
+                                    </button>
+                                </div>
+                            </div>
 
-                    <div class="list-header">
-                        <div class="list-title-row">
-                            <h1 class="list-scope-title" id="list-scope-title"></h1>
-                            <div class="list-scope-actions">
-                                <span class="domain-chip" id="list-scope-ttl" hidden></span>
-                                <button type="button" class="btn btn-secondary btn-sm" id="list-copy-scope-btn" hidden>
-                                    ${iconSvg('copy', 'icon-sm')}
-                                    <span>${escapeHtml(t('common.copy'))}</span>
+                            <form class="create-inline" id="quickForm" novalidate>
+                                <label class="create-label" for="quickLocal">${escapeHtml(t('addressBar.newAddress'))}</label>
+                                <div class="name-field">
+                                    <input type="text" id="quickLocal" value="${escapeHtml(state.uiRefs.quickLocal)}" aria-label="${escapeHtml(t('addressBar.newAddress'))}" placeholder="${escapeHtml(state.allowRandomAddressGeneration ? t('addressBar.namePlaceholder') : t('addressBar.randomDisabledHint'))}" maxlength="64" autocomplete="off" spellcheck="false">
+                                    <span class="domain-suffix" id="quickDomainSuffix">@${escapeHtml(state.primaryDomain)}</span>
+                                    <button type="button" class="icon-btn" id="randomizeBtn" title="${escapeHtml(t('addressBar.randomizeTitle'))}" aria-label="${escapeHtml(t('addressBar.randomizeTitle'))}" ${state.allowRandomAddressGeneration ? '' : 'disabled hidden'}>
+                                        ${iconSvg('shuffle', 'icon-sm')}
+                                    </button>
+                                </div>
+                                <select id="quickTTL" aria-label="${escapeHtml(t('addressBar.lifetimeLabel'))}">${ttlOptions}</select>
+                                <select id="quickFolder" aria-label="${escapeHtml(t('addressBar.collectionLabel'))}"></select>
+                                <button type="submit" class="primary" id="createAndCopyBtn">
+                                    ${iconSvg('plus', 'icon-sm')}
+                                    <span>${escapeHtml(t('addresses.createSubmit'))}</span>
+                                </button>
+                            </form>
+                        </div>
+                        <div class="address-inline-feedback" id="addressInlineFeedback" hidden role="status"></div>
+                    </section>
+
+                    <main class="workspace" id="workspace">
+                        <section class="inbox" id="inboxSection" aria-label="${escapeHtml(t('list.inboxTitle'))}">
+                            <div class="inbox-controls">
+                                <div class="inbox-head">
+                                    <h1 id="inboxHeading">${escapeHtml(t('list.allInboxTitle'))}</h1>
+                                    <span class="count" id="countSummary"></span>
+                                    <div class="spacer"></div>
+                                    <button type="button" class="scope" id="scopeBtn" aria-expanded="false"></button>
+                                </div>
+                                <div class="toolbar">
+                                    <div class="filters" id="filtersBar" role="tablist" aria-label="Message filters"></div>
+                                    <button type="button" class="icon-btn outline" id="moreFiltersBtn" title="${escapeHtml(t('list.moreFilters'))}" aria-label="${escapeHtml(t('list.moreFilters'))}" aria-expanded="false">
+                                        ${iconSvg('sliders-horizontal', 'icon-sm')}
+                                    </button>
+                                    <div class="spacer"></div>
+                                    <div class="search">
+                                        ${iconSvg('search', 'icon-sm')}
+                                        <input type="search" id="searchInput" value="${escapeHtml(state.filters.search)}" placeholder="${escapeHtml(t('topbar.searchPlaceholder'))}" aria-label="${escapeHtml(t('topbar.searchPlaceholder'))}" autocomplete="off">
+                                        <kbd>Ctrl K</kbd>
+                                    </div>
+                                    <button type="button" class="icon-btn outline" id="togglePreviewBtn" title="${escapeHtml(t('list.togglePreview'))}" aria-label="${escapeHtml(t('list.togglePreview'))}" aria-pressed="false">
+                                        ${iconSvg('panel-left', 'icon-sm')}
+                                    </button>
+                                    <button type="button" class="icon-btn outline" id="sortBtn" title="${escapeHtml(t('list.sortTitle'))}" aria-label="${escapeHtml(t('list.sortTitle'))}">
+                                        ${iconSvg('arrow-up-down', 'icon-sm')}
+                                    </button>
+                                </div>
+                            </div>
+                            <div class="list" id="messageList"></div>
+                        </section>
+
+                        <aside class="reader" id="reader" aria-label="Message Reader">
+                            <div class="resizer" id="resizer" role="separator" aria-label="${escapeHtml(t('reader.resizeLabel'))}" aria-orientation="vertical" aria-valuemin="30" aria-valuemax="70" tabindex="0"></div>
+                            <div class="reader-head">
+                                <button type="button" class="icon-btn" id="closeReaderBtn" title="${escapeHtml(t('reader.close'))}" aria-label="${escapeHtml(t('reader.close'))}">
+                                    ${iconSvg('x')}
+                                </button>
+                                <span class="muted small">${escapeHtml(t('reader.headerLabel'))}</span>
+                                <div class="spacer"></div>
+                                <button type="button" class="icon-btn" id="readerPinBtn" title="${escapeHtml(t('reader.pin'))}" aria-label="${escapeHtml(t('reader.pin'))}">
+                                    ${iconSvg('pin', 'icon-sm')}
+                                </button>
+                                <button type="button" class="btn btn-secondary btn-sm" id="reader-view-menu-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="reader-view-popover">
+                                    ${iconSvg('file-code', 'icon-sm')}
+                                    <span id="reader-view-label">${escapeHtml(t('reader.viewMenu'))}</span>
+                                    ${iconSvg('chevron-down', 'icon-sm')}
+                                </button>
+                                <button type="button" class="icon-btn desktop-only" id="reader-width-toggle-btn" aria-pressed="false" title="${escapeHtml(t('reader.expandWidthTooltip'))}" aria-label="${escapeHtml(t('reader.expandWidthTooltip'))}">
+                                    ${iconSvg('maximize-2', 'icon-sm')}
+                                </button>
+                                <button type="button" class="icon-btn" id="readerExpandBtn" title="${escapeHtml(t('reader.fullscreenEnter'))}" aria-label="${escapeHtml(t('reader.fullscreenEnter'))}" aria-pressed="false">
+                                    ${iconSvg('inbox', 'icon-sm')}
+                                </button>
+                                <button type="button" class="icon-btn" id="reader-more-menu-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="reader-more-popover" title="${escapeHtml(t('reader.moreActions'))}" aria-label="${escapeHtml(t('reader.moreActions'))}">
+                                    ${iconSvg('ellipsis', 'icon-sm')}
                                 </button>
                             </div>
-                        </div>
+                            <div class="reader-body" id="readerBody"></div>
+                        </aside>
+                    </main>
 
-                        <div class="filter-strip">
-                            <select id="filter-category-select" class="select-input filter-cat-select" aria-label="${escapeHtml(t('list.filterCategoryLabel'))}">
-                                <option value="all">${escapeHtml(t('list.filterAllCategories'))}</option>
-                                <option value="otp">${escapeHtml(t('list.filterOtp'))}</option>
-                                <option value="account">${escapeHtml(t('list.filterAccount'))}</option>
-                                <option value="orders">${escapeHtml(t('list.filterOrders'))}</option>
-                                <option value="notifications">${escapeHtml(t('list.filterNotifications'))}</option>
-                                <option value="other">${escapeHtml(t('list.filterOther'))}</option>
-                            </select>
-                            <button type="button" class="chip" id="filter-unread-btn">${escapeHtml(t('list.filterUnread'))}</button>
-                            <button type="button" class="chip" id="filter-pinned-btn">${iconSvg('pin', 'icon-sm')}<span>${escapeHtml(t('list.filterPinned'))}</span></button>
-                            <button type="button" class="chip" id="filter-files-btn">${iconSvg('paperclip', 'icon-sm')}<span>${escapeHtml(t('list.filterFiles'))}</span></button>
-                        </div>
-                    </div>
-
-                    <div class="otp-strip" id="otp-strip" hidden>
-                        <div class="otp-strip-info">
-                            ${iconSvg('key-round', 'icon-sm')}
-                            <button type="button" class="otp-strip-open-btn" id="otp-strip-open-btn">
-                                <span class="otp-code-mono" id="otp-strip-code"></span>
-                                <span class="otp-strip-label" id="otp-strip-label"></span>
-                            </button>
-                        </div>
-                        <div class="otp-strip-actions">
-                            <button type="button" class="btn btn-primary btn-sm" id="otp-strip-copy-btn">${escapeHtml(t('common.copy'))}</button>
-                            <button type="button" class="icon-mini-btn" id="otp-strip-dismiss-btn" aria-label="${escapeHtml(t('common.close'))}">
-                                ${iconSvg('x', 'icon-sm')}
-                            </button>
-                        </div>
-                    </div>
-
-                    <div class="message-list-scroll" id="message-list"></div>
-
-                    <div class="list-pagination">
-                        <span id="list-pagination-info"></span>
-                        <div class="pagination-controls">
-                            <button type="button" class="btn btn-secondary btn-sm" id="page-prev-btn">${escapeHtml(t('common.prev'))}</button>
-                            <button type="button" class="btn btn-secondary btn-sm" id="page-next-btn">${escapeHtml(t('common.next'))}</button>
-                        </div>
-                    </div>
-                </section>
-
-                <div class="splitter" id="splitter-list" role="separator" aria-orientation="vertical"></div>
-
-                <section class="pane pane-reader" aria-label="Message Reader">
-                    <div class="reader-scroll" id="reader-scroll">
-                        <div class="empty-state" id="reader-empty">
-                            ${iconSvg('mail', 'icon-lg')}
-                            <p class="empty-state-title">${escapeHtml(t('reader.emptyTitle'))}</p>
-                            <p class="empty-state-desc">${escapeHtml(t('reader.emptyDesc'))}</p>
-                        </div>
-                        <article class="reader-article" id="reader-article" hidden></article>
-                    </div>
-                </section>
-            </main>
-
-            <main class="admin-workspace" id="admin-workspace" hidden></main>
-        </div>
-
-        <!-- Settings & Account Popover -->
-        <div class="popover-menu" id="settings-popover" hidden role="dialog" aria-label="${escapeHtml(t('settings.title'))}"></div>
-
-        <!-- Address Overflow Action Menu -->
-        <div class="popover-menu" id="address-menu-popover" hidden role="menu"></div>
-
-        <!-- Unified Reader View Popover Menu -->
-        <div class="popover-menu reader-dropdown-menu" id="reader-view-popover" hidden role="menu"></div>
-
-        <!-- Secondary Reader Actions Menu -->
-        <div class="popover-menu reader-dropdown-menu" id="reader-more-popover" hidden role="menu"></div>
-
-        <!-- Create Address Modal -->
-        <div class="modal-backdrop" id="create-modal" hidden role="dialog" aria-modal="true" aria-labelledby="create-modal-title">
-            <div class="modal-dialog">
-                <div class="modal-head">
-                    <h2 class="modal-title" id="create-modal-title">${escapeHtml(t('addresses.createTitle'))}</h2>
-                    <button type="button" class="icon-mini-btn" data-close-modal="create-modal" aria-label="${escapeHtml(t('common.close'))}">${iconSvg('x')}</button>
-                </div>
-                <div class="modal-body">
-                    <div class="segmented-2">
-                        <button type="button" class="seg-btn" data-create-mode="random">${escapeHtml(t('addresses.modeRandom'))}</button>
-                        <button type="button" class="seg-btn" data-create-mode="manual">${escapeHtml(t('addresses.modeManual'))}</button>
-                    </div>
-                    <div class="form-field" id="manual-field-group" hidden>
-                        <label class="form-label" for="manual-local-input">${escapeHtml(t('addresses.localPartLabel'))}</label>
-                        <div class="input-row">
-                            <input type="text" id="manual-local-input" class="text-input" placeholder="${escapeHtml(t('addresses.localPartPlaceholder'))}" autocomplete="off">
-                            <span class="input-suffix">@${escapeHtml(state.primaryDomain)}</span>
-                        </div>
-                        <p class="field-hint">${escapeHtml(t('addresses.localPartHint'))}</p>
-                    </div>
-                    <div class="form-field">
-                        <label class="form-label" for="site-domain-input">${escapeHtml(t('addresses.siteLabel'))}</label>
-                        <input type="text" id="site-domain-input" class="text-input" placeholder="${escapeHtml(t('addresses.sitePlaceholder'))}" autocomplete="off">
-                        <p class="field-hint">${escapeHtml(t('addresses.siteHint'))}</p>
-                    </div>
-                    <div class="form-field">
-                        <span class="form-label">${escapeHtml(t('addresses.ttlLabel'))}</span>
-                        <div class="ttl-grid" id="create-ttl-grid">
-                            ${(state.enabledTtlPresets || ['10m', '1h', '24h', '7d', 'never'])
-                                .map((p) => `<button type="button" class="ttl-option" data-create-ttl="${p}">${escapeHtml(t('ttl.' + p))}</button>`)
-                                .join('')}
-                        </div>
-                        <p class="field-hint" id="create-ttl-hint"></p>
-                    </div>
-                </div>
-                <div class="modal-foot">
-                    <button type="button" class="btn btn-secondary" data-close-modal="create-modal">${escapeHtml(t('common.cancel'))}</button>
-                    <button type="button" class="btn btn-primary" id="create-modal-submit">${escapeHtml(t('addresses.createSubmit'))}</button>
+                    <section class="addresses" id="addressesSection" hidden aria-label="${escapeHtml(t('nav.addresses'))}"></section>
+                    <section class="settings-view" id="settingsSection" hidden aria-label="${escapeHtml(t('nav.settings'))}"></section>
+                    <main class="admin-workspace" id="admin-workspace" hidden></main>
                 </div>
             </div>
+
+            <footer class="footer" id="appFooter">
+                <span>${escapeHtml(t('appName'))}${versionSuffix} · ${escapeHtml(t('common.receiveOnlyBadge'))}</span>
+                <div class="spacer"></div>
+                <span class="storage-label" id="footerStorageLabel"></span>
+                <span class="storage" aria-hidden="true"><i id="footerStorageFill"></i></span>
+            </footer>
         </div>
+
+        <!-- Generic Contextual Popover -->
+        <div class="popover" id="pop" hidden></div>
+
+        <!-- Reader View Menu -->
+        <div class="popover-menu popover" id="reader-view-popover" hidden role="menu"></div>
+
+        <!-- Reader Actions Menu -->
+        <div class="popover-menu popover" id="reader-more-popover" hidden role="menu"></div>
+
+        <!-- Create / Rename Collection Modal -->
+        <dialog id="folderDialog" aria-labelledby="folderDialogTitle">
+            <form id="folderForm">
+                <div class="dialog-head">
+                    <h2 id="folderDialogTitle">${escapeHtml(t('sidebar.newCollection'))}</h2>
+                    <button type="button" class="icon-mini-btn" data-close-dialog="folderDialog" aria-label="${escapeHtml(t('common.close'))}">${iconSvg('x', 'icon-sm')}</button>
+                </div>
+                <div class="form-field">
+                    <label class="form-label" for="folderNameInput">${escapeHtml(t('collections.nameLabel'))}</label>
+                    <input type="text" id="folderNameInput" class="text-input" required maxlength="48" placeholder="${escapeHtml(t('collections.namePlaceholder'))}" autocomplete="off">
+                </div>
+                <div class="auth-error" id="folderDialogError" hidden role="alert"></div>
+                <div class="dialog-actions">
+                    <button type="button" class="outline" data-close-dialog="folderDialog">${escapeHtml(t('common.cancel'))}</button>
+                    <button type="submit" class="primary" id="folderDialogSubmit">${escapeHtml(t('collections.createSubmit'))}</button>
+                </div>
+            </form>
+        </dialog>
+
+        <!-- Delete Collection Confirmation Modal -->
+        <dialog id="deleteCollectionDialog" aria-labelledby="deleteCollectionTitle">
+            <div class="dialog-head">
+                <h2 id="deleteCollectionTitle">${escapeHtml(t('collections.deleteTitle'))}</h2>
+                <button type="button" class="icon-mini-btn" data-close-dialog="deleteCollectionDialog" aria-label="${escapeHtml(t('common.close'))}">${iconSvg('x', 'icon-sm')}</button>
+            </div>
+            <p id="deleteCollectionDesc" class="field-hint" style="color:var(--text-soft);"></p>
+            <div class="dialog-actions">
+                <button type="button" class="outline" data-close-dialog="deleteCollectionDialog">${escapeHtml(t('common.cancel'))}</button>
+                <button type="button" class="btn-danger" id="confirmDeleteCollectionBtn">${escapeHtml(t('common.delete'))}</button>
+            </div>
+        </dialog>
 
         <!-- Change TTL Modal -->
-        <div class="modal-backdrop" id="ttl-modal" hidden role="dialog" aria-modal="true">
-            <div class="modal-dialog">
-                <div class="modal-head">
-                    <h2 class="modal-title">${escapeHtml(t('addresses.changeTtl'))}</h2>
-                    <button type="button" class="icon-mini-btn" data-close-modal="ttl-modal" aria-label="${escapeHtml(t('common.close'))}">${iconSvg('x')}</button>
-                </div>
-                <div class="modal-body">
-                    <div class="meta-mono" id="ttl-modal-address"></div>
-                    <div class="ttl-grid" id="edit-ttl-grid">
-                        ${['10m', '1h', '24h', '7d', 'never']
-                            .map((p) => `<button type="button" class="ttl-option" data-edit-ttl="${p}">${escapeHtml(t('ttl.' + p))}</button>`)
-                            .join('')}
-                    </div>
-                    <p class="field-hint" id="edit-ttl-hint"></p>
-                </div>
-                <div class="modal-foot">
-                    <button type="button" class="btn btn-secondary" data-close-modal="ttl-modal">${escapeHtml(t('common.cancel'))}</button>
-                    <button type="button" class="btn btn-primary" id="ttl-modal-submit">${escapeHtml(t('common.save'))}</button>
-                </div>
+        <dialog id="ttlDialog" aria-labelledby="ttlDialogTitle">
+            <div class="dialog-head">
+                <h2 id="ttlDialogTitle">${escapeHtml(t('addresses.changeTtl'))}</h2>
+                <button type="button" class="icon-mini-btn" data-close-dialog="ttlDialog" aria-label="${escapeHtml(t('common.close'))}">${iconSvg('x', 'icon-sm')}</button>
             </div>
-        </div>
+            <div class="meta-mono small" id="ttlModalAddress" style="margin-bottom:0.85rem;"></div>
+            <div class="ttl-grid" id="editTtlGrid">
+                ${(state.enabledTtlPresets || ['10m', '1h', '24h', '7d', 'never'])
+                    .map((p) => `<button type="button" class="ttl-option" data-edit-ttl="${escapeHtml(p)}">${escapeHtml(t('ttl.' + p))}</button>`)
+                    .join('')}
+            </div>
+            <p class="field-hint" id="editTtlHint" style="margin-top:0.65rem;"></p>
+            <div class="dialog-actions">
+                <button type="button" class="outline" data-close-dialog="ttlDialog">${escapeHtml(t('common.cancel'))}</button>
+                <button type="button" class="primary" id="ttlModalSubmit">${escapeHtml(t('common.save'))}</button>
+            </div>
+        </dialog>
 
         <!-- Delete Address Confirmation Modal -->
-        <div class="modal-backdrop" id="delete-address-modal" hidden role="dialog" aria-modal="true">
-            <div class="modal-dialog">
-                <div class="modal-head">
-                    <h2 class="modal-title">${escapeHtml(t('addresses.deleteTitle'))}</h2>
-                    <button type="button" class="icon-mini-btn" data-close-modal="delete-address-modal" aria-label="${escapeHtml(t('common.close'))}">${iconSvg('x')}</button>
-                </div>
-                <div class="modal-body">
-                    <p id="delete-address-warning" style="margin:0; font-size:0.875rem; color:var(--text-secondary);"></p>
-                </div>
-                <div class="modal-foot">
-                    <button type="button" class="btn btn-secondary" data-close-modal="delete-address-modal">${escapeHtml(t('common.cancel'))}</button>
-                    <button type="button" class="btn btn-danger" id="delete-address-confirm-btn">${escapeHtml(t('addresses.deleteConfirm'))}</button>
-                </div>
+        <dialog id="deleteAddressDialog" aria-labelledby="deleteAddressTitle">
+            <div class="dialog-head">
+                <h2 id="deleteAddressTitle">${escapeHtml(t('addresses.deleteTitle'))}</h2>
+                <button type="button" class="icon-mini-btn" data-close-dialog="deleteAddressDialog" aria-label="${escapeHtml(t('common.close'))}">${iconSvg('x', 'icon-sm')}</button>
             </div>
-        </div>
+            <p id="deleteAddressWarning" class="field-hint" style="color:var(--text-soft);"></p>
+            <div class="dialog-actions">
+                <button type="button" class="outline" data-close-dialog="deleteAddressDialog">${escapeHtml(t('common.cancel'))}</button>
+                <button type="button" class="btn-danger" id="deleteAddressConfirmBtn">${escapeHtml(t('addresses.deleteConfirm'))}</button>
+            </div>
+        </dialog>
 
         <!-- Change Password Modal -->
-        <div class="modal-backdrop" id="password-modal" hidden role="dialog" aria-modal="true">
-            <div class="modal-dialog">
-                <div class="modal-head">
-                    <h2 class="modal-title">${escapeHtml(t('auth.changePassword'))}</h2>
-                    <button type="button" class="icon-mini-btn" data-close-modal="password-modal" aria-label="${escapeHtml(t('common.close'))}">${iconSvg('x')}</button>
-                </div>
-                <form id="password-modal-form">
-                    <div class="modal-body">
-                        <div class="auth-error" id="password-modal-error" hidden></div>
-                        <div class="form-field">
-                            <label class="form-label" for="pw-current">${escapeHtml(t('auth.currentPassword'))}</label>
-                            <input type="password" id="pw-current" class="text-input" autocomplete="current-password" required>
-                        </div>
-                        <div class="form-field">
-                            <label class="form-label" for="pw-new">${escapeHtml(t('auth.newPassword'))}</label>
-                            <input type="password" id="pw-new" class="text-input" autocomplete="new-password" minlength="10" required>
-                        </div>
-                    </div>
-                    <div class="modal-foot">
-                        <button type="button" class="btn btn-secondary" data-close-modal="password-modal">${escapeHtml(t('common.cancel'))}</button>
-                        <button type="submit" class="btn btn-primary">${escapeHtml(t('common.save'))}</button>
-                    </div>
-                </form>
+        <dialog id="passwordDialog" aria-labelledby="passwordDialogTitle">
+            <div class="dialog-head">
+                <h2 id="passwordDialogTitle">${escapeHtml(t('auth.changePassword'))}</h2>
+                <button type="button" class="icon-mini-btn" data-close-dialog="passwordDialog" aria-label="${escapeHtml(t('common.close'))}">${iconSvg('x', 'icon-sm')}</button>
             </div>
-        </div>
+            <form id="passwordModalForm">
+                <div class="auth-error" id="passwordModalError" hidden role="alert" style="margin-bottom:0.75rem;"></div>
+                <div class="form-field" style="margin-bottom:0.75rem;">
+                    <label class="form-label" for="pw-current">${escapeHtml(t('auth.currentPassword'))}</label>
+                    <input type="password" id="pw-current" class="text-input" autocomplete="current-password" required>
+                </div>
+                <div class="form-field">
+                    <label class="form-label" for="pw-new">${escapeHtml(t('auth.newPassword'))}</label>
+                    <input type="password" id="pw-new" class="text-input" autocomplete="new-password" minlength="10" required>
+                </div>
+                <div class="dialog-actions">
+                    <button type="button" class="outline" data-close-dialog="passwordDialog">${escapeHtml(t('common.cancel'))}</button>
+                    <button type="submit" class="primary">${escapeHtml(t('common.save'))}</button>
+                </div>
+            </form>
+        </dialog>
 
         <!-- Command Palette Modal -->
-        <div class="modal-backdrop" id="cmd-modal" hidden role="dialog" aria-modal="true" aria-label="Command palette">
-            <div class="modal-dialog cmd-dialog">
-                <div class="cmd-search-wrap">
-                    ${iconSvg('search', 'icon-sm')}
-                    <input type="text" id="cmd-input" class="cmd-input" placeholder="${escapeHtml(t('commands.placeholder'))}" autocomplete="off">
-                    <button type="button" class="icon-mini-btn" data-close-modal="cmd-modal" aria-label="${escapeHtml(t('common.close'))}">${iconSvg('x', 'icon-sm')}</button>
-                </div>
-                <div class="cmd-list" id="cmd-list"></div>
+        <dialog id="cmdDialog" class="cmd-dialog" aria-label="Command palette">
+            <div class="cmd-search-wrap">
+                ${iconSvg('search', 'icon-sm')}
+                <input type="text" id="cmdInput" class="cmd-input" placeholder="${escapeHtml(t('commands.placeholder'))}" autocomplete="off">
+                <button type="button" class="icon-mini-btn" data-close-dialog="cmdDialog" aria-label="${escapeHtml(t('common.close'))}">${iconSvg('x', 'icon-sm')}</button>
             </div>
-        </div>
+            <div class="cmd-list" id="cmdList"></div>
+        </dialog>
 
         <!-- Backup Preview & Reauth Restore Modal -->
-        <div class="modal-backdrop" id="backup-restore-modal" hidden role="dialog" aria-modal="true" aria-labelledby="backup-restore-modal-title">
-            <div class="modal-dialog">
-                <div class="modal-head">
-                    <h2 class="modal-title" id="backup-restore-modal-title">${escapeHtml(t('admin.backups.restoreModalTitle'))}</h2>
-                    <button type="button" class="icon-mini-btn" data-close-modal="backup-restore-modal" aria-label="${escapeHtml(t('common.close'))}">${iconSvg('x')}</button>
-                </div>
-                <div class="modal-body" id="backup-restore-modal-body"></div>
+        <dialog id="backupRestoreDialog" aria-labelledby="backupRestoreTitle">
+            <div class="dialog-head">
+                <h2 id="backupRestoreTitle">${escapeHtml(t('admin.backups.restoreModalTitle'))}</h2>
+                <button type="button" class="icon-mini-btn" data-close-dialog="backupRestoreDialog" aria-label="${escapeHtml(t('common.close'))}">${iconSvg('x', 'icon-sm')}</button>
             </div>
-        </div>
+            <div id="backupRestoreModalBody"></div>
+        </dialog>
 
         <div class="toast" id="toast" hidden role="status"></div>
         <div class="sr-only" id="aria-live-region" aria-live="polite" aria-atomic="true"></div>
     `;
 }
 
-export function renderAddressesPane(state) {
-    const railScroll = document.getElementById('rail-scroll');
-    const prevScroll = railScroll ? railScroll.scrollTop : 0;
+export function renderAddressBar(state) {
+    const activeAddr =
+        state.addresses.find((a) => a.id === state.activeAddressId && a.status !== 'deleted') ||
+        state.addresses.find((a) => a.status !== 'deleted') ||
+        null;
 
-    const totalUnread = state.addresses.reduce((acc, a) => acc + (a.unreadCount || 0), 0);
-    const allUnreadEl = document.getElementById('all-unread-count');
-    const allBtn = document.getElementById('all-inbox-btn');
-    const spamBtn = document.getElementById('spam-folder-btn');
-    const spamCountEl = document.getElementById('spam-folder-count');
-    if (allUnreadEl) {
-        allUnreadEl.textContent = String(totalUnread);
-        allUnreadEl.hidden = totalUnread === 0;
-    }
-    if (allBtn) {
-        allBtn.classList.toggle('is-active', state.selectedScope === 'all');
-    }
-    const spamCount = Number(state.systemStatus?.spamMessages ?? state.messagesResult?.spamTotal ?? 0);
-    if (spamCountEl) {
-        spamCountEl.textContent = String(spamCount);
-        spamCountEl.hidden = spamCount === 0;
-    }
-    if (spamBtn) {
-        spamBtn.classList.toggle('is-active', state.selectedScope === 'spam');
-    }
+    const labelEl = document.getElementById('currentLabel');
+    const addrTextEl = document.getElementById('currentAddressText');
+    const ttlEl = document.getElementById('currentTtl');
+    const copyBtn = document.getElementById('copyAddressBtn');
+    const switchBtn = document.getElementById('switchAddress');
+    const quickDomainEl = document.getElementById('quickDomainSuffix');
+    const quickTtlEl = document.getElementById('quickTTL');
+    const quickFolderEl = document.getElementById('quickFolder');
+    const quickLocalEl = document.getElementById('quickLocal');
+    const randomBtn = document.getElementById('randomizeBtn');
+    const createBtn = document.getElementById('createAndCopyBtn');
+    const feedbackEl = document.getElementById('addressInlineFeedback');
 
-    document.querySelectorAll('.rail-tab').forEach((btn) => {
-        btn.classList.toggle('is-active', btn.dataset.railTab === state.addressTab);
-    });
+    if (quickDomainEl) quickDomainEl.textContent = `@${state.primaryDomain}`;
 
-    const filtered = state.addresses.filter((addr) => {
-        if (state.addressTab === 'active') {
-            return addr.effectiveState === 'active' || addr.effectiveState === 'paused';
+    if (labelEl) {
+        if (!activeAddr) {
+            labelEl.textContent = t('addressBar.noAddressYet');
+        } else if (scopeIsAddress(state.selectedScope, activeAddr.id)) {
+            labelEl.textContent = t('addressBar.currentAddress');
+        } else {
+            labelEl.textContent = t('addressBar.lastSelected');
         }
-        return addr.effectiveState === 'expired' || addr.effectiveState === 'deleted';
+    }
+
+    if (addrTextEl) {
+        addrTextEl.textContent = activeAddr ? activeAddr.fullAddress : '—';
+    }
+    if (switchBtn) {
+        switchBtn.title = `${t('addressBar.chooseAddress')} (${state.addresses.filter((a) => a.status !== 'deleted').length})`;
+    }
+    if (copyBtn) {
+        copyBtn.disabled = !activeAddr;
+        copyBtn.dataset.copy = activeAddr ? activeAddr.fullAddress : '';
+    }
+    if (ttlEl) {
+        if (!activeAddr) {
+            ttlEl.textContent = t('addressBar.emptyPickerPrompt');
+        } else {
+            const ttlText = activeAddr.isPermanent
+                ? t('addressBar.permanentDetail')
+                : t('addressBar.lifetimeDetail', { label: formatAddressTtlLabel(activeAddr) });
+            const colName = getCollectionDisplayName(activeAddr.collectionId, state.collections);
+            ttlEl.textContent = `${ttlText} · ${colName}`;
+        }
+    }
+
+    if (quickTtlEl) {
+        const presets = state.enabledTtlPresets || ['10m', '1h', '24h', '7d', 'never'];
+        if (!presets.includes(state.uiRefs.quickTtl)) {
+            state.uiRefs.quickTtl = presets.includes(state.settings.defaultTtl) ? state.settings.defaultTtl : presets[0] || '24h';
+        }
+        const optionsHtml = presets
+            .map((p) => `<option value="${escapeHtml(p)}" ${state.uiRefs.quickTtl === p ? 'selected' : ''}>${escapeHtml(t('ttl.' + p))}</option>`)
+            .join('');
+        if (quickTtlEl.dataset.presetsKey !== presets.join(',')) {
+            quickTtlEl.innerHTML = optionsHtml;
+            quickTtlEl.dataset.presetsKey = presets.join(',');
+        }
+        quickTtlEl.value = state.uiRefs.quickTtl;
+    }
+
+    if (quickFolderEl) {
+        const cols = state.collections || [];
+        const sig = cols.map((c) => `${c.id}:${c.name}`).join('|') + '|' + getLocale();
+        if (quickFolderEl.dataset.colSig !== sig) {
+            quickFolderEl.innerHTML = [
+                `<option value="auto">${escapeHtml(t('collections.auto'))}</option>`,
+                ...cols.map((c) => `<option value="${c.id}">${escapeHtml(c.name)}</option>`),
+                `<option value="none">${escapeHtml(t('sidebar.uncategorized'))}</option>`,
+            ].join('');
+            quickFolderEl.dataset.colSig = sig;
+        }
+        const curVal = String(state.uiRefs.quickCollection || 'auto');
+        const validVals = new Set(['auto', 'none', ...cols.map((c) => String(c.id))]);
+        quickFolderEl.value = validVals.has(curVal) ? curVal : 'auto';
+        state.uiRefs.quickCollection = quickFolderEl.value;
+    }
+
+    if (quickLocalEl) {
+        quickLocalEl.placeholder = state.allowRandomAddressGeneration
+            ? t('addressBar.namePlaceholder')
+            : t('addressBar.randomDisabledHint');
+    }
+    if (randomBtn) {
+        randomBtn.hidden = !state.allowRandomAddressGeneration;
+        randomBtn.disabled = !state.allowRandomAddressGeneration;
+    }
+    if (createBtn) {
+        createBtn.disabled = Boolean(state.uiRefs.createBusy);
+    }
+
+    if (feedbackEl) {
+        if (state.uiRefs.quickError) {
+            feedbackEl.hidden = false;
+            feedbackEl.className = 'address-inline-feedback is-error';
+            feedbackEl.innerHTML = `<span>${escapeHtml(state.uiRefs.quickError)}</span>`;
+        } else if (state.uiRefs.quickCreatedManualFallback) {
+            const val = state.uiRefs.quickCreatedManualFallback;
+            feedbackEl.hidden = false;
+            feedbackEl.className = 'address-inline-feedback is-info';
+            feedbackEl.innerHTML = `
+                <span>${escapeHtml(t('addressBar.copyManualFallback', { value: val }))}</span>
+                <button type="button" class="outline btn-sm" data-copy="${escapeHtml(val)}">${iconSvg('copy', 'icon-sm')}<span>${escapeHtml(t('common.copy'))}</span></button>
+            `;
+        } else {
+            feedbackEl.hidden = true;
+            feedbackEl.innerHTML = '';
+        }
+    }
+}
+
+export function renderSidebar(state) {
+    const nonDeleted = state.addresses.filter((a) => a.status !== 'deleted');
+    const q = (state.sidebarSearch || '').trim().toLowerCase();
+
+    const sideTotalEl = document.getElementById('sideTotal');
+    const sideAllEl = document.getElementById('sideAll');
+    const sideTreeEl = document.getElementById('sideTree');
+    if (sideTotalEl) sideTotalEl.textContent = String(nonDeleted.length);
+
+    const totalUnread = state.addresses.reduce((acc, a) => acc + (Number(a.unreadCount) || 0), 0);
+    if (sideAllEl) {
+        sideAllEl.classList.toggle('active', scopeIsAll(state.selectedScope) && state.view === 'mail');
+        sideAllEl.innerHTML = `
+            ${iconSvg('inbox', 'icon-sm')}
+            <span>${escapeHtml(t('sidebar.allAddresses'))}</span>
+            <span class="side-num">${totalUnread}</span>
+        `;
+    }
+
+    if (!sideTreeEl) return;
+    const prevScroll = sideTreeEl.scrollTop;
+
+    const groups = (state.collections || []).map((col) => {
+        const key = String(col.id);
+        const allItems = nonDeleted.filter((a) => Number(a.collectionId) === Number(col.id));
+        const colMatches = col.name.toLowerCase().includes(q);
+        const filteredItems = q
+            ? (colMatches ? allItems : allItems.filter((a) => a.fullAddress.toLowerCase().includes(q) || (a.siteDomain || '').toLowerCase().includes(q)))
+            : allItems;
+        return {
+            key,
+            collection: col,
+            isUncategorized: false,
+            allItems,
+            items: filteredItems,
+            visible: !q || colMatches || filteredItems.length > 0,
+        };
     });
 
-    const listEl = document.getElementById('address-list');
-    if (!listEl) return;
+    const uncatAll = nonDeleted.filter((a) => a.collectionId === null || a.collectionId === undefined);
+    if (uncatAll.length > 0) {
+        const uncatName = t('sidebar.uncategorized');
+        const nameMatch = uncatName.toLowerCase().includes(q);
+        const filteredUncat = q
+            ? (nameMatch ? uncatAll : uncatAll.filter((a) => a.fullAddress.toLowerCase().includes(q) || (a.siteDomain || '').toLowerCase().includes(q)))
+            : uncatAll;
+        groups.push({
+            key: 'uncategorized',
+            collection: { id: null, name: uncatName },
+            isUncategorized: true,
+            allItems: uncatAll,
+            items: filteredUncat,
+            visible: !q || nameMatch || filteredUncat.length > 0,
+        });
+    }
 
-    if (filtered.length === 0) {
-        listEl.innerHTML = `
-            <div class="empty-state" style="min-height: 150px; padding: 18px 12px;">
-                <p class="empty-state-title">${escapeHtml(t('rail.emptyGroup'))}</p>
-                <p class="empty-state-desc">${escapeHtml(t('rail.emptyGroupHint'))}</p>
-            </div>
-        `;
-    } else {
-        listEl.innerHTML = filtered
-            .map((addr) => {
-                const isSelected = state.selectedScope === addr.id;
-                const ttlText = formatAddressTtlLabel(addr);
-                let ttlClass = '';
-                if (addr.effectiveState === 'paused') ttlClass = 'is-paused';
-                else if (addr.effectiveState === 'expired' || addr.effectiveState === 'deleted') ttlClass = 'is-expired';
-                else if (addr.expiresAtUtc) {
-                    const minsLeft = (new Date(addr.expiresAtUtc).getTime() - Date.now()) / 60000;
-                    if (minsLeft <= 15) ttlClass = 'is-soon';
-                }
+    const visibleGroups = groups.filter((g) => g.visible);
+    if (visibleGroups.length === 0) {
+        sideTreeEl.innerHTML = `<div class="side-empty">${escapeHtml(t('sidebar.noMatches'))}</div>`;
+        sideTreeEl.scrollTop = prevScroll;
+        return;
+    }
 
-                const ttlIcon = addr.isPermanent
-                    ? 'infinity'
-                    : addr.effectiveState === 'paused'
-                      ? 'pause'
-                      : 'clock';
+    sideTreeEl.innerHTML = visibleGroups
+        .map((g) => {
+            const expanded = Boolean(q) || state.expandedCollectionKeys.has(g.key);
+            const isActiveScope = g.isUncategorized
+                ? scopeIsUncategorized(state.selectedScope)
+                : scopeIsCollection(state.selectedScope, g.collection.id);
 
-                return `
-                    <div class="address-item ${isSelected ? 'is-active' : ''}" data-address-id="${addr.id}">
-                        <div class="address-item-top">
-                            <button type="button" class="address-select-btn" data-select-address="${addr.id}" title="${escapeHtml(addr.fullAddress)}">
-                                <span class="address-email">${escapeHtml(addr.fullAddress)}</span>
-                            </button>
-                            <div class="address-quick-actions">
-                                <button type="button" class="icon-mini-btn" data-copy-address="${escapeHtml(addr.fullAddress)}" title="${escapeHtml(t('common.copy'))}" aria-label="${escapeHtml(t('common.copy'))} ${escapeHtml(addr.fullAddress)}">
-                                    ${iconSvg('copy', 'icon-sm')}
-                                </button>
-                                <button type="button" class="icon-mini-btn" data-open-addr-menu="${addr.id}" title="${escapeHtml(t('addresses.actionsMenu'))}" aria-label="${escapeHtml(t('addresses.actionsMenu'))}">
-                                    ${iconSvg('ellipsis', 'icon-sm')}
-                                </button>
-                            </div>
-                        </div>
-                        <div class="address-item-meta">
-                            <div class="address-meta-left">
-                                <span class="ttl-label ${ttlClass}" title="${escapeHtml(addr.expiresAtUtc ? formatLocalDateTime(addr.expiresAtUtc) : t('ttl.never'))}">
-                                    ${iconSvg(ttlIcon, 'icon-sm')}
-                                    <span>${escapeHtml(ttlText)}</span>
-                                </span>
-                                ${addr.siteDomain ? `<span class="site-tag">${escapeHtml(addr.siteDomain)}</span>` : ''}
-                            </div>
-                            ${addr.unreadCount > 0 ? `<span class="unread-dot-num">${addr.unreadCount}</span>` : ''}
-                        </div>
+            return `
+                <div class="folder-group" data-group-key="${escapeHtml(g.key)}">
+                    <div class="folder-row ${isActiveScope && state.view === 'mail' ? 'active' : ''}">
+                        <button type="button"
+                                class="folder-toggle"
+                                data-expand-folder="${escapeHtml(g.key)}"
+                                aria-label="${escapeHtml(t(expanded ? 'sidebar.collapseFolder' : 'sidebar.expand', { name: g.collection.name }))}"
+                                aria-expanded="${expanded ? 'true' : 'false'}">
+                            ${iconSvg(expanded ? 'chevron-down' : 'chevron-right', 'icon-sm')}
+                        </button>
+                        <button type="button"
+                                class="folder-select"
+                                data-select-folder="${escapeHtml(g.key)}"
+                                title="${escapeHtml(g.collection.name)}">
+                            ${iconSvg('folder', 'icon-sm')}
+                            <span class="folder-label">${escapeHtml(g.collection.name)}</span>
+                            <span class="side-num">${g.allItems.length}</span>
+                        </button>
+                        ${
+                            !g.isUncategorized
+                                ? `<button type="button" class="folder-more-btn" data-collection-menu="${g.collection.id}" title="${escapeHtml(t('sidebar.collectionActions'))}" aria-label="${escapeHtml(t('sidebar.collectionActions'))}" aria-expanded="false">${iconSvg('ellipsis', 'icon-sm')}</button>`
+                                : ''
+                        }
                     </div>
-                `;
-            })
+                    ${
+                        expanded
+                            ? `<div class="folder-children">
+                                ${
+                                    g.items.length > 0
+                                        ? g.items
+                                              .map((a) => {
+                                                  const isAddrSelected = scopeIsAddress(state.selectedScope, a.id) && state.view === 'mail';
+                                                  let metaClass = '';
+                                                  if (a.effectiveState === 'paused') metaClass = 'is-paused';
+                                                  else if (a.effectiveState === 'expired') metaClass = 'is-expired';
+                                                  else if (a.expiresAtUtc) {
+                                                      const minsLeft = (new Date(a.expiresAtUtc).getTime() - Date.now()) / 60000;
+                                                      if (minsLeft <= 15) metaClass = 'is-soon';
+                                                  }
+                                                  const ttlStr = formatAddressTtlLabel(a);
+                                                  const unreadSuffix = a.unreadCount > 0 ? ` · ${t('sidebar.newCount', { count: a.unreadCount })}` : '';
+                                                  return `
+                                                      <div class="side-address ${isAddrSelected ? 'active' : ''}">
+                                                          <button type="button" class="side-address-select" data-side-address="${a.id}" title="${escapeHtml(a.fullAddress)}">
+                                                              <span class="side-address-name">${escapeHtml(a.fullAddress)}</span>
+                                                              <span class="side-address-meta ${metaClass}">${escapeHtml(ttlStr + unreadSuffix)}</span>
+                                                          </button>
+                                                          <button type="button" class="side-copy" data-copy="${escapeHtml(a.fullAddress)}" title="${escapeHtml(t('common.copy'))} ${escapeHtml(a.fullAddress)}" aria-label="${escapeHtml(t('common.copy'))} ${escapeHtml(a.fullAddress)}">
+                                                              ${iconSvg('copy', 'icon-sm')}
+                                                          </button>
+                                                      </div>
+                                                  `;
+                                              })
+                                              .join('')
+                                        : `<div class="side-empty">${escapeHtml(t('sidebar.noAddressesInGroup'))}</div>`
+                                }
+                            </div>`
+                            : ''
+                    }
+                </div>
+            `;
+        })
+        .join('');
+
+    sideTreeEl.scrollTop = prevScroll;
+}
+
+export function renderFooterStorage(state) {
+    const footerEl = document.getElementById('appFooter');
+    const labelEl = document.getElementById('footerStorageLabel');
+    const fillEl = document.getElementById('footerStorageFill');
+    const syncEl = document.getElementById('sync-status');
+    const syncTextEl = document.getElementById('sync-status-text');
+    const bannerEl = document.getElementById('status-banner');
+    const bannerTextEl = document.getElementById('status-banner-text');
+
+    if (syncEl && syncTextEl) {
+        const down = state.offline || !state.backendReachable;
+        syncEl.classList.toggle('is-offline', down);
+        syncTextEl.textContent = state.offline
+            ? t('common.offline')
+            : !state.backendReachable
+              ? t('common.backendDown')
+              : t('common.listening');
+        if (bannerEl) bannerEl.hidden = !down;
+        if (bannerTextEl && down) {
+            bannerTextEl.textContent = state.offline ? t('offlineBanner.text') : t('common.backendDown');
+        }
+    }
+
+    if (!footerEl || !labelEl || !fillEl || !state.systemStatus) return;
+    const s = state.systemStatus;
+    const used = Number(s.storageUsedBytes || 0);
+    const limit = Number(s.storageLimitBytes || 0);
+    const pct = limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 0;
+
+    labelEl.textContent = t('rail.storageUsed', {
+        used: formatBytes(used),
+        limit: limit > 0 ? formatBytes(limit) : t('admin.storage.unlimited'),
+    });
+    fillEl.style.width = `${pct}%`;
+
+    const isDanger = s.storageQuotaStatus === 'critical' || s.storageQuotaStatus === 'exceeded' || Boolean(s.storageQuotaExceeded);
+    const isWarn = !isDanger && (s.storageQuotaStatus === 'warning' || Boolean(s.storageQuotaNearLimit));
+    footerEl.classList.toggle('is-danger', isDanger);
+    footerEl.classList.toggle('is-warning', isWarn);
+    footerEl.title = s.storageQuotaExceeded
+        ? t('rail.storageExceeded')
+        : isWarn || isDanger
+          ? t('rail.storageNearLimit')
+          : '';
+}
+
+export function renderInboxPane(state) {
+    const headingEl = document.getElementById('inboxHeading');
+    const countEl = document.getElementById('countSummary');
+    const scopeBtn = document.getElementById('scopeBtn');
+    const filtersBarEl = document.getElementById('filtersBar');
+    const moreFiltersBtn = document.getElementById('moreFiltersBtn');
+    const listEl = document.getElementById('messageList');
+    const sortBtn = document.getElementById('sortBtn');
+    const workspaceEl = document.getElementById('workspace');
+
+    const readerOpen = state.selectedMessageId !== null && state.selectedMessageDetail !== null;
+    if (workspaceEl) {
+        workspaceEl.classList.toggle('reading', readerOpen);
+        workspaceEl.classList.toggle('is-reader-fullscreen', Boolean(readerOpen && state.readerFullscreen));
+    }
+
+    const res = state.messagesResult;
+    if (headingEl) {
+        headingEl.textContent = getScopeTitle(state);
+    }
+    if (countEl) {
+        countEl.textContent = t('list.countsSummary', {
+            total: res.total || 0,
+            unread: res.unreadTotal || 0,
+        });
+    }
+
+    if (scopeBtn) {
+        const isAll = scopeIsAll(state.selectedScope);
+        const isCol = scopeIsCollection(state.selectedScope);
+        const isUncat = scopeIsUncategorized(state.selectedScope);
+        const scopeLabel = isAll
+            ? t('list.scopeAll')
+            : isCol
+              ? getCollectionDisplayName(state.selectedScope.id, state.collections)
+              : isUncat
+                ? t('sidebar.uncategorized')
+                : t('list.scopeCurrent');
+        scopeBtn.classList.toggle('active', !scopeIsAddress(state.selectedScope));
+        scopeBtn.title = t('list.chooseScope');
+        scopeBtn.innerHTML = `${iconSvg(isCol || isUncat ? 'folder' : 'inbox', 'icon-sm')}<span>${escapeHtml(scopeLabel)}</span>${iconSvg('chevron-down', 'icon-sm')}`;
+    }
+
+    if (filtersBarEl) {
+        const tabs = [
+            ['all', t('list.filterAll'), res.scopeTotal ?? 0],
+            ['codes', t('list.filterOtp'), res.codesTotal ?? 0],
+            ['unread', t('list.filterUnread'), res.unreadTotal ?? 0],
+            ['pinned', t('list.filterPinned'), res.pinnedTotal ?? 0],
+            ['spam', t('list.filterSpam'), res.spamTotal ?? 0],
+        ];
+        filtersBarEl.innerHTML = tabs
+            .map(
+                ([key, label, cnt]) => `
+                    <button type="button"
+                            role="tab"
+                            aria-selected="${state.filters.tab === key ? 'true' : 'false'}"
+                            data-filter-tab="${key}"
+                            class="${state.filters.tab === key ? 'active' : ''}">
+                        <span>${escapeHtml(label)}</span>
+                        <span class="filter-count">${Number(cnt) || 0}</span>
+                    </button>
+                `
+            )
             .join('');
     }
 
-    const footerEl = document.getElementById('rail-footer');
-    const storageTextEl = document.getElementById('rail-storage-text');
-    if (state.systemStatus && storageTextEl && footerEl) {
-        const s = state.systemStatus;
-        storageTextEl.textContent = t('rail.storageUsed', {
-            used: formatBytes(s.storageUsedBytes),
-            limit: formatBytes(s.storageLimitBytes),
-        });
-        const isDanger = s.storageQuotaStatus === 'critical' || s.storageQuotaStatus === 'exceeded' || Boolean(s.storageQuotaExceeded);
-        const isWarn = !isDanger && (s.storageQuotaStatus === 'warning' || Boolean(s.storageQuotaNearLimit));
-        footerEl.classList.toggle('is-danger', isDanger);
-        footerEl.classList.toggle('is-warning', isWarn);
-        if (s.storageQuotaExceeded) {
-            footerEl.title = t('rail.storageExceeded');
-        } else if (isWarn || isDanger) {
-            footerEl.title = t('rail.storageNearLimit');
-        } else {
-            footerEl.title = '';
-        }
+    if (moreFiltersBtn) {
+        const hasExtra = (state.filters.category && state.filters.category !== 'all') || state.filters.attachmentsOnly;
+        moreFiltersBtn.classList.toggle('is-active', Boolean(hasExtra));
     }
 
-    if (railScroll) railScroll.scrollTop = prevScroll;
-}
-
-export function renderListPane(state) {
-    const listScroll = document.getElementById('message-list');
-    const prevScroll = listScroll ? listScroll.scrollTop : 0;
-
-    const titleEl = document.getElementById('list-scope-title');
-    const copyScopeBtn = document.getElementById('list-copy-scope-btn');
-    const scopeTtlEl = document.getElementById('list-scope-ttl');
-
-    if (state.selectedScope === 'all' || state.selectedScope === 'spam') {
-        if (titleEl) {
-            titleEl.textContent = state.selectedScope === 'spam' ? t('rail.spamFolder') : t('rail.allInbox');
-            titleEl.classList.remove('is-mono');
-        }
-        if (copyScopeBtn) copyScopeBtn.hidden = true;
-        if (scopeTtlEl) scopeTtlEl.hidden = true;
-    } else {
-        const addr = state.addresses.find((a) => a.id === state.selectedScope);
-        if (titleEl) {
-            titleEl.textContent = addr ? addr.fullAddress : t('rail.allInbox');
-            titleEl.classList.add('is-mono');
-        }
-        if (copyScopeBtn) {
-            copyScopeBtn.hidden = !addr;
-            copyScopeBtn.dataset.copyAddress = addr ? addr.fullAddress : '';
-        }
-        if (scopeTtlEl) {
-            scopeTtlEl.hidden = !addr;
-            scopeTtlEl.textContent = addr ? formatAddressTtlLabel(addr) : '';
-        }
+    if (sortBtn) {
+        const sortLabel = t(state.filters.sort === 'asc' ? 'list.sortAsc' : 'list.sortDesc');
+        sortBtn.title = sortLabel;
+        sortBtn.setAttribute('aria-label', sortLabel);
     }
 
-    const catSelect = document.getElementById('filter-category-select');
-    if (catSelect) catSelect.value = state.filters.category || 'all';
-    document.getElementById('filter-unread-btn')?.classList.toggle('is-active', state.filters.unreadOnly);
-    document.getElementById('filter-pinned-btn')?.classList.toggle('is-active', state.filters.pinnedOnly);
-    document.getElementById('filter-files-btn')?.classList.toggle('is-active', state.filters.attachmentsOnly);
+    updatePreviewToggleUi(state);
 
-    const res = state.messagesResult;
-    const otpStrip = document.getElementById('otp-strip');
-    const latestOtp = res.latestOtp;
-    const isDesktop = !window.matchMedia('(max-width: 900px)').matches;
-    const redundantWithOpenReader =
-        latestOtp && isDesktop && state.selectedMessageId === latestOtp.messageId;
-    const dismissed = latestOtp && state.dismissedOtpMessageId === latestOtp.messageId;
+    if (!listEl) return;
+    const prevScroll = listEl.scrollTop;
+    const showRecipientInCard = !scopeIsAddress(state.selectedScope);
 
-    if (otpStrip) {
-        if (latestOtp && !redundantWithOpenReader && !dismissed) {
-            otpStrip.hidden = false;
-            document.getElementById('otp-strip-code').textContent = latestOtp.otpCode;
-            document.getElementById('otp-strip-label').textContent = `${latestOtp.senderName || latestOtp.envelopeRecipient} → ${latestOtp.envelopeRecipient}`;
-            document.getElementById('otp-strip-open-btn').dataset.selectMessage = String(latestOtp.messageId);
-            document.getElementById('otp-strip-copy-btn').dataset.inlineOtp = latestOtp.otpCode;
-            document.getElementById('otp-strip-dismiss-btn').dataset.otpMsgId = String(latestOtp.messageId);
-        } else {
-            otpStrip.hidden = true;
-        }
-    }
+    if (!res.items || res.items.length === 0) {
+        const hasFilters =
+            state.filters.search.trim() !== '' ||
+            state.filters.tab !== 'all' ||
+            state.filters.category !== 'all' ||
+            state.filters.attachmentsOnly;
 
-    if (listScroll) {
-        if (res.items.length === 0) {
-            listScroll.innerHTML = `
-                <div class="empty-state">
-                    ${iconSvg('inbox', 'icon-lg')}
-                    <p class="empty-state-title">${escapeHtml(t('list.emptyTitle'))}</p>
-                    <p class="empty-state-desc">${escapeHtml(t('list.emptyDesc'))}</p>
-                    <button type="button" class="btn btn-secondary btn-sm" id="reset-filters-btn">${escapeHtml(t('list.resetFilters'))}</button>
+        listEl.innerHTML = hasFilters
+            ? `
+                <div class="empty">
+                    ${iconSvg('inbox')}
+                    <strong>${escapeHtml(t('list.filterEmptyTitle'))}</strong>
+                    <span>${escapeHtml(t('list.filterEmptyDesc'))}</span>
+                    <button type="button" class="outline btn-sm" id="reset-filters-btn">${escapeHtml(t('list.resetFilters'))}</button>
+                </div>
+            `
+            : `
+                <div class="empty">
+                    ${iconSvg('inbox')}
+                    <strong>${escapeHtml(t('list.waitingEmptyTitle'))}</strong>
+                    <span>${escapeHtml(t('list.waitingEmptyDesc'))}</span>
                 </div>
             `;
-        } else {
-            listScroll.innerHTML = res.items
-                .map((msg) => {
-                    const isSelected = state.selectedMessageId === msg.id;
-                    const senderDisplay = msg.senderName || msg.senderAddress || '(unknown)';
-                    return `
-                        <div class="msg-row ${!msg.isRead ? 'is-unread' : ''} ${isSelected ? 'is-selected' : ''}"
-                             role="button" tabindex="0" data-select-message="${msg.id}">
-                            <div class="msg-row-top">
-                                <span class="msg-sender">${escapeHtml(senderDisplay)}</span>
-                                <span class="msg-time" title="${escapeHtml(formatLocalDateTime(msg.receivedAtUtc))}">${escapeHtml(formatRelativeTime(msg.receivedAtUtc))}</span>
-                            </div>
-                            <div class="msg-subject">${escapeHtml(msg.subject || '(no subject)')}</div>
-                            <div class="msg-snippet">${escapeHtml(msg.snippet)}</div>
-                            <div class="msg-meta-row">
-                                <div class="msg-meta-left">
-                                    ${
-                                        state.selectedScope === 'all' || state.selectedScope === 'spam'
-                                            ? `<span class="msg-recipient-tag">${escapeHtml(msg.envelopeRecipient)}</span><span>${escapeHtml(t('categories.' + msg.category))}</span>`
-                                            : `<span>${escapeHtml(t('categories.' + msg.category))}</span>`
-                                    }
-                                </div>
-                                <div class="msg-meta-icons">
-                                    ${
-                                        msg.otpCode
-                                            ? `<button type="button" class="inline-otp-copy" data-inline-otp="${escapeHtml(msg.otpCode)}" title="${escapeHtml(t('list.otpCopyShort', { code: msg.otpCode }))}">${iconSvg('key-round', 'icon-sm')}<span>${escapeHtml(msg.otpCode)}</span></button>`
-                                            : ''
-                                    }
-                                    ${
-                                        msg.hasAttachments
-                                            ? `<span>${iconSvg('paperclip', 'icon-sm')} ${msg.attachmentCount}</span>`
-                                            : ''
-                                    }
-                                    ${
-                                        msg.isPinned
-                                            ? `<span style="color: var(--accent-ink)">${iconSvg('pin', 'icon-sm')}</span>`
-                                            : ''
-                                    }
-                                </div>
-                            </div>
-                        </div>
-                    `;
-                })
-                .join('');
-        }
-        listScroll.scrollTop = prevScroll;
+        listEl.scrollTop = 0;
+        return;
     }
 
-    const pagInfo = document.getElementById('list-pagination-info');
-    if (pagInfo) {
-        pagInfo.textContent = t('common.pageInfo', {
-            page: res.page,
-            totalPages: res.totalPages,
-            total: res.total,
-        });
-    }
-    const prevBtn = document.getElementById('page-prev-btn');
-    const nextBtn = document.getElementById('page-next-btn');
-    if (prevBtn) prevBtn.disabled = res.page <= 1;
-    if (nextBtn) nextBtn.disabled = res.page >= res.totalPages;
+    let lastDay = '';
+    const cardsHtml = res.items
+        .map((msg) => {
+            const day = getDayGroupLabel(msg.receivedAtUtc);
+            const dayHeading = day && day !== lastDay ? `<div class="day">${escapeHtml(day)}</div>` : '';
+            lastDay = day;
+
+            const isSelected = state.selectedMessageId === msg.id;
+            const senderDisplay = msg.senderName || msg.senderAddress || '(unknown)';
+            const senderDomain = getSenderDomain(msg.senderAddress) || msg.senderAddress || '';
+            const initials = getSenderInitials(msg.senderName, msg.senderAddress);
+            const timeLabel = formatRelativeTime(msg.receivedAtUtc);
+            const snippetPrefix = showRecipientInCard
+                ? `<span class="rcpt-inline">${escapeHtml(msg.envelopeRecipient)}</span> · `
+                : '';
+
+            return `
+                ${dayHeading}
+                <article tabindex="0"
+                         role="button"
+                         aria-label="${escapeHtml(t('list.openMessage', { sender: senderDisplay }))}"
+                         aria-pressed="${isSelected ? 'true' : 'false'}"
+                         class="mail ${!msg.isRead ? 'unread' : ''} ${isSelected ? 'selected' : ''}"
+                         data-select-message="${msg.id}">
+                    <div class="avatar" aria-hidden="true">${escapeHtml(initials)}</div>
+                    <div class="mail-content">
+                        <div class="sender">
+                            <div class="sendertext">
+                                <div class="sendername" title="${escapeHtml(senderDisplay)}">${escapeHtml(senderDisplay)}</div>
+                                <div class="senderdomain">${escapeHtml(senderDomain)}</div>
+                            </div>
+                        </div>
+                        <div class="subjectbox">
+                            <div class="subjectline">
+                                <div class="subject" title="${escapeHtml(msg.subject || '(no subject)')}">${escapeHtml(msg.subject || '(no subject)')}</div>
+                                ${
+                                    msg.hasAttachments || msg.isSpam
+                                        ? `<span class="mail-badges-inline">
+                                            ${msg.hasAttachments ? `<span title="${msg.attachmentCount}">${iconSvg('paperclip', 'icon-sm')}${msg.attachmentCount}</span>` : ''}
+                                            ${msg.isSpam ? `<span style="color:var(--danger)" title="Spam">${iconSvg('shield-alert', 'icon-sm')}</span>` : ''}
+                                          </span>`
+                                        : ''
+                                }
+                            </div>
+                            <div class="preview">${snippetPrefix}${escapeHtml(msg.snippet || '')}</div>
+                        </div>
+                    </div>
+                    <div class="mail-meta">
+                        ${
+                            msg.otpCode
+                                ? `<button type="button" class="code mono" data-inline-otp="${escapeHtml(msg.otpCode)}" title="${escapeHtml(t('list.otpCopyShort', { code: msg.otpCode }))}">
+                                    <span>${escapeHtml(msg.otpCode)}</span>
+                                    ${iconSvg('copy', 'icon-sm')}
+                                  </button>`
+                                : '<span class="no-code"></span>'
+                        }
+                        <div class="time" title="${escapeHtml(formatLocalDateTime(msg.receivedAtUtc))}">${escapeHtml(timeLabel)}</div>
+                        <div class="row-actions">
+                            <button type="button" class="pin-btn ${msg.isPinned ? 'pinned' : ''}" data-pin-msg="${msg.id}" title="${escapeHtml(t(msg.isPinned ? 'reader.unpin' : 'reader.pin'))}" aria-label="${escapeHtml(t(msg.isPinned ? 'reader.unpin' : 'reader.pin'))}">
+                                ${iconSvg('pin', 'icon-sm')}
+                            </button>
+                            <button type="button" data-msg-more="${msg.id}" title="${escapeHtml(t('reader.moreActions'))}" aria-label="${escapeHtml(t('reader.moreActions'))}" aria-expanded="false">
+                                ${iconSvg('ellipsis', 'icon-sm')}
+                            </button>
+                        </div>
+                    </div>
+                </article>
+            `;
+        })
+        .join('');
+
+    const paginationHtml =
+        res.totalPages > 1
+            ? `
+                <div class="list-pagination">
+                    <span>${escapeHtml(t('common.pageInfo', { page: res.page, totalPages: res.totalPages, total: res.total }))}</span>
+                    <div class="pagination-controls">
+                        <button type="button" class="outline btn-sm" id="page-prev-btn" ${res.page <= 1 ? 'disabled' : ''}>${escapeHtml(t('common.prev'))}</button>
+                        <button type="button" class="outline btn-sm" id="page-next-btn" ${res.page >= res.totalPages ? 'disabled' : ''}>${escapeHtml(t('common.next'))}</button>
+                    </div>
+                </div>
+            `
+            : '';
+
+    listEl.innerHTML = cardsHtml + paginationHtml;
+    listEl.scrollTop = prevScroll;
+}
+
+export function updatePreviewToggleUi(state) {
+    const btn = document.getElementById('togglePreviewBtn');
+    if (!btn) return;
+    const isOpen = state.selectedMessageId !== null && state.selectedMessageDetail !== null;
+    const tip = t(isOpen ? 'list.closeReader' : 'list.reopenLast');
+    btn.setAttribute('aria-pressed', isOpen ? 'true' : 'false');
+    btn.title = tip;
+    btn.setAttribute('aria-label', tip);
 }
 
 const NAMED_CSS_COLORS = {
@@ -751,104 +1076,111 @@ const NAMED_CSS_COLORS = {
 };
 
 function parseCssColor(raw) {
-    if (!raw) return null;
-    const s = String(raw).trim().toLowerCase();
-    if (NAMED_CSS_COLORS[s]) return NAMED_CSS_COLORS[s];
+    if (!raw || typeof raw !== 'string') return null;
+    const val = raw.trim().toLowerCase();
+    if (NAMED_CSS_COLORS[val]) return NAMED_CSS_COLORS[val];
 
-    if (s.startsWith('#')) {
-        const hex = s.slice(1);
-        if (hex.length === 3 || hex.length === 4) {
-            const r = parseInt(hex[0] + hex[0], 16);
-            const g = parseInt(hex[1] + hex[1], 16);
-            const b = parseInt(hex[2] + hex[2], 16);
-            const a = hex.length === 4 ? parseInt(hex[3] + hex[3], 16) / 255 : 1;
-            return Number.isNaN(r) ? null : [r, g, b, a];
+    const hex = val.match(/^#([0-9a-f]{3,8})$/i);
+    if (hex) {
+        const h = hex[1];
+        if (h.length === 3 || h.length === 4) {
+            const r = parseInt(h[0] + h[0], 16);
+            const g = parseInt(h[1] + h[1], 16);
+            const b = parseInt(h[2] + h[2], 16);
+            const a = h.length === 4 ? parseInt(h[3] + h[3], 16) / 255 : 1;
+            return [r, g, b, a];
         }
-        if (hex.length === 6 || hex.length === 8) {
-            const r = parseInt(hex.slice(0, 2), 16);
-            const g = parseInt(hex.slice(2, 4), 16);
-            const b = parseInt(hex.slice(4, 6), 16);
-            const a = hex.length === 8 ? parseInt(hex.slice(6, 8), 16) / 255 : 1;
-            return Number.isNaN(r) ? null : [r, g, b, a];
+        if (h.length === 6 || h.length === 8) {
+            const r = parseInt(h.slice(0, 2), 16);
+            const g = parseInt(h.slice(2, 4), 16);
+            const b = parseInt(h.slice(4, 6), 16);
+            const a = h.length === 8 ? parseInt(h.slice(6, 8), 16) / 255 : 1;
+            return [r, g, b, a];
         }
-        return null;
     }
 
-    const m = s.match(/^rgba?\(\s*([0-9]{1,3})\s*,\s*([0-9]{1,3})\s*,\s*([0-9]{1,3})(?:\s*,\s*([0-9.]+))?\s*\)$/);
-    if (m) {
+    const rgb = val.match(/^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*[,/]\s*([\d.]+))?\s*\)$/);
+    if (rgb) {
         return [
-            Math.min(255, Number(m[1])),
-            Math.min(255, Number(m[2])),
-            Math.min(255, Number(m[3])),
-            m[4] !== undefined ? Math.min(1, Math.max(0, Number(m[4]))) : 1,
+            Math.min(255, Math.max(0, Number(rgb[1]))),
+            Math.min(255, Math.max(0, Number(rgb[2]))),
+            Math.min(255, Math.max(0, Number(rgb[3]))),
+            rgb[4] !== undefined ? Math.min(1, Math.max(0, Number(rgb[4]))) : 1,
         ];
     }
+
     return null;
 }
 
 function relativeLuminance(r, g, b) {
-    const norm = [r, g, b].map((v) => {
-        const c = v / 255;
-        return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
-    });
-    return 0.2126 * norm[0] + 0.7152 * norm[1] + 0.0722 * norm[2];
+    const channel = (c) => {
+        const v = c / 255;
+        return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+    };
+    return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
 }
 
 function rgbToHsl(r, g, b) {
-    const rn = r / 255;
-    const gn = g / 255;
-    const bn = b / 255;
-    const max = Math.max(rn, gn, bn);
-    const min = Math.min(rn, gn, bn);
-    const d = max - min;
+    r /= 255;
+    g /= 255;
+    b /= 255;
+    const max = Math.max(r, g, b);
+    const min = Math.min(r, g, b);
     let h = 0;
+    let s = 0;
     const l = (max + min) / 2;
-    const s = d === 0 ? 0 : d / (1 - Math.abs(2 * l - 1));
-    if (d !== 0) {
-        if (max === rn) h = ((gn - bn) / d + (gn < bn ? 6 : 0)) * 60;
-        else if (max === gn) h = ((bn - rn) / d + 2) * 60;
-        else h = ((rn - gn) / d + 4) * 60;
+    if (max !== min) {
+        const d = max - min;
+        s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+        if (max === r) h = (g - b) / d + (g < b ? 6 : 0);
+        else if (max === g) h = (b - r) / d + 2;
+        else h = (r - g) / d + 4;
+        h /= 6;
     }
     return { h, s, l };
 }
 
 function hslToCssRgb(h, s, l) {
-    const c = (1 - Math.abs(2 * l - 1)) * s;
-    const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
-    const m = l - c / 2;
-    let rn = 0;
-    let gn = 0;
-    let bn = 0;
-    if (h < 60) [rn, gn, bn] = [c, x, 0];
-    else if (h < 120) [rn, gn, bn] = [x, c, 0];
-    else if (h < 180) [rn, gn, bn] = [0, c, x];
-    else if (h < 240) [rn, gn, bn] = [0, x, c];
-    else if (h < 300) [rn, gn, bn] = [x, 0, c];
-    else [rn, gn, bn] = [c, 0, x];
-    const r = Math.round((rn + m) * 255);
-    const g = Math.round((gn + m) * 255);
-    const b = Math.round((bn + m) * 255);
-    return `rgb(${r}, ${g}, ${b})`;
+    let r;
+    let g;
+    let b;
+    if (s === 0) {
+        r = g = b = l;
+    } else {
+        const hue2rgb = (p, q, tVal) => {
+            let t2 = tVal;
+            if (t2 < 0) t2 += 1;
+            if (t2 > 1) t2 -= 1;
+            if (t2 < 1 / 6) return p + (q - p) * 6 * t2;
+            if (t2 < 1 / 2) return q;
+            if (t2 < 2 / 3) return p + (q - p) * (2 / 3 - t2) * 6;
+            return p;
+        };
+        const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+        const p = 2 * l - q;
+        r = hue2rgb(p, q, h + 1 / 3);
+        g = hue2rgb(p, q, h);
+        b = hue2rgb(p, q, h - 1 / 3);
+    }
+    return `rgb(${Math.round(r * 255)}, ${Math.round(g * 255)}, ${Math.round(b * 255)})`;
 }
 
 function parsePixelLength(raw) {
     if (!raw) return null;
-    const m = String(raw).trim().match(/^(\d+(?:\.\d+)?)\s*(?:px)?$/i);
+    const m = String(raw).trim().match(/^(\d+(?:\.\d+)?)(?:px)?$/i);
     return m ? Number(m[1]) : null;
 }
 
 function isTrackingPixelImg(img) {
-    const styleDisplay = (img.style?.display || '').toLowerCase();
-    const styleVis = (img.style?.visibility || '').toLowerCase();
-    if (styleDisplay === 'none' || styleVis === 'hidden') return true;
-    const w = parsePixelLength(img.getAttribute('width')) ?? parsePixelLength(img.style?.width);
-    const h = parsePixelLength(img.getAttribute('height')) ?? parsePixelLength(img.style?.height);
-    if (w !== null && h !== null && w <= 3 && h <= 3) return true;
-    if ((w !== null && w <= 1 && h === null) || (h !== null && h <= 1 && w === null)) {
-        const alt = (img.getAttribute('alt') || '').trim();
-        return alt === '';
-    }
-    return false;
+    const wAttr = parsePixelLength(img.getAttribute('width'));
+    const hAttr = parsePixelLength(img.getAttribute('height'));
+    const wStyle = parsePixelLength(img.style?.width);
+    const hStyle = parsePixelLength(img.style?.height);
+    const w = wStyle ?? wAttr;
+    const h = hStyle ?? hAttr;
+    if (w !== null && h !== null && w <= 2 && h <= 2) return true;
+    const alt = (img.getAttribute('alt') || '').trim();
+    return alt === '' && w !== null && w <= 2;
 }
 
 export function adaptHtmlForDarkTheme(htmlBody, options = {}) {
@@ -863,7 +1195,6 @@ export function adaptHtmlForDarkTheme(htmlBody, options = {}) {
     const bgLumMap = new WeakMap();
     const DARK_BASE_LUM = 0.012;
 
-    // 1. Replace blocked external images cleanly and suppress 1x1 tracking pixels
     for (const img of Array.from(doc.body.querySelectorAll('img'))) {
         const src = (img.getAttribute('src') || '').trim();
         if (src && src.toLowerCase().startsWith('data:')) {
@@ -884,7 +1215,6 @@ export function adaptHtmlForDarkTheme(htmlBody, options = {}) {
         img.replaceWith(ph);
     }
 
-    // 2. Clean Reader mode: normalize messy Word/newsletter styling while keeping structural semantics
     if (cleanMode) {
         const stripAttrs = ['style', 'bgcolor', 'color', 'align', 'valign', 'width', 'height', 'cellpadding', 'cellspacing', 'border', 'face', 'size'];
         for (const el of Array.from(doc.body.querySelectorAll('*'))) {
@@ -894,7 +1224,6 @@ export function adaptHtmlForDarkTheme(htmlBody, options = {}) {
         }
     }
 
-    // 3. Wrap top-level wide data tables in horizontal scroll containers without breaking outer layout
     for (const table of Array.from(doc.body.querySelectorAll('table'))) {
         if (table.parentElement && table.parentElement.closest('table')) {
             continue;
@@ -951,11 +1280,11 @@ export function adaptHtmlForDarkTheme(htmlBody, options = {}) {
                     const { s } = rgbToHsl(r, g, b);
                     if (lum >= 0.62) {
                         const hasBoxFeel = Boolean(el.style.border || el.style.borderWidth || el.style.padding || el.style.paddingTop);
-                        el.style.backgroundColor = hasBoxFeel ? '#1a1d23' : 'transparent';
-                        currentBgLum = hasBoxFeel ? 0.016 : DARK_BASE_LUM;
+                        el.style.backgroundColor = hasBoxFeel ? '#242729' : 'transparent';
+                        currentBgLum = hasBoxFeel ? 0.019 : DARK_BASE_LUM;
                     } else if (lum >= 0.25 && s < 0.14) {
-                        el.style.backgroundColor = '#21252d';
-                        currentBgLum = 0.022;
+                        el.style.backgroundColor = '#1e2123';
+                        currentBgLum = 0.015;
                     } else {
                         currentBgLum = lum;
                     }
@@ -973,12 +1302,12 @@ export function adaptHtmlForDarkTheme(htmlBody, options = {}) {
                 const { h, s, l } = rgbToHsl(r, g, b);
                 if (currentBgLum < 0.35 && fgLum < 0.42) {
                     if (s < 0.16) {
-                        el.style.color = fgLum < 0.12 ? '#e6e9ef' : '#c5cbd5';
+                        el.style.color = fgLum < 0.12 ? '#E3E6E4' : '#C7CCCA';
                     } else {
-                        el.style.color = hslToCssRgb(h, Math.max(0.45, Math.min(0.85, s)), Math.max(l, 0.66));
+                        el.style.color = hslToCssRgb(h, Math.max(0.45, Math.min(0.85, s)), Math.max(l, 0.68));
                     }
                 } else if (currentBgLum >= 0.45 && fgLum > 0.35) {
-                    el.style.color = '#111827';
+                    el.style.color = '#202522';
                 }
             }
         }
@@ -990,7 +1319,7 @@ export function adaptHtmlForDarkTheme(htmlBody, options = {}) {
             if (parsed && parsed[3] >= 0.1) {
                 const lum = relativeLuminance(parsed[0], parsed[1], parsed[2]);
                 if (lum > 0.72 || lum < 0.08) {
-                    el.style[prop] = '#2a2f3a';
+                    el.style[prop] = '#34383B';
                 }
             }
         }
@@ -999,20 +1328,81 @@ export function adaptHtmlForDarkTheme(htmlBody, options = {}) {
     return doc.body.innerHTML;
 }
 
+export function extractSafeMessageLinks(msg, hydratedHtml = null) {
+    const found = [];
+    const seenUrls = new Set();
+
+    const pushCandidate = (rawUrl, label = '') => {
+        if (!rawUrl || typeof rawUrl !== 'string') return;
+        let parsed;
+        try {
+            parsed = new URL(rawUrl.trim());
+        } catch {
+            return;
+        }
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+            return;
+        }
+        const href = parsed.toString();
+        if (seenUrls.has(href)) return;
+        seenUrls.add(href);
+
+        const cleanLabel = String(label || '').trim() || parsed.hostname + parsed.pathname;
+        let suspiciousMismatch = false;
+        const labelDomainMatch = cleanLabel.match(/^https?:\/\/([^/\s]+)/i);
+        if (labelDomainMatch && labelDomainMatch[1].toLowerCase() !== parsed.hostname.toLowerCase()) {
+            suspiciousMismatch = true;
+        }
+
+        found.push({
+            href,
+            label: cleanLabel.slice(0, 120),
+            host: parsed.hostname,
+            isInsecureHttp: parsed.protocol === 'http:',
+            isPunycode: parsed.hostname.startsWith('xn--') || parsed.hostname.includes('.xn--'),
+            suspiciousMismatch,
+        });
+    };
+
+    const htmlSrc = hydratedHtml || msg?.htmlSanitized || '';
+    if (htmlSrc) {
+        try {
+            const doc = new DOMParser().parseFromString(htmlSrc, 'text/html');
+            for (const a of Array.from(doc.querySelectorAll('a[href]'))) {
+                if (found.length >= 12) break;
+                pushCandidate(a.getAttribute('href') || '', a.textContent || '');
+            }
+        } catch {
+            // Ignore malformed snippet parsing cleanly
+        }
+    }
+
+    if (msg?.textBody && found.length < 12) {
+        const matches = String(msg.textBody).match(/https?:\/\/[^\s<>"')\]]+/gi) || [];
+        for (const raw of matches) {
+            if (found.length >= 12) break;
+            const trimmed = raw.replace(/[.,;:!?]+$/, '');
+            pushCandidate(trimmed, '');
+        }
+    }
+
+    return found;
+}
+
 export function estimateHtmlFrameHeight(htmlBody, fullWidth = false) {
-    if (!htmlBody) return 60;
+    if (!htmlBody) return 48;
     const parser = new DOMParser();
     const doc = parser.parseFromString(htmlBody, 'text/html');
 
-    const paneEl = document.querySelector('.pane-reader');
+    const paneEl = document.getElementById('reader');
     const availableW = paneEl && paneEl.clientWidth > 0 ? paneEl.clientWidth : (window.innerWidth || 1024);
-    const isMobile = window.matchMedia('(max-width: 900px)').matches;
+    const isMobile = window.matchMedia('(max-width: 760px)').matches;
     const contentW = isMobile
-        ? Math.max(260, availableW - 48)
+        ? Math.max(240, availableW - 40)
         : fullWidth
-          ? Math.max(320, availableW - 76)
-          : Math.min(736, Math.max(300, availableW - 88));
-    const charsPerLine = Math.max(26, Math.floor(contentW / 8.2));
+          ? Math.max(300, availableW - 64)
+          : Math.min(720, Math.max(280, availableW - 76));
+    const charsPerLine = Math.max(24, Math.floor(contentW / 8.3));
 
     let totalLines = 0;
     let blockSpacing = 0;
@@ -1049,7 +1439,7 @@ export function estimateHtmlFrameHeight(htmlBody, fullWidth = false) {
                 const wAttr = Number(node.getAttribute('width') || 0);
                 const hAttr = Number(node.getAttribute('height') || 0);
                 if (wAttr > 2 || hAttr > 2 || (!wAttr && !hAttr)) {
-                    imgHeight += hAttr > 2 ? Math.min(360, hAttr) + 12 : 48;
+                    imgHeight += hAttr > 2 ? Math.min(340, hAttr) + 12 : 48;
                 }
             } else if ((node.getAttribute('alt') || '').trim() !== '') {
                 lineChars += (node.getAttribute('alt') || '').trim().length + 1;
@@ -1064,27 +1454,20 @@ export function estimateHtmlFrameHeight(htmlBody, fullWidth = false) {
         }
         if (isBlock) {
             flushLine();
-            if (tag === 'TABLE') {
-                blockSpacing += 46;
-            } else if (tag === 'P' || tag.startsWith('H') || tag === 'BLOCKQUOTE' || tag === 'PRE') {
-                blockSpacing += 12;
-            } else if (tag === 'TR') {
-                blockSpacing += 16;
-            } else if (tag === 'HR') {
-                blockSpacing += 8;
-            }
+            if (tag === 'TABLE') blockSpacing += 44;
+            else if (tag === 'P' || tag.startsWith('H') || tag === 'BLOCKQUOTE' || tag === 'PRE') blockSpacing += 12;
+            else if (tag === 'TR') blockSpacing += 14;
+            else if (tag === 'HR') blockSpacing += 8;
         }
     };
 
     walk(doc.body);
     flushLine();
 
-    if (totalLines === 0 && imgHeight === 0) {
-        totalLines = 1;
-    }
+    if (totalLines === 0 && imgHeight === 0) totalLines = 1;
 
-    const rawEstimate = Math.round(totalLines * 24 + blockSpacing + imgHeight + 22);
-    const maxViewportCap = Math.max(300, Math.round((window.innerHeight || 900) * 0.66));
+    const rawEstimate = Math.round(totalLines * 24 + blockSpacing + imgHeight + 18);
+    const maxViewportCap = Math.max(280, Math.round((window.innerHeight || 900) * 0.65));
     return Math.min(maxViewportCap, Math.max(48, rawEstimate));
 }
 
@@ -1109,17 +1492,17 @@ export function buildSandboxedSrcdoc(htmlBody, resolvedTheme, { originalLook = f
         adaptColors: useDarkAdapted,
     });
     const scaleFactor = Number(normalizeUiScale(uiScale ?? fontSize ?? '100')) / 100;
-    const bgCol = useDarkAdapted ? '#14161a' : '#ffffff';
-    const fgCol = useDarkAdapted ? '#e6e9ef' : '#111827';
-    const linkCol = useDarkAdapted ? '#2dd4bf' : '#0f766e';
-    const codeBg = useDarkAdapted ? '#1a1d23' : '#eef1f5';
-    const codeFg = useDarkAdapted ? '#f3f4f6' : '#0f172a';
-    const borderCol = useDarkAdapted ? '#2d333f' : '#d0d7e2';
-    const quoteCol = useDarkAdapted ? '#c5cbd5' : '#3f4a5a';
-    const mutCol = useDarkAdapted ? '#9ba4b4' : '#525d6d';
-    const pad = !useDarkAdapted && resolvedTheme === 'dark' ? '16px' : (cleanMode ? '6px 4px' : '2px 0');
-    const bodyFontSize = effectiveOriginal ? '15px' : `${(16 * scaleFactor).toFixed(2)}px`;
-    const bodyLineHeight = cleanMode ? '1.68' : '1.6';
+    const bgCol = useDarkAdapted ? '#17191B' : '#ffffff';
+    const fgCol = useDarkAdapted ? '#E3E6E4' : '#202522';
+    const linkCol = useDarkAdapted ? '#C4E86B' : '#456619';
+    const codeBg = useDarkAdapted ? '#242729' : '#e8ebe7';
+    const codeFg = useDarkAdapted ? '#E3E6E4' : '#202522';
+    const borderCol = useDarkAdapted ? '#34383B' : '#cbd1cb';
+    const quoteCol = useDarkAdapted ? '#C7CCCA' : '#434b46';
+    const mutCol = useDarkAdapted ? '#969D9F' : '#606963';
+    const pad = !useDarkAdapted && resolvedTheme === 'dark' ? '14px' : (cleanMode ? '6px 4px' : '4px 6px');
+    const bodyFontSize = effectiveOriginal ? '15px' : `${(15.5 * scaleFactor).toFixed(2)}px`;
+    const bodyLineHeight = cleanMode ? '1.7' : '1.62';
     const cleanCss = cleanMode
         ? `body { max-width: 66ch; } h1,h2,h3 { line-height: 1.3; margin-top: 1.1em; }`
         : '';
@@ -1131,7 +1514,7 @@ export function buildSandboxedSrcdoc(htmlBody, resolvedTheme, { originalLook = f
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';">
 <style>
   html, body { margin: 0; padding: 0; background: ${bgCol}; color: ${fgCol}; }
-  body { padding: ${pad}; font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: ${bodyFontSize}; line-height: ${bodyLineHeight}; max-width: 100%; overflow-wrap: anywhere; word-break: break-word; box-sizing: border-box; }
+  body { padding: ${pad}; font-family: Inter, system-ui, -apple-system, "Segoe UI", sans-serif; font-size: ${bodyFontSize}; line-height: ${bodyLineHeight}; max-width: 100%; overflow-wrap: anywhere; word-break: break-word; box-sizing: border-box; }
   p:first-child { margin-top: 0; }
   p:last-child { margin-bottom: 0; }
   a { color: ${linkCol}; overflow-wrap: anywhere; }
@@ -1141,7 +1524,7 @@ export function buildSandboxedSrcdoc(htmlBody, resolvedTheme, { originalLook = f
   table.mail-data-table { width: max-content; min-width: 100%; border-collapse: collapse; }
   table.mail-data-table th, table.mail-data-table td { border: 1px solid ${borderCol}; padding: 6px 10px; vertical-align: top; white-space: normal; word-break: normal; }
   table.mail-data-table th { background: ${codeBg}; font-weight: 600; text-align: left; }
-  .blocked-img-ph { display: inline-block; padding: 3px 8px; margin: 2px 0; border-radius: 5px; border: 1px solid ${borderCol}; background: ${codeBg}; color: ${mutCol}; font-size: 0.85em; }
+  .blocked-img-ph { display: inline-block; padding: 2px 7px; margin: 2px 0; border-radius: 5px; border: 1px solid ${borderCol}; background: ${codeBg}; color: ${mutCol}; font-size: 0.85em; }
   blockquote { margin: 10px 0; padding-left: 12px; border-left: 3px solid ${borderCol}; color: ${quoteCol}; }
   hr { border: 0; border-top: 1px solid ${borderCol}; margin: 14px 0; }
   code, pre { background: ${codeBg}; color: ${codeFg}; padding: 1px 5px; border-radius: 4px; font-size: 0.9em; }
@@ -1169,7 +1552,6 @@ export function applyReaderWidthUi(state) {
     const btn = document.getElementById('reader-width-toggle-btn');
     if (btn) {
         const isFull = mode === 'full';
-        const label = t(isFull ? 'reader.compactWidth' : 'reader.expandWidth');
         const tip = t(isFull ? 'reader.compactWidthTooltip' : 'reader.expandWidthTooltip');
         btn.classList.toggle('is-active', isFull);
         btn.setAttribute('aria-pressed', isFull ? 'true' : 'false');
@@ -1179,8 +1561,16 @@ export function applyReaderWidthUi(state) {
         if (useEl) {
             useEl.setAttribute('href', getSpriteUrl(isFull ? 'minimize-2' : 'maximize-2'));
         }
-        const spanEl = btn.querySelector('.toolbar-label-desktop');
-        if (spanEl) spanEl.textContent = label;
+    }
+
+    const expandBtn = document.getElementById('readerExpandBtn');
+    if (expandBtn) {
+        const isFs = Boolean(state.readerFullscreen);
+        const fsTip = t(isFs ? 'reader.fullscreenExit' : 'reader.fullscreenEnter');
+        expandBtn.classList.toggle('is-active', isFs);
+        expandBtn.setAttribute('aria-pressed', isFs ? 'true' : 'false');
+        expandBtn.title = fsTip;
+        expandBtn.setAttribute('aria-label', fsTip);
     }
 
     const wrap = document.getElementById('reader-iframe-wrap');
@@ -1189,9 +1579,7 @@ export function applyReaderWidthUi(state) {
             const curH = parseInt(wrap.style.height || '0', 10);
             if (curH > 0) {
                 const clamped = clampReaderHeightForViewport(curH);
-                if (clamped !== curH) {
-                    wrap.style.height = `${clamped}px`;
-                }
+                if (clamped !== curH) wrap.style.height = `${clamped}px`;
             }
         } else if (!wrap.dataset.autoHeight || wrap.style.height === wrap.dataset.autoHeight) {
             const htmlForSize = state.selectedMessageDetail?._hydratedHtml || state.selectedMessageDetail?.htmlSanitized || '';
@@ -1206,30 +1594,59 @@ export function applyReaderWidthUi(state) {
 }
 
 export function renderReaderPane(state, resolvedTheme, hydratedHtml = null) {
-    const emptyEl = document.getElementById('reader-empty');
-    const articleEl = document.getElementById('reader-article');
-    const scrollEl = document.getElementById('reader-scroll');
-    if (!emptyEl || !articleEl) return;
+    const readerEl = document.getElementById('reader');
+    const bodyEl = document.getElementById('readerBody');
+    const workspaceEl = document.getElementById('workspace');
+    if (!readerEl || !bodyEl) return;
 
     const msg = state.selectedMessageDetail;
-    if (!msg || state.selectedMessageId !== msg.id) {
-        emptyEl.hidden = false;
-        articleEl.hidden = true;
-        articleEl.innerHTML = '';
-        delete articleEl.dataset.renderKey;
-        delete articleEl.dataset.renderedMsgId;
+    const isOpen = Boolean(msg && state.selectedMessageId === msg.id);
+
+    readerEl.classList.toggle('open', isOpen);
+    readerEl.classList.toggle('is-fullscreen', isOpen && Boolean(state.readerFullscreen));
+    if (workspaceEl) {
+        workspaceEl.classList.toggle('reading', isOpen);
+        workspaceEl.classList.toggle('is-reader-fullscreen', isOpen && Boolean(state.readerFullscreen));
+    }
+    updatePreviewToggleUi(state);
+
+    if (!isOpen) {
+        bodyEl.innerHTML = '';
+        delete bodyEl.dataset.renderKey;
+        delete bodyEl.dataset.renderedMsgId;
         applyReaderWidthUi(state);
         return;
+    }
+
+    const pinBtn = document.getElementById('readerPinBtn');
+    if (pinBtn) {
+        pinBtn.classList.toggle('pinned', Boolean(msg.isPinned));
+        const pinLabel = t(msg.isPinned ? 'reader.unpin' : 'reader.pin');
+        pinBtn.title = pinLabel;
+        pinBtn.setAttribute('aria-label', pinLabel);
     }
 
     const hasHtml = Boolean(msg.htmlSanitized);
     const activeView = getActiveReaderViewMode(state, hasHtml);
     const useHtml = hasHtml && activeView !== 'plain';
     const currentScale = normalizeUiScale(state.settings.uiScale || state.settings.fontSize || '100');
+
+    const viewMenuBtn = document.getElementById('reader-view-menu-btn');
+    const viewLabelEl = document.getElementById('reader-view-label');
+    const viewMap = {
+        formatted: t('reader.viewFormatted'),
+        reader: t('reader.viewReader'),
+        plain: t('reader.viewPlain'),
+        original: t('reader.viewOriginal'),
+    };
+    if (viewMenuBtn) viewMenuBtn.classList.toggle('is-active', activeView !== 'formatted');
+    if (viewLabelEl) viewLabelEl.textContent = `${t('reader.viewMenu')}: ${viewMap[activeView] || t('reader.viewMenu')}`;
+
     const renderKey = JSON.stringify([
         msg.id,
         Boolean(msg.isPinned),
         Boolean(msg.isRead),
+        Boolean(msg.isSpam),
         activeView,
         Boolean(state.showTechDetails),
         resolvedTheme,
@@ -1239,185 +1656,155 @@ export function renderReaderPane(state, resolvedTheme, hydratedHtml = null) {
         Boolean(hydratedHtml),
     ]);
 
-    if (articleEl.dataset.renderKey === renderKey && articleEl.firstElementChild !== null && !articleEl.hidden) {
+    if (bodyEl.dataset.renderKey === renderKey && bodyEl.firstElementChild !== null) {
         applyReaderWidthUi(state);
         return;
     }
 
-    const sameMessage = Number(articleEl.dataset.renderedMsgId) === msg.id;
-    const prevScroll = sameMessage && scrollEl ? scrollEl.scrollTop : 0;
+    const sameMessage = Number(bodyEl.dataset.renderedMsgId) === msg.id;
+    const prevScroll = sameMessage ? bodyEl.scrollTop : 0;
 
-    emptyEl.hidden = true;
-    articleEl.hidden = false;
-    articleEl.dataset.renderKey = renderKey;
-    articleEl.dataset.renderedMsgId = String(msg.id);
+    bodyEl.dataset.renderKey = renderKey;
+    bodyEl.dataset.renderedMsgId = String(msg.id);
 
-    const senderDisplay = msg.senderName
-        ? `${msg.senderName} <${msg.senderAddress}>`
-        : msg.senderAddress || '(unknown)';
-
+    const senderDisplay = msg.senderName || msg.senderAddress || '(unknown)';
+    const senderAddrLine = msg.senderName && msg.senderAddress ? msg.senderAddress : '';
+    const initials = getSenderInitials(msg.senderName, msg.senderAddress);
     const headerToDiffers =
-        msg.headerTo &&
-        !msg.headerTo.toLowerCase().includes(msg.envelopeRecipient.toLowerCase());
-
+        msg.headerTo && !msg.headerTo.toLowerCase().includes(msg.envelopeRecipient.toLowerCase());
     const downloadAttachments = (msg.attachments || []).filter((a) => !a.isInline || !a.isSafeInlineImage);
-    const isFullWidth = state.settings.readerWidth === 'full';
-    const widthBtnLabel = t(isFullWidth ? 'reader.compactWidth' : 'reader.expandWidth');
-    const widthBtnTip = t(isFullWidth ? 'reader.compactWidthTooltip' : 'reader.expandWidthTooltip');
-    const activeViewLabelMap = {
-        formatted: t('reader.viewFormatted'),
-        reader: t('reader.viewReader'),
-        plain: t('reader.viewPlain'),
-        original: t('reader.viewOriginal'),
-    };
-    const viewTriggerText = activeViewLabelMap[activeView] || t('reader.viewMenu');
+    const safeLinks = extractSafeMessageLinks(msg, hydratedHtml);
 
-    articleEl.innerHTML = `
-        <div class="reader-toolbar">
-            <div class="reader-toolbar-group">
-                <button type="button" class="btn btn-secondary btn-sm ${msg.isPinned ? 'is-active' : ''}" id="reader-pin-btn" aria-label="${escapeHtml(t(msg.isPinned ? 'reader.unpin' : 'reader.pin'))}">
-                    ${iconSvg(msg.isPinned ? 'pin-off' : 'pin', 'icon-sm')}
-                    <span class="toolbar-label-primary">${escapeHtml(t(msg.isPinned ? 'reader.unpin' : 'reader.pin'))}</span>
-                </button>
-                <button type="button" class="btn btn-secondary btn-sm ${activeView !== 'formatted' ? 'is-active' : ''}" id="reader-view-menu-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="reader-view-popover" title="${escapeHtml(t('reader.viewMenu'))}">
-                    ${iconSvg(activeView === 'original' ? 'eye' : activeView === 'reader' ? 'book-open' : 'file-code', 'icon-sm')}
-                    <span class="toolbar-label-primary">${escapeHtml(t('reader.viewMenu'))}: ${escapeHtml(viewTriggerText)}</span>
-                    ${iconSvg('chevron-down', 'icon-sm')}
-                </button>
-            </div>
-            <div class="reader-toolbar-group">
-                <button type="button" class="btn btn-secondary btn-sm desktop-only ${isFullWidth ? 'is-active' : ''}" id="reader-width-toggle-btn" aria-pressed="${isFullWidth ? 'true' : 'false'}" title="${escapeHtml(widthBtnTip)}" aria-label="${escapeHtml(widthBtnTip)}">
-                    ${iconSvg(isFullWidth ? 'minimize-2' : 'maximize-2', 'icon-sm')}
-                </button>
-                <button type="button" class="btn btn-secondary btn-sm" id="reader-more-menu-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="reader-more-popover" title="${escapeHtml(t('reader.moreActions'))}" aria-label="${escapeHtml(t('reader.moreActions'))}">
-                    ${iconSvg('ellipsis', 'icon-sm')}
-                </button>
-            </div>
-        </div>
+    bodyEl.innerHTML = `
+        <div class="reader-content-shell">
+            <h2>${escapeHtml(msg.subject || '(no subject)')}</h2>
 
-        <header class="reader-header">
-            <h2 class="reader-subject">${escapeHtml(msg.subject || '(no subject)')}</h2>
-            <div class="reader-meta-grid">
-                <span class="meta-key">${escapeHtml(t('reader.from'))}</span>
-                <span class="meta-val">${escapeHtml(senderDisplay)}</span>
-
-                <span class="meta-key">${escapeHtml(t('reader.to'))}</span>
-                <span class="meta-val">
-                    <span class="meta-mono">${escapeHtml(msg.envelopeRecipient)}</span>
-                    ${headerToDiffers ? `<span class="mismatch-hint">${escapeHtml(t('reader.envelopeMismatchHint'))}</span>` : ''}
-                </span>
-
-                <span class="meta-key">${escapeHtml(t('reader.date'))}</span>
-                <span class="meta-val">
-                    <span title="${escapeHtml(msg.receivedAtUtc)}">${escapeHtml(formatLocalDateTime(msg.receivedAtUtc))}</span>
-                    <span class="category-tag">${escapeHtml(t('categories.' + msg.category))}</span>
-                </span>
-            </div>
-
-            <div class="headers-details">
-                <button type="button" class="headers-toggle" id="headers-toggle-btn" aria-expanded="${state.showTechDetails ? 'true' : 'false'}">
-                    ${iconSvg(state.showTechDetails ? 'chevron-down' : 'chevron-right', 'icon-sm')}
-                    <span>${escapeHtml(t('reader.techDetailsToggle'))}</span>
-                </button>
-                <div class="tech-panel" id="tech-panel" ${state.showTechDetails ? '' : 'hidden'}>
-                    <div class="tech-kv-grid">
-                        <span class="meta-key">${escapeHtml(t('reader.techEnvelopeRcpt'))}</span>
-                        <span class="meta-mono">${escapeHtml(msg.envelopeRecipient)}</span>
-                        <span class="meta-key">${escapeHtml(t('reader.techEnvelopeSender'))}</span>
-                        <span class="meta-mono">${escapeHtml(msg.envelopeSender || '—')}</span>
-                        <span class="meta-key">${escapeHtml(t('reader.techHeaderTo'))}</span>
-                        <span class="meta-mono">${escapeHtml(msg.headerTo || '—')}</span>
-                        ${
-                            msg.headerCc
-                                ? `<span class="meta-key">${escapeHtml(t('reader.techHeaderCc'))}</span><span class="meta-mono">${escapeHtml(msg.headerCc)}</span>`
-                                : ''
-                        }
-                        ${
-                            msg.messageIdHeader
-                                ? `<span class="meta-key">${escapeHtml(t('reader.techMessageId'))}</span><span class="meta-mono">${escapeHtml(msg.messageIdHeader)}</span>`
-                                : ''
-                        }
-                        ${
-                            msg.authResults
-                                ? `<span class="meta-key">SPF / DKIM / DMARC</span><span class="meta-mono">SPF=${escapeHtml(msg.authResults.spf || '—')} DKIM=${escapeHtml(msg.authResults.dkim || '—')} DMARC=${escapeHtml(msg.authResults.dmarc || '—')}</span>`
-                                : ''
-                        }
+            <div class="from">
+                <div class="avatar" aria-hidden="true">${escapeHtml(initials)}</div>
+                <div class="from-meta">
+                    <strong>${escapeHtml(senderDisplay)}</strong>
+                    ${senderAddrLine ? `<div class="small muted">${escapeHtml(senderAddrLine)}</div>` : ''}
+                    <div class="small muted">
+                        ${escapeHtml(t('reader.to'))}: <span class="mono">${escapeHtml(msg.envelopeRecipient)}</span>
+                        ${msg.collectionName ? ` · <span>${escapeHtml(msg.collectionName)}</span>` : ''}
+                        · <span title="${escapeHtml(formatUtcDateTime(msg.receivedAtUtc))}">${escapeHtml(formatLocalDateTime(msg.receivedAtUtc))}</span>
+                        · <span class="category-tag">${escapeHtml(t('categories.' + msg.category))}</span>
                     </div>
-                    <pre class="raw-headers-box">${escapeHtml(msg.rawHeaders)}</pre>
+                    ${headerToDiffers ? `<div class="mismatch-hint">${iconSvg('shield-alert', 'icon-sm')}<span>${escapeHtml(t('reader.envelopeMismatchHint'))}</span></div>` : ''}
                 </div>
             </div>
-        </header>
 
-        ${
-            msg.isSpam
-                ? `<div class="reader-notice is-warning">${iconSvg('shield-alert', 'icon-sm')}<span>${escapeHtml(t('reader.spamBanner', { reason: msg.spamReason || 'Spam' }))}</span></div>`
-                : ''
-        }
-
-        ${
-            useHtml && msg.hasRemoteResourcesBlocked
-                ? `<details class="reader-sandbox-details">
-                       <summary class="reader-sandbox-summary">
-                           ${iconSvg('shield-check', 'icon-sm')}
-                           <span>${escapeHtml(t('reader.sandboxCollapsedLabel'))}</span>
-                           ${iconSvg('chevron-down', 'icon-sm sandbox-chevron')}
-                       </summary>
-                       <div class="reader-sandbox-body">${escapeHtml(t('reader.remoteBlockedNotice'))}</div>
-                   </details>`
-                : ''
-        }
-
-        ${
-            msg.attachmentWarnings && msg.attachmentWarnings.length > 0
-                ? `<div class="reader-notice is-warning">${iconSvg('shield-alert', 'icon-sm')}<span>${escapeHtml(t('reader.attachmentWarningsTitle'))}: ${escapeHtml(msg.attachmentWarnings.join(' '))}</span></div>`
-                : ''
-        }
-
-        ${
-            msg.otpCode
-                ? `<div class="reader-otp-card">
-                       <div class="reader-otp-left">
-                           ${iconSvg('key-round')}
-                           <div style="min-width:0;">
-                               <div class="reader-otp-title">${escapeHtml(t('reader.otpCardTitle', { recipient: msg.envelopeRecipient }))}</div>
-                               <div class="reader-otp-value">${escapeHtml(msg.otpCode)}</div>
-                               <div class="reader-otp-context">${escapeHtml(t('reader.otpCardSource', { sender: senderDisplay, subject: msg.subject }))}</div>
-                           </div>
-                       </div>
-                       <button type="button" class="btn btn-primary btn-sm" id="reader-otp-copy-btn" data-inline-otp="${escapeHtml(msg.otpCode)}">
-                           ${iconSvg('copy', 'icon-sm')}
-                           <span>${escapeHtml(t('reader.copyCode'))}</span>
-                       </button>
-                   </div>`
-                : ''
-        }
-
-        ${
-            downloadAttachments.length > 0
-                ? `<div class="reader-attachments">
-                       ${downloadAttachments
-                           .map(
-                               (att) => `
-                           <a class="attachment-chip" href="/api/attachments/${att.id}" download="${escapeHtml(att.filename)}">
-                               ${iconSvg('download', 'icon-sm')}
-                               <span>${escapeHtml(att.filename)}</span>
-                               <span class="attachment-size">${escapeHtml(formatBytes(att.sizeBytes))}</span>
-                           </a>
-                       `
-                           )
-                           .join('')}
-                   </div>`
-                : ''
-        }
-
-        <div class="reader-body-wrap">
             ${
-                useHtml
-                    ? `<div class="reader-iframe-wrap ${activeView === 'original' ? 'is-original' : ''}" id="reader-iframe-wrap" data-raw-html-len="${String((hydratedHtml ?? msg.htmlSanitized ?? '').length)}">
-                           <iframe id="reader-iframe" class="reader-iframe" sandbox="" referrerpolicy="no-referrer" title="${escapeHtml(msg.subject)}"></iframe>
-                       </div>`
-                    : `<pre class="reader-plain">${escapeHtml(msg.textBody || t('reader.noBody'))}</pre>`
+                msg.isSpam
+                    ? `<div class="reader-notice is-warning">${iconSvg('shield-alert', 'icon-sm')}<span>${escapeHtml(t('reader.spamBanner', { reason: msg.spamReason || 'Spam' }))}</span></div>`
+                    : ''
             }
+
+            ${
+                msg.attachmentWarnings && msg.attachmentWarnings.length > 0
+                    ? `<div class="reader-notice is-warning">${iconSvg('shield-alert', 'icon-sm')}<span>${escapeHtml(t('reader.attachmentWarningsTitle'))}: ${escapeHtml(msg.attachmentWarnings.join(' '))}</span></div>`
+                    : ''
+            }
+
+            ${
+                msg.otpCode
+                    ? `<div class="reader-code">
+                           <div>
+                               <div class="small muted">${escapeHtml(t('reader.otpCardTitle', { recipient: msg.envelopeRecipient }))}</div>
+                               <strong class="mono">${escapeHtml(msg.otpCode)}</strong>
+                           </div>
+                           <div class="spacer"></div>
+                           <button type="button" class="outline" id="reader-otp-copy-btn" data-inline-otp="${escapeHtml(msg.otpCode)}">
+                               ${iconSvg('copy', 'icon-sm')}
+                               <span>${escapeHtml(t('reader.copyCode'))}</span>
+                           </button>
+                       </div>`
+                    : ''
+            }
+
+            ${
+                downloadAttachments.length > 0
+                    ? `<div class="reader-attachments">
+                           ${downloadAttachments
+                               .map(
+                                   (att) => `
+                               <a class="attachment-chip" href="/api/attachments/${att.id}" download="${escapeHtml(att.filename)}">
+                                   ${iconSvg('download', 'icon-sm')}
+                                   <span>${escapeHtml(att.filename)}</span>
+                                   <span class="attachment-size">${escapeHtml(formatBytes(att.sizeBytes))}</span>
+                               </a>
+                           `
+                               )
+                               .join('')}
+                       </div>`
+                    : ''
+            }
+
+            <div class="reader-body-wrap">
+                ${
+                    useHtml
+                        ? `<div class="reader-iframe-wrap ${activeView === 'original' ? 'is-original' : ''}" id="reader-iframe-wrap" data-raw-html-len="${String((hydratedHtml ?? msg.htmlSanitized ?? '').length)}">
+                               <iframe id="reader-iframe" class="reader-iframe" sandbox="" referrerpolicy="no-referrer" title="${escapeHtml(msg.subject)}"></iframe>
+                           </div>`
+                        : `<pre class="reader-plain">${escapeHtml(msg.textBody || t('reader.noBody'))}</pre>`
+                }
+            </div>
+
+            ${
+                safeLinks.length > 0
+                    ? `<div class="reader-links-card">
+                           <div class="reader-links-head">
+                               <span>${escapeHtml(t('reader.linksTitle'))} (${safeLinks.length})</span>
+                               <span class="small muted">${escapeHtml(t('reader.linksSafetyNote'))}</span>
+                           </div>
+                           <div class="reader-links-list">
+                               ${safeLinks
+                                   .map(
+                                       (lnk) => `
+                                   <div class="reader-link-row">
+                                       <div class="reader-link-dest">
+                                           <div class="reader-link-label">
+                                               ${escapeHtml(lnk.label)}
+                                               ${lnk.isInsecureHttp ? ` <span class="admin-badge is-warning">${escapeHtml(t('reader.linksInsecure'))}</span>` : ''}
+                                               ${lnk.isPunycode || lnk.suspiciousMismatch ? ` <span class="admin-badge is-warning">${escapeHtml(t('reader.linksPunycode'))}</span>` : ''}
+                                           </div>
+                                           <div class="reader-link-url">${escapeHtml(lnk.href)}</div>
+                                       </div>
+                                       <div class="reader-link-actions">
+                                           <button type="button" class="outline btn-sm" data-copy-link="${escapeHtml(lnk.href)}">
+                                               ${iconSvg('copy', 'icon-sm')}
+                                               <span>${escapeHtml(t('common.copy'))}</span>
+                                           </button>
+                                           <a class="reader-link-open" href="${escapeHtml(lnk.href)}" target="_blank" rel="noopener noreferrer nofollow">
+                                               <span>${escapeHtml(t('reader.linksOpen'))}</span>
+                                               ${iconSvg('external-link', 'icon-sm')}
+                                           </a>
+                                       </div>
+                                   </div>
+                               `
+                                   )
+                                   .join('')}
+                           </div>
+                       </div>`
+                    : ''
+            }
+
+            <details class="security" id="readerSecurityDetails" ${state.showTechDetails ? 'open' : ''}>
+                <summary>${iconSvg('shield-check', 'icon-sm')}<span>${escapeHtml(useHtml && msg.hasRemoteResourcesBlocked ? t('reader.sandboxCollapsedLabel') : t('reader.techDetailsToggle'))}</span></summary>
+                <p class="small muted" style="margin:0.55rem 0;">${escapeHtml(t('reader.remoteBlockedNotice'))}</p>
+                <div class="tech-kv-grid">
+                    <span class="meta-key">${escapeHtml(t('reader.techEnvelopeRcpt'))}</span>
+                    <span class="meta-mono">${escapeHtml(msg.envelopeRecipient)}</span>
+                    <span class="meta-key">${escapeHtml(t('reader.techEnvelopeSender'))}</span>
+                    <span class="meta-mono">${escapeHtml(msg.envelopeSender || '—')}</span>
+                    <span class="meta-key">${escapeHtml(t('reader.techHeaderTo'))}</span>
+                    <span class="meta-mono">${escapeHtml(msg.headerTo || '—')}</span>
+                    ${msg.headerCc ? `<span class="meta-key">${escapeHtml(t('reader.techHeaderCc'))}</span><span class="meta-mono">${escapeHtml(msg.headerCc)}</span>` : ''}
+                    ${msg.messageIdHeader ? `<span class="meta-key">${escapeHtml(t('reader.techMessageId'))}</span><span class="meta-mono">${escapeHtml(msg.messageIdHeader)}</span>` : ''}
+                    ${msg.authResults ? `<span class="meta-key">SPF / DKIM / DMARC</span><span class="meta-mono">SPF=${escapeHtml(msg.authResults.spf || '—')} DKIM=${escapeHtml(msg.authResults.dkim || '—')} DMARC=${escapeHtml(msg.authResults.dmarc || '—')}</span>` : ''}
+                </div>
+                <pre class="raw-headers-box">${escapeHtml(msg.rawHeaders)}</pre>
+            </details>
         </div>
     `;
 
@@ -1427,14 +1814,13 @@ export function renderReaderPane(state, resolvedTheme, hydratedHtml = null) {
         const iframe = document.getElementById('reader-iframe');
         if (wrap) {
             const scaleFactor = Number(currentScale) / 100;
-            const autoH = Math.round(estimateHtmlFrameHeight(htmlToRender, isFullWidth) * scaleFactor);
+            const autoH = Math.round(estimateHtmlFrameHeight(htmlToRender, state.settings.readerWidth === 'full') * scaleFactor);
             const savedHeight = getSavedReaderHeight(msg.id);
             wrap.dataset.msgId = String(msg.id);
             wrap.dataset.autoHeight = `${autoH}px`;
             wrap.dataset.programmaticStamp = String(Date.now());
             if (savedHeight) {
-                const clampedH = clampReaderHeightForViewport(savedHeight.h);
-                wrap.style.height = `${clampedH}px`;
+                wrap.style.height = `${clampReaderHeightForViewport(savedHeight.h)}px`;
                 wrap.dataset.customHeight = '1';
             } else {
                 wrap.style.height = `${autoH}px`;
@@ -1451,7 +1837,265 @@ export function renderReaderPane(state, resolvedTheme, hydratedHtml = null) {
     }
 
     applyReaderWidthUi(state);
-    if (scrollEl) {
-        scrollEl.scrollTop = sameMessage ? prevScroll : 0;
+    bodyEl.scrollTop = sameMessage ? prevScroll : 0;
+}
+
+export function renderAddressesView(container, state) {
+    if (!container) return;
+    const prevScroll = container.scrollTop;
+
+    const colFilter = state.addressViewCollectionFilter || 'all';
+    const statusFilter = state.addressViewStatusFilter || 'all';
+    const search = (state.addressViewSearch || '').trim().toLowerCase();
+
+    const filtered = state.addresses.filter((addr) => {
+        if (colFilter === 'uncategorized' && addr.collectionId !== null && addr.collectionId !== undefined) {
+            return false;
+        }
+        if (colFilter !== 'all' && colFilter !== 'uncategorized' && Number(addr.collectionId) !== Number(colFilter)) {
+            return false;
+        }
+        if (statusFilter === 'active' && !['active', 'paused'].includes(addr.effectiveState)) {
+            return false;
+        }
+        if (statusFilter === 'archive' && !['expired', 'deleted'].includes(addr.effectiveState)) {
+            return false;
+        }
+        if (search) {
+            const colName = getCollectionDisplayName(addr.collectionId, state.collections).toLowerCase();
+            if (
+                !addr.fullAddress.toLowerCase().includes(search) &&
+                !(addr.siteDomain || '').toLowerCase().includes(search) &&
+                !colName.includes(search)
+            ) {
+                return false;
+            }
+        }
+        return true;
+    });
+
+    const cols = state.collections || [];
+    const activeInputFocused = document.activeElement?.id === 'addressSearchInput';
+    const selStart = activeInputFocused ? document.activeElement.selectionStart : null;
+
+    container.innerHTML = `
+        <div class="address-heading">
+            <h1>${escapeHtml(t('nav.addresses'))}</h1>
+            <span class="muted">${escapeHtml(t('addresses.summaryTotal', { count: filtered.length }))}</span>
+            <div class="spacer"></div>
+            <button type="button" class="outline btn-sm" id="addressesNewCollectionBtn">
+                ${iconSvg('plus', 'icon-sm')}
+                <span>${escapeHtml(t('sidebar.newCollection'))}</span>
+            </button>
+        </div>
+
+        <div class="collections-strip" aria-label="${escapeHtml(t('sidebar.collections'))}">
+            <div class="collection-pill ${colFilter === 'all' ? 'is-active' : ''}">
+                <button type="button" data-addr-col-filter="all">${escapeHtml(t('addresses.allCollectionsFilter'))} (${state.addresses.length})</button>
+            </div>
+            ${cols
+                .map(
+                    (c) => `
+                <div class="collection-pill ${colFilter === String(c.id) ? 'is-active' : ''}">
+                    <button type="button" data-addr-col-filter="${c.id}">${iconSvg('folder', 'icon-sm')}<span>${escapeHtml(c.name)}</span> <span class="muted">(${c.addressCount})</span></button>
+                    <button type="button" data-rename-collection="${c.id}" title="${escapeHtml(t('sidebar.renameCollection'))}" aria-label="${escapeHtml(t('sidebar.renameCollection'))} ${escapeHtml(c.name)}">${iconSvg('edit-2', 'icon-sm')}</button>
+                    <button type="button" data-delete-collection="${c.id}" title="${escapeHtml(t('sidebar.deleteCollection'))}" aria-label="${escapeHtml(t('sidebar.deleteCollection'))} ${escapeHtml(c.name)}">${iconSvg('trash-2', 'icon-sm')}</button>
+                </div>
+            `
+                )
+                .join('')}
+            <div class="collection-pill ${colFilter === 'uncategorized' ? 'is-active' : ''}">
+                <button type="button" data-addr-col-filter="uncategorized">${escapeHtml(t('sidebar.uncategorized'))} <span class="muted">(${state.addresses.filter((a) => !a.collectionId && a.status !== 'deleted').length})</span></button>
+            </div>
+        </div>
+
+        <div class="address-filters-row">
+            <input type="search" id="addressSearchInput" class="text-input" value="${escapeHtml(state.addressViewSearch || '')}" placeholder="${escapeHtml(t('addresses.searchPlaceholder'))}" aria-label="${escapeHtml(t('addresses.searchPlaceholder'))}" autocomplete="off">
+            <select id="addressCollectionSelect" class="select-input" aria-label="${escapeHtml(t('sidebar.collections'))}">
+                <option value="all" ${colFilter === 'all' ? 'selected' : ''}>${escapeHtml(t('addresses.allCollectionsFilter'))}</option>
+                ${cols.map((c) => `<option value="${c.id}" ${colFilter === String(c.id) ? 'selected' : ''}>${escapeHtml(c.name)}</option>`).join('')}
+                <option value="uncategorized" ${colFilter === 'uncategorized' ? 'selected' : ''}>${escapeHtml(t('sidebar.uncategorized'))}</option>
+            </select>
+            <select id="addressStatusSelect" class="select-input" aria-label="${escapeHtml(t('addresses.allStatusesFilter'))}">
+                <option value="all" ${statusFilter === 'all' ? 'selected' : ''}>${escapeHtml(t('addresses.allStatusesFilter'))}</option>
+                <option value="active" ${statusFilter === 'active' ? 'selected' : ''}>${escapeHtml(t('addresses.statusActive'))}</option>
+                <option value="archive" ${statusFilter === 'archive' ? 'selected' : ''}>${escapeHtml(t('addresses.statusArchive'))}</option>
+            </select>
+        </div>
+
+        <div class="address-list">
+            ${
+                filtered.length > 0
+                    ? filtered
+                          .map((addr) => {
+                              const isSelected = addr.id === state.activeAddressId;
+                              const isDeleted = addr.status === 'deleted';
+                              const isPaused = addr.status === 'paused';
+                              const statusBadge =
+                                  addr.effectiveState === 'deleted'
+                                      ? `<span class="admin-badge is-danger">${escapeHtml(t('ttl.expired'))}</span>`
+                                      : addr.effectiveState === 'expired'
+                                        ? `<span class="admin-badge is-warning">${escapeHtml(t('ttl.expired'))}</span>`
+                                        : addr.effectiveState === 'paused'
+                                          ? `<span class="admin-badge is-muted">${escapeHtml(t('ttl.paused'))}</span>`
+                                          : '';
+                              const ttlText = addr.isPermanent
+                                  ? t('ttl.never')
+                                  : formatAddressTtlLabel(addr);
+                              return `
+                                <div class="address-card ${isSelected ? 'active' : ''}">
+                                    <div class="addrmark" aria-hidden="true">${iconSvg('mail')}</div>
+                                    <div class="address-card-main">
+                                        <div class="name">${escapeHtml(addr.fullAddress)} ${statusBadge}</div>
+                                        <div class="meta">
+                                            ${escapeHtml(ttlText)}
+                                            · ${escapeHtml(t('addresses.messagesCount', { count: addr.totalCount || 0 }))}
+                                            ${addr.unreadCount > 0 ? ` · ${escapeHtml(t('sidebar.newCount', { count: addr.unreadCount }))}` : ''}
+                                            ${addr.siteDomain ? ` · ${escapeHtml(addr.siteDomain)}` : ''}
+                                        </div>
+                                    </div>
+                                    <div class="address-card-actions">
+                                        <select class="move-folder" data-move-address-collection="${addr.id}" aria-label="${escapeHtml(t('addresses.moveCollection', { address: addr.fullAddress }))}" ${isDeleted ? 'disabled' : ''}>
+                                            <option value="none" ${addr.collectionId === null ? 'selected' : ''}>${escapeHtml(t('sidebar.uncategorized'))}</option>
+                                            ${cols.map((c) => `<option value="${c.id}" ${Number(addr.collectionId) === Number(c.id) ? 'selected' : ''}>${escapeHtml(c.name)}</option>`).join('')}
+                                        </select>
+                                        <button type="button" class="icon-btn" data-copy="${escapeHtml(addr.fullAddress)}" title="${escapeHtml(t('common.copy'))}" aria-label="${escapeHtml(t('common.copy'))} ${escapeHtml(addr.fullAddress)}">
+                                            ${iconSvg('copy', 'icon-sm')}
+                                        </button>
+                                        <button type="button" class="icon-btn" data-open-address-inbox="${addr.id}" title="${escapeHtml(t('addresses.openInbox'))}" aria-label="${escapeHtml(t('addresses.openInbox'))} ${escapeHtml(addr.fullAddress)}">
+                                            ${iconSvg('chevron-right', 'icon-sm')}
+                                        </button>
+                                        ${
+                                            !isDeleted
+                                                ? `<button type="button" class="icon-btn" data-open-ttl-modal="${addr.id}" title="${escapeHtml(t('addresses.changeTtl'))}" aria-label="${escapeHtml(t('addresses.changeTtl'))}">${iconSvg('clock', 'icon-sm')}</button>
+                                                   <button type="button" class="icon-btn" data-toggle-pause="${addr.id}" title="${escapeHtml(t(isPaused ? 'addresses.resume' : 'addresses.pause'))}" aria-label="${escapeHtml(t(isPaused ? 'addresses.resume' : 'addresses.pause'))}">${iconSvg(isPaused ? 'play' : 'pause', 'icon-sm')}</button>
+                                                   <button type="button" class="icon-btn" data-open-delete-addr="${addr.id}" title="${escapeHtml(t('addresses.deleteConfirm'))}" aria-label="${escapeHtml(t('addresses.deleteConfirm'))}" style="color:var(--danger);">${iconSvg('trash-2', 'icon-sm')}</button>`
+                                                : ''
+                                        }
+                                    </div>
+                                </div>
+                              `;
+                          })
+                          .join('')
+                    : `<div class="muted">${escapeHtml(t('addresses.noMatchingAddresses'))}</div>`
+            }
+        </div>
+    `;
+
+    container.scrollTop = prevScroll;
+    if (activeInputFocused) {
+        const nextInp = document.getElementById('addressSearchInput');
+        if (nextInp) {
+            nextInp.focus();
+            if (selStart !== null) {
+                try {
+                    nextInp.setSelectionRange(selStart, selStart);
+                } catch {
+                    // Ignore non-selectable inputs cleanly
+                }
+            }
+        }
     }
+}
+
+export function renderSettingsView(container, state) {
+    if (!container) return;
+    const curScale = normalizeUiScale(state.settings.uiScale || state.settings.fontSize || '100');
+    const ttlChoices = ['10m', '1h', '24h', '7d', 'never'];
+
+    container.innerHTML = `
+        <div class="settings-container">
+            <div class="settings-head">
+                <div>
+                    <h1>${escapeHtml(t('settings.title'))}</h1>
+                    <p class="admin-subtitle">${escapeHtml(t('settings.subtitle'))}</p>
+                </div>
+                <button type="button" class="outline btn-sm" id="settingsBackBtn">
+                    ${iconSvg('arrow-left', 'icon-sm')}
+                    <span>${escapeHtml(t('admin.backToInbox'))}</span>
+                </button>
+            </div>
+
+            <div class="settings-grid">
+                <section class="settings-card">
+                    <h2>${escapeHtml(t('settings.appearanceGroup'))}</h2>
+
+                    <div class="form-field">
+                        <span class="form-label">${escapeHtml(t('settings.language'))}</span>
+                        <div class="segmented-2">
+                            <button type="button" class="seg-btn ${state.settings.locale === 'en' ? 'is-active' : ''}" data-set-locale="en">English</button>
+                            <button type="button" class="seg-btn ${state.settings.locale === 'ru' ? 'is-active' : ''}" data-set-locale="ru">Русский</button>
+                        </div>
+                    </div>
+
+                    <div class="form-field">
+                        <span class="form-label">${escapeHtml(t('settings.theme'))}</span>
+                        <div class="segmented-3">
+                            <button type="button" class="seg-btn ${state.settings.theme === 'dark' ? 'is-active' : ''}" data-set-theme="dark">${escapeHtml(t('settings.themeDark'))}</button>
+                            <button type="button" class="seg-btn ${state.settings.theme === 'light' ? 'is-active' : ''}" data-set-theme="light">${escapeHtml(t('settings.themeLight'))}</button>
+                            <button type="button" class="seg-btn ${state.settings.theme === 'system' ? 'is-active' : ''}" data-set-theme="system">${escapeHtml(t('settings.themeSystem'))}</button>
+                        </div>
+                    </div>
+
+                    <div class="form-field">
+                        <label class="form-label" for="settingsUiScale">${escapeHtml(t('settings.interfaceScale'))}</label>
+                        <select id="settingsUiScale" class="select-input">
+                            ${['90', '100', '110', '125', '150'].map((s) => `<option value="${s}" ${curScale === s ? 'selected' : ''}>${s}%</option>`).join('')}
+                        </select>
+                    </div>
+
+                    <div class="form-field">
+                        <span class="form-label">${escapeHtml(t('settings.density'))}</span>
+                        <div class="segmented-2">
+                            <button type="button" class="seg-btn ${(state.settings.density || 'comfortable') === 'compact' ? 'is-active' : ''}" data-set-density="compact">${escapeHtml(t('settings.densityCompact'))}</button>
+                            <button type="button" class="seg-btn ${(state.settings.density || 'comfortable') === 'comfortable' ? 'is-active' : ''}" data-set-density="comfortable">${escapeHtml(t('settings.densityComfortable'))}</button>
+                        </div>
+                    </div>
+                </section>
+
+                <section class="settings-card">
+                    <h2>${escapeHtml(t('settings.mailGroup'))}</h2>
+
+                    <div class="form-field">
+                        <label class="form-label" for="settingsDefaultTtl">${escapeHtml(t('settings.defaultTtl'))}</label>
+                        <select id="settingsDefaultTtl" class="select-input">
+                            ${ttlChoices.map((p) => `<option value="${p}" ${state.settings.defaultTtl === p ? 'selected' : ''}>${escapeHtml(t('ttl.' + p))}</option>`).join('')}
+                        </select>
+                    </div>
+
+                    <button type="button" class="toggle-row" id="toggle-sound-btn" aria-pressed="${state.settings.soundEnabled ? 'true' : 'false'}">
+                        <span>${escapeHtml(t('settings.sound'))}</span>
+                        <span class="toggle-pill" aria-hidden="true"></span>
+                    </button>
+
+                    <button type="button" class="toggle-row" id="toggle-desktop-btn" aria-pressed="${state.settings.desktopNotifications ? 'true' : 'false'}">
+                        <span>${escapeHtml(t('settings.desktopNotify'))}</span>
+                        <span class="toggle-pill" aria-hidden="true"></span>
+                    </button>
+
+                    <div class="popover-divider"></div>
+
+                    <h2>${escapeHtml(t('settings.accountGroup'))}</h2>
+                    <div class="admin-kv-row">
+                        <span>${escapeHtml(t('settings.signedInAs'))}</span>
+                        <strong class="mono">${escapeHtml(state.username)}</strong>
+                    </div>
+                    <div style="display:flex; flex-direction:column; gap:0.5rem;">
+                        <button type="button" class="outline" id="settingsOpenAdminBtn">
+                            ${iconSvg('sliders-horizontal', 'icon-sm')}
+                            <span>${escapeHtml(t('settings.openAdminConsole'))}</span>
+                        </button>
+                        <button type="button" class="outline" id="settingsChangePwBtn">
+                            ${iconSvg('key-round', 'icon-sm')}
+                            <span>${escapeHtml(t('auth.changePassword'))}</span>
+                        </button>
+                        <button type="button" class="btn-danger" id="settingsLogoutBtn">
+                            ${iconSvg('log-out', 'icon-sm')}
+                            <span>${escapeHtml(t('auth.logout'))}</span>
+                        </button>
+                    </div>
+                </section>
+            </div>
+        </div>
+    `;
 }

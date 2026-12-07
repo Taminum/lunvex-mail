@@ -29,12 +29,13 @@ final class BackupService
 {
     public const MODE_ESSENTIAL = 'essential';
     public const MODE_FULL = 'full';
-    public const CURRENT_MANIFEST_VERSION = 3;
+    public const CURRENT_MANIFEST_VERSION = 4;
 
     /** @var list<string> */
     public const REQUIRED_DURABLE_TABLES = [
         'owners',
         'mail_domains',
+        'address_collections',
         'mail_addresses',
         'address_tombstones',
         'app_settings',
@@ -106,6 +107,7 @@ final class BackupService
 
             $owners = $this->pdo->query('SELECT * FROM owners ORDER BY id ASC')->fetchAll();
             $domains = $this->pdo->query('SELECT * FROM mail_domains ORDER BY id ASC')->fetchAll();
+            $collections = $this->pdo->query('SELECT * FROM address_collections ORDER BY id ASC')->fetchAll();
             $addresses = $this->pdo->query('SELECT * FROM mail_addresses ORDER BY id ASC')->fetchAll();
             $tombstones = $this->pdo->query('SELECT * FROM address_tombstones ORDER BY full_address ASC')->fetchAll();
             $settings = $this->pdo->query('SELECT * FROM app_settings ORDER BY owner_id ASC, setting_key ASC')->fetchAll();
@@ -163,6 +165,7 @@ final class BackupService
         $counts = [
             'owners' => count($owners),
             'domains' => count($domains),
+            'collections' => count($collections),
             'addresses' => count($addresses),
             'tombstones' => count($tombstones),
             'settings' => count($settings),
@@ -177,6 +180,7 @@ final class BackupService
         $dataMap = [
             'owners' => $owners,
             'mail_domains' => $domains,
+            'address_collections' => $collections,
             'mail_addresses' => $addresses,
             'address_tombstones' => $tombstones,
             'app_settings' => $settings,
@@ -400,13 +404,18 @@ final class BackupService
         $legacyFormat = $manifestVersion < self::CURRENT_MANIFEST_VERSION;
         $legacySuspiciousTables = [];
         if ($legacyFormat) {
-            foreach (['system_policies', 'spam_rules', 'spam_list_entries'] as $policyTbl) {
-                if (in_array($policyTbl, $missingTables, true) || ($data[$policyTbl] ?? []) === []) {
-                    $legacySuspiciousTables[] = $policyTbl;
+            if ($manifestVersion < 3) {
+                foreach (['system_policies', 'spam_rules', 'spam_list_entries'] as $policyTbl) {
+                    if (in_array($policyTbl, $missingTables, true) || ($data[$policyTbl] ?? []) === []) {
+                        $legacySuspiciousTables[] = $policyTbl;
+                    }
                 }
             }
+            if (in_array('address_collections', $missingTables, true) || !array_key_exists('address_collections', $data)) {
+                $legacySuspiciousTables[] = 'address_collections';
+            }
             $warnings[] = sprintf(
-                'Legacy manifestVersion=%d archive (%s): system policies and anti-spam rules/lists may be missing due to earlier table detection behavior.',
+                'Legacy manifestVersion=%d archive (%s): archive predates current v1.2.0 schema completeness guarantees.',
                 $manifestVersion,
                 $legacySuspiciousTables !== [] ? implode(', ', $legacySuspiciousTables) : 'unverified schema coverage'
             );
@@ -432,6 +441,7 @@ final class BackupService
                 $actual = [
                     'owners' => count($data['owners'] ?? []),
                     'domains' => count($data['mail_domains'] ?? []),
+                    'collections' => count($data['address_collections'] ?? []),
                     'addresses' => count($data['mail_addresses'] ?? []),
                     'tombstones' => count($data['address_tombstones'] ?? []),
                     'settings' => count($data['app_settings'] ?? []),
@@ -513,6 +523,7 @@ final class BackupService
             'counts' => [
                 'owners' => count($data['owners'] ?? []),
                 'domains' => count($data['mail_domains'] ?? []),
+                'collections' => count($data['address_collections'] ?? []),
                 'addresses' => count($data['mail_addresses'] ?? []),
                 'tombstones' => count($data['address_tombstones'] ?? []),
                 'settings' => count($data['app_settings'] ?? []),
@@ -588,6 +599,17 @@ final class BackupService
             }
         }
 
+        $preserveExistingCollections = false;
+        if (
+            !array_key_exists('address_collections', $data)
+            || in_array('address_collections', $inspected['legacyUnverifiedTables'] ?? [], true)
+        ) {
+            $targetColCount = (int) $this->pdo->query('SELECT COUNT(*) FROM address_collections')->fetchColumn();
+            if ($targetColCount > 0 && $allowIncomplete && $preserveExistingPolicies) {
+                $preserveExistingCollections = true;
+            }
+        }
+
         // Stage files into target private storage BEFORE mutating DB rows
         $staged = [];
         foreach ($files as $key => $expectedSha) {
@@ -615,6 +637,9 @@ final class BackupService
             if ($wipeTargetTables) {
                 $this->pdo->exec('SET FOREIGN_KEY_CHECKS = 0');
                 $tablesToWipe = ['message_attachments', 'messages', 'app_settings', 'address_tombstones', 'mail_addresses', 'mail_domains', 'owners'];
+                if (!$preserveExistingCollections) {
+                    $tablesToWipe[] = 'address_collections';
+                }
                 foreach (['system_policies', 'spam_rules', 'spam_list_entries'] as $pt) {
                     if (!isset($policyTablesWithPreservedData[$pt])) {
                         $tablesToWipe[] = $pt;
@@ -639,6 +664,11 @@ final class BackupService
             }
             foreach ($data['mail_domains'] ?? [] as $row) {
                 $this->insertRow('mail_domains', $row);
+            }
+            if (!$preserveExistingCollections) {
+                foreach ($data['address_collections'] ?? [] as $row) {
+                    $this->insertRow('address_collections', $row);
+                }
             }
             foreach ($data['mail_addresses'] ?? [] as $row) {
                 $this->insertRow('mail_addresses', $row);
@@ -686,6 +716,7 @@ final class BackupService
         return [
             'owners' => count($data['owners'] ?? []),
             'domains' => count($data['mail_domains'] ?? []),
+            'collections' => $preserveExistingCollections ? 0 : count($data['address_collections'] ?? []),
             'addresses' => count($data['mail_addresses'] ?? []),
             'tombstones' => count($data['address_tombstones'] ?? []),
             'settings' => count($data['app_settings'] ?? []),
@@ -733,6 +764,16 @@ final class BackupService
                 $domainIds[(int) $d['id']] = true;
             }
         }
+        $collectionIds = [];
+        foreach ((array) ($data['address_collections'] ?? []) as $c) {
+            if (!is_array($c) || !isset($c['id'])) {
+                continue;
+            }
+            $collectionIds[(int) $c['id']] = true;
+            if (isset($c['owner_id']) && !isset($ownerIds[(int) $c['owner_id']])) {
+                $errors[] = sprintf('Collection id=%d references missing owner_id=%d.', (int) $c['id'], (int) $c['owner_id']);
+            }
+        }
         $addressIds = [];
         foreach ((array) ($data['mail_addresses'] ?? []) as $a) {
             if (!is_array($a) || !isset($a['id'])) {
@@ -744,6 +785,9 @@ final class BackupService
             }
             if (isset($a['domain_id']) && !isset($domainIds[(int) $a['domain_id']])) {
                 $errors[] = sprintf('Address id=%d references missing domain_id=%d.', (int) $a['id'], (int) $a['domain_id']);
+            }
+            if (isset($a['collection_id']) && $a['collection_id'] !== null && !isset($collectionIds[(int) $a['collection_id']])) {
+                $errors[] = sprintf('Address id=%d references missing collection_id=%d.', (int) $a['id'], (int) $a['collection_id']);
             }
         }
 

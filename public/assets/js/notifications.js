@@ -20,27 +20,39 @@ export function showToast(text) {
     }, 2600);
 }
 
-export async function copyToClipboard(text, successLabel) {
+export async function copyToClipboard(text, successLabel, { silentOnFailure = false } = {}) {
     try {
         if (navigator.clipboard && window.isSecureContext) {
             await navigator.clipboard.writeText(text);
-        } else {
-            const ta = document.createElement('textarea');
-            ta.value = text;
-            ta.setAttribute('readonly', '');
-            ta.style.position = 'fixed';
-            ta.style.opacity = '0';
-            document.body.appendChild(ta);
-            ta.select();
-            document.execCommand('copy');
-            document.body.removeChild(ta);
+            showToast(`${successLabel}: ${text}`);
+            return true;
         }
-        showToast(`${successLabel}: ${text}`);
-        return true;
     } catch {
-        showToast(t('common.copyFailed', { value: text }));
-        return false;
+        // Fall through to execCommand fallback cleanly
     }
+
+    try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        const ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+        if (ok) {
+            showToast(`${successLabel}: ${text}`);
+            return true;
+        }
+    } catch {
+        // Clipboard fully blocked
+    }
+
+    if (!silentOnFailure) {
+        showToast(t('common.copyFailed', { value: text }));
+    }
+    return false;
 }
 
 export function playSubtleChime() {

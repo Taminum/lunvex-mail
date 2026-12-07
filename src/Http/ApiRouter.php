@@ -6,6 +6,7 @@ namespace LunvexMail\Http;
 
 use InvalidArgumentException;
 use LunvexMail\Address\AddressRepository;
+use LunvexMail\Address\CollectionRepository;
 use LunvexMail\Address\TtlPreset;
 use LunvexMail\Admin\AuditLogService;
 use LunvexMail\Admin\EventLogger;
@@ -49,7 +50,13 @@ final class ApiRouter
         private readonly ?RspamdAdapterInterface $rspamd = null,
         private readonly ?RetentionService $retentionService = null,
         private readonly ?SystemCollectorService $collector = null,
+        private readonly ?CollectionRepository $collections = null,
     ) {
+    }
+
+    private function collectionsRepo(): CollectionRepository
+    {
+        return $this->collections ?? new CollectionRepository($this->addresses->getPdo());
     }
 
     /**
@@ -135,9 +142,74 @@ final class ApiRouter
             return $this->handleAdminRoute($method, $path, $ownerId, $query, $body, $clientIp);
         }
 
+        if ($method === 'GET' && $path === '/api/collections') {
+            return JsonResponse::ok([
+                'collections' => $this->collectionsRepo()->listForOwner($ownerId),
+            ]);
+        }
+
+        if ($method === 'POST' && $path === '/api/collections') {
+            $name = isset($body['name']) ? (string) $body['name'] : '';
+            try {
+                $col = $this->collectionsRepo()->create($ownerId, $name);
+                return JsonResponse::ok([
+                    'collection' => $col,
+                    'collections' => $this->collectionsRepo()->listForOwner($ownerId),
+                ], 201);
+            } catch (InvalidArgumentException $e) {
+                return JsonResponse::error('INVALID_COLLECTION_NAME', $e->getMessage(), 422);
+            } catch (RuntimeException $e) {
+                if ($e->getMessage() === 'COLLECTION_CONFLICT') {
+                    return JsonResponse::error('COLLECTION_CONFLICT', 'A collection with this name already exists.', 409);
+                }
+                throw $e;
+            }
+        }
+
+        if ($method === 'PATCH' && preg_match('#^/api/collections/(\d+)$#', $path, $m) === 1) {
+            $collectionId = (int) $m[1];
+            $name = isset($body['name']) ? (string) $body['name'] : '';
+            try {
+                $col = $this->collectionsRepo()->rename($ownerId, $collectionId, $name);
+                return JsonResponse::ok([
+                    'collection' => $col,
+                    'collections' => $this->collectionsRepo()->listForOwner($ownerId),
+                ]);
+            } catch (InvalidArgumentException $e) {
+                return JsonResponse::error('INVALID_COLLECTION_NAME', $e->getMessage(), 422);
+            } catch (RuntimeException $e) {
+                if ($e->getMessage() === 'COLLECTION_NOT_FOUND') {
+                    return JsonResponse::error('NOT_FOUND', 'Collection not found.', 404);
+                }
+                if ($e->getMessage() === 'COLLECTION_CONFLICT') {
+                    return JsonResponse::error('COLLECTION_CONFLICT', 'A collection with this name already exists.', 409);
+                }
+                throw $e;
+            }
+        }
+
+        if ($method === 'DELETE' && preg_match('#^/api/collections/(\d+)$#', $path, $m) === 1) {
+            $collectionId = (int) $m[1];
+            try {
+                $res = $this->collectionsRepo()->delete($ownerId, $collectionId);
+                return JsonResponse::ok([
+                    'deletedCollectionId' => $res['deletedCollectionId'],
+                    'movedAddressesCount' => $res['movedAddressesCount'],
+                    'collections' => $this->collectionsRepo()->listForOwner($ownerId),
+                ]);
+            } catch (RuntimeException $e) {
+                if ($e->getMessage() === 'COLLECTION_NOT_FOUND') {
+                    return JsonResponse::error('NOT_FOUND', 'Collection not found.', 404);
+                }
+                throw $e;
+            }
+        }
+
         if ($method === 'GET' && $path === '/api/addresses') {
+            $collections = $this->collectionsRepo()->listForOwner($ownerId);
             return JsonResponse::ok([
                 'addresses' => $this->addresses->listForOwner($ownerId),
+                'collections' => $collections,
                 'primaryDomain' => $this->config->primaryDomain,
             ]);
         }
@@ -172,6 +244,20 @@ final class ApiRouter
                 $extraReserved = is_array($retentionPolicy['extraReservedLocalParts'] ?? null) ? $retentionPolicy['extraReservedLocalParts'] : [];
                 $maxActive = (int) ($retentionPolicy['maxActiveAddresses'] ?? 0);
 
+                $collectionSelection = 'auto';
+                if (array_key_exists('collectionId', $body)) {
+                    $rawCol = $body['collectionId'];
+                    if ($rawCol === null || $rawCol === '' || $rawCol === 'none' || $rawCol === 'uncategorized') {
+                        $collectionSelection = null;
+                    } elseif ($rawCol === 'auto') {
+                        $collectionSelection = 'auto';
+                    } elseif (is_int($rawCol) || (is_string($rawCol) && ctype_digit($rawCol))) {
+                        $collectionSelection = (int) $rawCol;
+                    } else {
+                        return JsonResponse::error('INVALID_ADDRESS_INPUT', 'Invalid collection identifier.', 422);
+                    }
+                }
+
                 $created = $this->addresses->create(
                     $ownerId,
                     $this->config->primaryDomain,
@@ -181,12 +267,19 @@ final class ApiRouter
                     $siteDomain,
                     $randomLen,
                     $extraReserved,
-                    $maxActive
+                    $maxActive,
+                    $collectionSelection
                 );
-                return JsonResponse::ok(['address' => $created], 201);
+                return JsonResponse::ok([
+                    'address' => $created,
+                    'collections' => $this->collectionsRepo()->listForOwner($ownerId),
+                ], 201);
             } catch (\InvalidArgumentException $e) {
                 return JsonResponse::error('INVALID_ADDRESS_INPUT', $e->getMessage(), 422);
             } catch (RuntimeException $e) {
+                if ($e->getMessage() === 'COLLECTION_NOT_FOUND') {
+                    return JsonResponse::error('COLLECTION_NOT_FOUND', 'Selected collection not found.', 404);
+                }
                 if ($e->getMessage() === 'ADDRESS_CONFLICT') {
                     return JsonResponse::error('ADDRESS_CONFLICT', 'This address already exists or is reserved by tombstone history.', 409);
                 }
@@ -208,6 +301,34 @@ final class ApiRouter
             } catch (RuntimeException $e) {
                 if ($e->getMessage() === 'ADDRESS_NOT_FOUND') {
                     return JsonResponse::error('NOT_FOUND', 'Address not found.', 404);
+                }
+                throw $e;
+            }
+        }
+
+        if ($method === 'PATCH' && preg_match('#^/api/addresses/(\d+)/collection$#', $path, $m) === 1) {
+            $addressId = (int) $m[1];
+            $rawCol = $body['collectionId'] ?? null;
+            $collectionId = null;
+            if ($rawCol !== null && $rawCol !== '' && $rawCol !== 'none' && $rawCol !== 'uncategorized') {
+                if (is_int($rawCol) || (is_string($rawCol) && ctype_digit($rawCol))) {
+                    $collectionId = (int) $rawCol;
+                } else {
+                    return JsonResponse::error('INVALID_INPUT', 'Invalid collection identifier.', 422);
+                }
+            }
+            try {
+                $updated = $this->addresses->updateCollection($ownerId, $addressId, $collectionId);
+                return JsonResponse::ok([
+                    'address' => $updated,
+                    'collections' => $this->collectionsRepo()->listForOwner($ownerId),
+                ]);
+            } catch (RuntimeException $e) {
+                if ($e->getMessage() === 'ADDRESS_NOT_FOUND') {
+                    return JsonResponse::error('NOT_FOUND', 'Address not found.', 404);
+                }
+                if ($e->getMessage() === 'COLLECTION_NOT_FOUND') {
+                    return JsonResponse::error('COLLECTION_NOT_FOUND', 'Collection not found.', 404);
                 }
                 throw $e;
             }
@@ -250,9 +371,22 @@ final class ApiRouter
             $addressId = isset($query['address_id']) && ctype_digit((string) $query['address_id'])
                 ? (int) $query['address_id']
                 : null;
+            $rawColParam = isset($query['collection_id']) ? trim((string) $query['collection_id']) : '';
+            $collectionId = null;
+            $uncategorizedOnly = false;
+            if ($rawColParam === 'uncategorized') {
+                $uncategorizedOnly = true;
+            } elseif ($rawColParam !== '' && ctype_digit($rawColParam)) {
+                $collectionId = (int) $rawColParam;
+            }
+            $sortDir = strtolower((string) ($query['sort'] ?? 'desc')) === 'asc' ? 'asc' : 'desc';
             $filters = [
                 'addressId' => $addressId,
+                'collectionId' => $collectionId,
+                'uncategorizedOnly' => $uncategorizedOnly,
+                'sort' => $sortDir,
                 'category' => isset($query['category']) ? (string) $query['category'] : null,
+                'codesOnly' => (($query['codes'] ?? '') === '1' || ($query['codes'] ?? '') === 'true'),
                 'unreadOnly' => (($query['unread'] ?? '') === '1' || ($query['unread'] ?? '') === 'true'),
                 'pinnedOnly' => (($query['pinned'] ?? '') === '1' || ($query['pinned'] ?? '') === 'true'),
                 'attachmentsOnly' => (($query['attachments'] ?? '') === '1' || ($query['attachments'] ?? '') === 'true'),
@@ -453,6 +587,7 @@ final class ApiRouter
             'enabledTtlPresets' => $effRet['enabledTtlPresets'] ?? ['10m', '1h', '24h', '7d', 'never'],
             'appVersion' => AppVersion::VERSION,
             'settings' => $this->auth->getSettings($session['ownerId']),
+            'collections' => $this->collectionsRepo()->listForOwner($session['ownerId']),
         ]);
     }
 
@@ -503,6 +638,7 @@ final class ApiRouter
             'enabledTtlPresets' => $effRet['enabledTtlPresets'] ?? ['10m', '1h', '24h', '7d', 'never'],
             'appVersion' => AppVersion::VERSION,
             'settings' => $this->auth->getSettings((int) $res['ownerId']),
+            'collections' => $this->collectionsRepo()->listForOwner((int) $res['ownerId']),
         ]);
     }
 
