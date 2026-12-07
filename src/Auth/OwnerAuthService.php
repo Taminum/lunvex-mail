@@ -334,6 +334,9 @@ final class OwnerAuthService
         } catch (\Throwable) {
             $defaultTtl = $this->config->defaultTtlPreset->value;
         }
+        $sidebarOpen = ($map['sidebar_open'] ?? '1') !== '0';
+        $sidebarWidth = self::clampInt($map['sidebar_width'] ?? 272, 180, 420, 272);
+        $readerShare = self::clampFloat($map['reader_share'] ?? 58, 30.0, 70.0, 58.0);
 
         return [
             'locale' => $locale,
@@ -345,7 +348,26 @@ final class OwnerAuthService
             'defaultTtl' => $defaultTtl,
             'soundEnabled' => ($map['sound_enabled'] ?? '0') === '1',
             'desktopNotifications' => ($map['desktop_notifications'] ?? '0') === '1',
+            'sidebarOpen' => $sidebarOpen,
+            'sidebarWidth' => $sidebarWidth,
+            'readerShare' => $readerShare,
         ];
+    }
+
+    private static function clampInt(mixed $raw, int $min, int $max, int $fallback): int
+    {
+        if (!is_numeric($raw)) {
+            return $fallback;
+        }
+        return max($min, min($max, (int) round((float) $raw)));
+    }
+
+    private static function clampFloat(mixed $raw, float $min, float $max, float $fallback): float
+    {
+        if (!is_numeric($raw)) {
+            return $fallback;
+        }
+        return round(max($min, min($max, (float) $raw)), 2);
     }
 
     public static function normalizeUiScale(mixed $raw): string
@@ -416,6 +438,15 @@ final class OwnerAuthService
         if (array_key_exists('desktopNotifications', $input)) {
             $current['desktopNotifications'] = (bool) $input['desktopNotifications'];
         }
+        if (array_key_exists('sidebarOpen', $input)) {
+            $current['sidebarOpen'] = (bool) $input['sidebarOpen'];
+        }
+        if (array_key_exists('sidebarWidth', $input) && is_numeric($input['sidebarWidth'])) {
+            $current['sidebarWidth'] = self::clampInt($input['sidebarWidth'], 180, 420, (int) $current['sidebarWidth']);
+        }
+        if (array_key_exists('readerShare', $input) && is_numeric($input['readerShare'])) {
+            $current['readerShare'] = self::clampFloat($input['readerShare'], 30.0, 70.0, (float) $current['readerShare']);
+        }
 
         $pairs = [
             'locale' => $current['locale'],
@@ -427,6 +458,9 @@ final class OwnerAuthService
             'default_ttl' => $current['defaultTtl'],
             'sound_enabled' => $current['soundEnabled'] ? '1' : '0',
             'desktop_notifications' => $current['desktopNotifications'] ? '1' : '0',
+            'sidebar_open' => $current['sidebarOpen'] ? '1' : '0',
+            'sidebar_width' => (string) $current['sidebarWidth'],
+            'reader_share' => (string) $current['readerShare'],
         ];
 
         $stmt = $this->pdo->prepare(

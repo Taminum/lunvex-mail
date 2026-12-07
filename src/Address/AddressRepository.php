@@ -26,14 +26,16 @@ final class AddressRepository
      */
     public function listForOwner(int $ownerId): array
     {
-        $sql = 'SELECT a.id, a.local_part, a.full_address, a.site_domain, a.ttl_preset, a.status,
+        $sql = 'SELECT a.id, a.local_part, a.full_address, a.site_domain, a.collection_id, a.ttl_preset, a.status,
                        a.created_at, a.expires_at, a.paused_at, a.deleted_at,
                        d.domain,
+                       c.name AS collection_name, c.slug_key AS collection_slug,
                        (SELECT COUNT(*) FROM messages m WHERE m.address_id = a.id AND m.is_read = 0 AND m.is_spam = 0) AS unread_count,
                        (SELECT COUNT(*) FROM messages m WHERE m.address_id = a.id AND m.is_spam = 0) AS total_count,
                        (SELECT COUNT(*) FROM messages m WHERE m.address_id = a.id AND m.is_pinned = 1) AS pinned_count
                 FROM mail_addresses a
                 INNER JOIN mail_domains d ON d.id = a.domain_id
+                LEFT JOIN address_collections c ON c.id = a.collection_id AND c.owner_id = a.owner_id
                 WHERE a.owner_id = :owner_id
                   AND (a.status <> \'deleted\' OR EXISTS (SELECT 1 FROM messages mp WHERE mp.address_id = a.id AND mp.is_pinned = 1))
                 ORDER BY
@@ -57,13 +59,15 @@ final class AddressRepository
     public function findOwned(int $ownerId, int $addressId): ?array
     {
         $stmt = $this->pdo->prepare(
-            'SELECT a.id, a.local_part, a.full_address, a.site_domain, a.ttl_preset, a.status,
+            'SELECT a.id, a.local_part, a.full_address, a.site_domain, a.collection_id, a.ttl_preset, a.status,
                     a.created_at, a.expires_at, a.paused_at, a.deleted_at, d.domain,
+                    c.name AS collection_name, c.slug_key AS collection_slug,
                     (SELECT COUNT(*) FROM messages m WHERE m.address_id = a.id AND m.is_read = 0 AND m.is_spam = 0) AS unread_count,
                     (SELECT COUNT(*) FROM messages m WHERE m.address_id = a.id AND m.is_spam = 0) AS total_count,
                     (SELECT COUNT(*) FROM messages m WHERE m.address_id = a.id AND m.is_pinned = 1) AS pinned_count
              FROM mail_addresses a
              INNER JOIN mail_domains d ON d.id = a.domain_id
+             LEFT JOIN address_collections c ON c.id = a.collection_id AND c.owner_id = a.owner_id
              WHERE a.id = :id AND a.owner_id = :owner_id
              LIMIT 1'
         );
@@ -77,6 +81,7 @@ final class AddressRepository
      * Creates either a random or manual address with tombstone collision protection and policy limits.
      *
      * @param list<string> $extraReserved
+     * @param int|string|null $collectionSelection 'auto', 'none'/null, or explicit collection ID
      * @return array<string, mixed>
      */
     public function create(
@@ -89,9 +94,27 @@ final class AddressRepository
         int $randomLocalPartLength = 10,
         array $extraReserved = [],
         int $maxActiveAddresses = 0,
+        int|string|null $collectionSelection = null,
     ): array {
         $domainRow = $this->getDomainByName($primaryDomain);
         $siteDomain = AddressValidator::normalizeSiteDomain($siteDomainInput);
+
+        $collectionsRepo = new CollectionRepository($this->pdo);
+        $resolvedCollectionId = null;
+        if ($collectionSelection === 'auto') {
+            $resolvedCollectionId = $collectionsRepo->resolveAutoCollectionId($ownerId, $preset);
+        } elseif (is_int($collectionSelection) && $collectionSelection > 0) {
+            if ($collectionsRepo->findOwned($ownerId, $collectionSelection) === null) {
+                throw new RuntimeException('COLLECTION_NOT_FOUND');
+            }
+            $resolvedCollectionId = $collectionSelection;
+        } elseif (is_string($collectionSelection) && ctype_digit($collectionSelection) && (int) $collectionSelection > 0) {
+            $cid = (int) $collectionSelection;
+            if ($collectionsRepo->findOwned($ownerId, $cid) === null) {
+                throw new RuntimeException('COLLECTION_NOT_FOUND');
+            }
+            $resolvedCollectionId = $cid;
+        }
 
         if ($maxActiveAddresses > 0) {
             $cntStmt = $this->pdo->prepare(
@@ -125,10 +148,10 @@ final class AddressRepository
 
             $ins = $this->pdo->prepare(
                 'INSERT INTO mail_addresses (
-                    owner_id, domain_id, local_part, full_address, site_domain,
+                    owner_id, domain_id, local_part, full_address, site_domain, collection_id,
                     ttl_preset, status, created_at, updated_at, expires_at
                 ) VALUES (
-                    :owner_id, :domain_id, :local_part, :full_address, :site_domain,
+                    :owner_id, :domain_id, :local_part, :full_address, :site_domain, :collection_id,
                     :ttl_preset, \'active\', :created_at, :updated_at, :expires_at
                 )'
             );
@@ -138,6 +161,7 @@ final class AddressRepository
                 'local_part' => $localPart,
                 'full_address' => $fullAddress,
                 'site_domain' => $siteDomain,
+                'collection_id' => $resolvedCollectionId,
                 'ttl_preset' => $preset->value,
                 'created_at' => $nowSql,
                 'updated_at' => $nowSql,
@@ -233,6 +257,44 @@ final class AddressRepository
         ]);
 
         return $this->findOwned($ownerId, $addressId) ?? throw new RuntimeException('ADDRESS_NOT_FOUND');
+    }
+
+    public function getPdo(): PDO
+    {
+        return $this->pdo;
+    }
+
+    /**
+     * Moves an owned non-deleted address to a collection or Uncategorized (null).
+     *
+     * @return array<string, mixed>
+     */
+    public function updateCollection(int $ownerId, int $addressId, ?int $collectionId): array
+    {
+        $existing = $this->findOwned($ownerId, $addressId);
+        if ($existing === null || $existing['status'] === 'deleted') {
+            throw new RuntimeException('ADDRESS_NOT_FOUND');
+        }
+
+        if ($collectionId !== null) {
+            $collections = new CollectionRepository($this->pdo);
+            if ($collections->findOwned($ownerId, $collectionId) === null) {
+                throw new RuntimeException('COLLECTION_NOT_FOUND');
+            }
+        }
+
+        $upd = $this->pdo->prepare(
+            'UPDATE mail_addresses
+             SET collection_id = :collection_id, updated_at = UTC_TIMESTAMP()
+             WHERE id = :id AND owner_id = :owner_id'
+        );
+        $upd->execute([
+            'collection_id' => $collectionId,
+            'id' => $addressId,
+            'owner_id' => $ownerId,
+        ]);
+
+        return $this->findOwned($ownerId, $addressId) ?? $existing;
     }
 
     /**
@@ -385,6 +447,9 @@ final class AddressRepository
             'fullAddress' => (string) $row['full_address'],
             'domain' => (string) $row['domain'],
             'siteDomain' => $row['site_domain'] !== null ? (string) $row['site_domain'] : null,
+            'collectionId' => isset($row['collection_id']) && $row['collection_id'] !== null ? (int) $row['collection_id'] : null,
+            'collectionName' => isset($row['collection_name']) && $row['collection_name'] !== null ? (string) $row['collection_name'] : null,
+            'collectionSlug' => isset($row['collection_slug']) && $row['collection_slug'] !== null ? (string) $row['collection_slug'] : null,
             'ttlPreset' => (string) $row['ttl_preset'],
             'status' => (string) $row['status'],
             'effectiveState' => $effectiveState,

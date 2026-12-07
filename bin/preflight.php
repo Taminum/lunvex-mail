@@ -151,6 +151,7 @@ if ($config !== null && ($checkDb || $checkIngest)) {
             'owners' => 'BASE TABLE',
             'auth_rate_limits' => 'BASE TABLE',
             'mail_domains' => 'BASE TABLE',
+            'address_collections' => 'BASE TABLE',
             'mail_addresses' => 'BASE TABLE',
             'address_tombstones' => 'BASE TABLE',
             'messages' => 'BASE TABLE',

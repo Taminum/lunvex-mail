@@ -1,14 +1,33 @@
 # Acceptance Verification Report
 
-This report records automated, regression, and browser verification results for **Lunvex Mail**, covering the accepted `v1.0.0` baseline, the production-accepted **`v1.1.0-rc.3`** and **`v1.1.0-rc.4`** milestones, and the promoted stable **`v1.1.0`** release with MariaDB `11.8.6` `ER_CHECKREAD (1020)` concurrent delivery hardening.
+This report records automated, regression, isolated DR, and browser verification results for **Lunvex Mail**, covering the accepted stable **`v1.2.0` Design & Identity** release (Relay Flow 11 + Carbon Industrial + Address Collections + Backup v4), prior `v1.2.0-rc.1`, and the earlier `v1.1.0` and `v1.0.0` milestones.
 
-## Environment Tested (`v1.1.0`)
+## Environment Tested (`v1.2.0`)
+
+- **Containerized Database Matrix:** Official **MariaDB 11.8.10** (Ubuntu 24.04) and **MariaDB 10.11.20** (Ubuntu 22.04) running real concurrent `bin/ingest.php` bursts alongside `lunvex_test` and `lunvex_upg`.
+- **PHP Matrix:** Static `php -l` and full PHPUnit (`Unit` + `Integration`) on **PHP 8.3.6** against both **MariaDB 10.11.20** and **MariaDB 11.8.10**, plus static `php -l`, strict `composer validate`, and `--testsuite Unit` on **PHP 8.5.13**.
+- **External SMTP & Isolated Backup v4 Recovery Drill (`verify_smtp_and_isolated_v4_restore.py`):** Docker `Postfix :25 -> bin/ingest.php` verified from an external SMTP peer (`mx.external-sender.org`) for boundary `5xx` `RCPT TO` rejection on unknown and paused recipients plus real multipart MIME delivery (HTML + OTP `739104` + binary PDF attachment) into custom non-empty collection `ExternalOps`, followed by full `worker.php` Manifest v4 backup creation (`lunvex-backup`) and isolated restoration into an independent target database (`lunvex_iso_restore` under CRUD-only runtime grants after initial DDL revocation) and fresh `/tmp/v120_iso_env/storage` directory with byte-identical PDF SHA-256 verification.
+- **Browser & Responsive Matrix (`run_e2e_v120.ps1` / `run_v120_e2e.py`):** Docker app stack (`Nginx` + `PHP-FPM` + `Postfix` SMTP `:25` + `MariaDB 10.11`) driven by **Playwright Firefox headless** (full interactive journey + visual screenshot matrix `v120_01`..`v120_14` across `1920x1080`, `1440x900`, `1024x768`, `768x1024`, `390x844`; `90%/100%/110%/125%/150%` UI scales; `Compact`/`Comfortable` density; `Dark`/`Light`/`System` themes; `EN`/`RU`) plus **Chromium headless** (`1440x900` + `390x844`) with `0` console/page errors and `0` horizontal overflows.
+- **Owner VPS Acceptance & Simulated Scope:** Owner completed live VPS production acceptance of `v1.2.0-rc.1`; in containerized local CI/Docker checks, host `systemd` unit inspection remains `Partial telemetry` (no `/run/systemd/system`) and automated unit/integration backup transport tests mock Google Drive OAuth via `RcloneTransportInterface` while keeping POSIX `lunvex-backup` directory/permission boundaries strictly active.
+
+## Automated Test & Regression Results (`v1.2.0`)
+
+| Suite / Check | Environment | Result |
+| --- | --- | --- |
+| Composer & JS syntax validation | `composer:2` & Node.js | `./composer.json is valid`; `node --check` passed on all `public/**/*.js` (`0` errors) |
+| PHP syntax lint (`php -l`) across `bin`, `public`, `src`, `tests` | PHP 8.5.13 & PHP 8.3.6 CLI | Clean (`0` errors on both runtimes) |
+| Unit PHPUnit (`--testsuite Unit`) | PHP 8.5.13 CLI | `OK (47 tests, 295 assertions)` (includes `CollectionValidationUnitTest` verifying name normalization, control-char rejection, and v4 manifest ordering alongside `ConcurrencyRetryTest`, `BackupRetentionUnitTest`, and collector cold-start unit tests) |
+| Full PHPUnit (`Unit` + `Integration`) | PHP 8.3.6 + MariaDB 10.11.20 (`lunvex_test`) | `OK (59 tests, 1779 assertions)` (`0` skipped; includes `CollectionsAndUiPrefsWorkflowTest` covering one-time defaults, `Auto collection`, non-respawn deletes, UI layout persistence, v4 backup/restore & v3 legacy blocking, plus full `DatabaseWorkflowTest`) |
+| Full PHPUnit + Concurrency Suite | PHP 8.3.6 + MariaDB 11.8.10 (`lunvex_test`) | `OK (59 tests, 1779 assertions)` (`0` skipped; verifies `ER_CHECKREAD (1020)` retry, `2`/`10`/`50`-process ingest bursts, duplicate races, and 4-category backup rotation) |
+| External SMTP + Isolated Backup v4 Recovery Drill | Postfix `:25` + `MariaDB 10.11.20` (`lunvex_iso_restore`) + `/tmp/v120_iso_env/storage` | Unknown & paused recipients rejected `5xx` at `RCPT TO`; external multipart email + OTP `739104` + PDF (`sha256: c100d08567acd968...`) delivered into `ExternalOps` and downloaded `200 OK` (`nosniff`); `worker.php --mode=full` built v4 archive (`3478` B, SHA-256 `OK`); `restore.php --dry-run` & `--wipe` restored `4` collections, `2` addresses, `1` message, `1` attachment, `2` disk files (`storage-permissions.php` `0` drift, `preflight --verify-db` `ok: true`, PDF SHA-256 matched bit-for-bit inside isolated storage) |
+| Upgrade / Rollback / Re-Upgrade & v4 Backup Drill (`v1.1.0 -> v1.2.0 -> v1.1.0 -> v1.2.0`) | Container + MariaDB 10.11.20 (`lunvex_upg`) | Stage A applied `001..004` (`v1.1.0`), ingested mail & set `light`/`ru`/`110%`; Stage B applied `005_v120_collections_and_ui_prefs`, preserved settings & mapped legacy address to `Uncategorized`, passed `--verify-db` & `--verify-worker` (`posixIsolated: true`); Stage C rolled back cleanly to `v1.1.0` without dropping collections and delivered live mail; Stage D re-upgraded idempotently (`appliedMigrations: []`), preserved custom collection `Servers`, created v4 full verified archive (`completenessVerified: true`), and restored cleanly (`REUPGRADE_AND_V4_RESTORE_OK`) |
+| Browser E2E & Visual Matrix (`run_v120_e2e.py`) | Firefox + Chromium headless + Postfix | Passed cleanly (`0` errors, `0` overflows) on `v1.2.0` UI across all desktop/tablet/mobile viewports, themes, locales, scales, density modes, splitter persistence, collections CRUD, queue-probe cold-start recovery, and Backup Restore Preview |
+
+## Prior Baseline Automated Results (`v1.1.0`)
 
 - **Containerized Database Matrix:** Official **MariaDB 11.8.6** (matching production VPS InnoDB behavior) and **MariaDB 10.11** (CI target), verified against real parallel `bin/ingest.php` processes.
 - **PHP Matrix:** Full PHPUnit `Unit` + `Integration` suite executed on **PHP 8.3.6** against both **MariaDB 11.8.6** and **MariaDB 10.11**, plus static `php -l` and PHPUnit `Unit` suite executed on **PHP 8.5.13**.
 - **Production Baseline & Browser Matrix (`v1.1.0-rc.4`):** Live Ubuntu 24.04 VPS (`PHP 8.5.4`, `MariaDB 11.8.6`, Nginx, Postfix, Rspamd 3.8.1, Google Drive `rclone crypt`) and Chromium/Firefox headless across desktop & mobile (`390x844`) with `0` console/page errors and `0` unexpected `>= 400` responses prior to final `1020` concurrency hardening promotion.
-
-## Automated Test & Regression Results (`v1.1.0`)
 
 | Suite / Check | Environment | Result |
 | --- | --- | --- |
@@ -62,7 +81,7 @@ This report records automated, regression, and browser verification results for 
 ### 3. Visual Inspection (`v1.1.0-rc.3`, Dark & Light, Desktop & Mobile)
 - Visually inspected rendered Playwright screenshots covering inbox (`rc3_01`), open email (`rc3_02`), `View` dropdown (`rc3_02b`), `Full width` (`rc3_02c`), `…` secondary menu (`rc3_02d`), `Original HTML` (`rc3_reader_original`), `Settings` (`rc3_03`), `150%` scale (`rc3_scale_150`), all 8 Administration tabs (`rc3_04_admin_1..8`), mobile `390x844` (`rc3_05_mobile_*`), and Light theme (`rc3_06_light_*`). Updated showcase captures in [screenshots/](screenshots/).
 
-## Private Baseline Status (`v1.1.0`)
+## Private Stable Baseline Status (`v1.2.0`)
 
-- **Administration & Usability milestone (`v1.1.0`) closed:** `v1.1.0-rc.4` accepted on production VPS (`#1`–`#3` verified), MariaDB `11.8.6` `ER_CHECKREAD (1020)` concurrency patch verified and promoted as stable **`v1.1.0`**. Upgrade path on VPS (`v1.1.0-rc.4 -> v1.1.0`) documented in [../UPDATE_HANDOFF.md](../UPDATE_HANDOFF.md) (awaiting explicit owner rollout authorization; do not deploy automatically).
+- **Design & Identity milestone (`v1.2.0`) completed and promoted on `main`:** Live VPS acceptance of `v1.2.0-rc.1` accepted, external SMTP + isolated Backup v4 recovery verified, stable release bumped to `v1.2.0` (`AppVersion` + `SHELL_CACHE`), non-blocking cosmetic backlog recorded in [../ROADMAP.md](../ROADMAP.md), and VPS upgrade/rollback instructions provided in [../UPDATE_HANDOFF.md](../UPDATE_HANDOFF.md). Next milestone **`v1.3.0 Domains & Users`** remains strictly on hold until a dedicated TZ is approved.
 - **Public publication hold:** Updating [../LICENSE](../LICENSE) copyright attribution, creating public GitHub Releases, and changing the private `lunvex-mail` GitHub repository visibility remain intentionally deferred pending explicit owner sign-off.

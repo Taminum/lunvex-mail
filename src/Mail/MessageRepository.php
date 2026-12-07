@@ -22,10 +22,15 @@ final class MessageRepository
     /**
      * @param array{
      *   addressId?: int|null,
+     *   collectionId?: int|null,
+     *   uncategorizedOnly?: bool,
+     *   sort?: string|null,
      *   category?: string|null,
+     *   codesOnly?: bool,
      *   unreadOnly?: bool,
      *   pinnedOnly?: bool,
      *   attachmentsOnly?: bool,
+     *   spamOnly?: bool,
      *   search?: string|null,
      *   page?: int,
      *   perPage?: int
@@ -36,8 +41,11 @@ final class MessageRepository
      *   page: int,
      *   perPage: int,
      *   totalPages: int,
+     *   scopeTotal: int,
+     *   codesTotal: int,
      *   unreadTotal: int,
      *   pinnedTotal: int,
+     *   spamTotal: int,
      *   latestOtp: array<string, mixed>|null
      * }
      */
@@ -46,17 +54,29 @@ final class MessageRepository
         $page = max(1, (int) ($filters['page'] ?? 1));
         $perPage = min(100, max(1, (int) ($filters['perPage'] ?? 30)));
         $offset = ($page - 1) * $perPage;
+        $sortDir = strtolower((string) ($filters['sort'] ?? 'desc')) === 'asc' ? 'ASC' : 'DESC';
 
-        $where = ['m.owner_id = :owner_id'];
-        $params = ['owner_id' => $ownerId];
-        $spamOnly = !empty($filters['spamOnly']);
-        $where[] = $spamOnly ? 'm.is_spam = 1' : 'm.is_spam = 0';
+        $scopeWhere = ['m.owner_id = :owner_id'];
+        $scopeParams = ['owner_id' => $ownerId];
 
         $addressId = $filters['addressId'] ?? null;
+        $collectionId = $filters['collectionId'] ?? null;
+        $uncategorizedOnly = !empty($filters['uncategorizedOnly']);
+
         if (is_int($addressId) && $addressId > 0) {
-            $where[] = 'm.address_id = :address_id';
-            $params['address_id'] = $addressId;
+            $scopeWhere[] = 'm.address_id = :address_id';
+            $scopeParams['address_id'] = $addressId;
+        } elseif ($uncategorizedOnly) {
+            $scopeWhere[] = 'a.collection_id IS NULL';
+        } elseif (is_int($collectionId) && $collectionId > 0) {
+            $scopeWhere[] = 'a.collection_id = :collection_id';
+            $scopeParams['collection_id'] = $collectionId;
         }
+
+        $where = $scopeWhere;
+        $params = $scopeParams;
+        $spamOnly = !empty($filters['spamOnly']);
+        $where[] = $spamOnly ? 'm.is_spam = 1' : 'm.is_spam = 0';
 
         $category = $filters['category'] ?? null;
         $validCategories = [
@@ -71,6 +91,9 @@ final class MessageRepository
             $params['category'] = $category;
         }
 
+        if (!empty($filters['codesOnly'])) {
+            $where[] = 'm.otp_code IS NOT NULL';
+        }
         if (!empty($filters['unreadOnly'])) {
             $where[] = 'm.is_read = 0';
         }
@@ -94,8 +117,14 @@ final class MessageRepository
         }
 
         $whereSql = implode(' AND ', $where);
+        $scopeSql = implode(' AND ', $scopeWhere);
 
-        $countStmt = $this->pdo->prepare("SELECT COUNT(*) FROM messages m WHERE {$whereSql}");
+        $countStmt = $this->pdo->prepare(
+            "SELECT COUNT(*)
+             FROM messages m
+             INNER JOIN mail_addresses a ON a.id = m.address_id
+             WHERE {$whereSql}"
+        );
         $countStmt->execute($params);
         $total = (int) $countStmt->fetchColumn();
         $totalPages = max(1, (int) ceil($total / $perPage));
@@ -104,34 +133,43 @@ final class MessageRepository
                            m.subject, m.snippet, m.otp_code, m.otp_context, m.category,
                            m.is_read, m.is_pinned, m.is_spam, m.spam_score, m.spam_source, m.spam_reason, m.spam_manual_override,
                            m.has_attachments, m.received_at,
+                           a.collection_id,
+                           ac.name AS collection_name,
                            (SELECT COUNT(*) FROM message_attachments ma WHERE ma.message_id = m.id) AS attachment_count
                     FROM messages m
+                    INNER JOIN mail_addresses a ON a.id = m.address_id
+                    LEFT JOIN address_collections ac ON ac.id = a.collection_id AND ac.owner_id = a.owner_id
                     WHERE {$whereSql}
-                    ORDER BY m.received_at DESC, m.id DESC
+                    ORDER BY m.received_at {$sortDir}, m.id {$sortDir}
                     LIMIT {$perPage} OFFSET {$offset}";
 
         $listStmt = $this->pdo->prepare($listSql);
         $listStmt->execute($params);
         $items = array_map([$this, 'formatListRow'], $listStmt->fetchAll());
 
-        // Scope summary counters (unfiltered by search/category so topbar/badges stay meaningful)
-        $scopeSql = 'm.owner_id = :owner_id' . (is_int($addressId) && $addressId > 0 ? ' AND m.address_id = :address_id' : '');
-        $scopeParams = ['owner_id' => $ownerId];
-        if (is_int($addressId) && $addressId > 0) {
-            $scopeParams['address_id'] = $addressId;
-        }
-
+        // Scope summary counters across all non-search messages in current scope
         $statsStmt = $this->pdo->prepare(
             "SELECT
+                SUM(CASE WHEN m.is_spam = 0 THEN 1 ELSE 0 END) AS scope_total,
+                SUM(CASE WHEN m.otp_code IS NOT NULL AND m.is_spam = 0 THEN 1 ELSE 0 END) AS codes_total,
                 SUM(CASE WHEN m.is_read = 0 AND m.is_spam = 0 THEN 1 ELSE 0 END) AS unread_total,
                 SUM(CASE WHEN m.is_pinned = 1 AND m.is_spam = 0 THEN 1 ELSE 0 END) AS pinned_total,
                 SUM(CASE WHEN m.is_spam = 1 THEN 1 ELSE 0 END) AS spam_total
-             FROM messages m WHERE {$scopeSql}"
+             FROM messages m
+             INNER JOIN mail_addresses a ON a.id = m.address_id
+             WHERE {$scopeSql}"
         );
         $statsStmt->execute($scopeParams);
         $stats = $statsStmt->fetch() ?: [];
 
-        $latestOtp = $spamOnly ? null : $this->findLatestUnreadOtp($ownerId, is_int($addressId) && $addressId > 0 ? $addressId : null);
+        $latestOtp = $spamOnly
+            ? null
+            : $this->findLatestUnreadOtp(
+                $ownerId,
+                is_int($addressId) && $addressId > 0 ? $addressId : null,
+                is_int($collectionId) && $collectionId > 0 ? $collectionId : null,
+                $uncategorizedOnly
+            );
 
         return [
             'items' => $items,
@@ -139,6 +177,8 @@ final class MessageRepository
             'page' => $page,
             'perPage' => $perPage,
             'totalPages' => $totalPages,
+            'scopeTotal' => (int) ($stats['scope_total'] ?? 0),
+            'codesTotal' => (int) ($stats['codes_total'] ?? 0),
             'unreadTotal' => (int) ($stats['unread_total'] ?? 0),
             'pinnedTotal' => (int) ($stats['pinned_total'] ?? 0),
             'spamTotal' => (int) ($stats['spam_total'] ?? 0),
@@ -154,9 +194,11 @@ final class MessageRepository
     public function getMessage(int $ownerId, int $messageId): ?array
     {
         $stmt = $this->pdo->prepare(
-            'SELECT m.*, a.status AS address_status, a.expires_at AS address_expires_at
+            'SELECT m.*, a.status AS address_status, a.expires_at AS address_expires_at,
+                    a.collection_id, ac.name AS collection_name
              FROM messages m
              INNER JOIN mail_addresses a ON a.id = m.address_id
+             LEFT JOIN address_collections ac ON ac.id = a.collection_id AND ac.owner_id = a.owner_id
              WHERE m.id = :id AND m.owner_id = :owner_id
              LIMIT 1'
         );
@@ -198,6 +240,8 @@ final class MessageRepository
         return [
             'id' => (int) $row['id'],
             'addressId' => (int) $row['address_id'],
+            'collectionId' => isset($row['collection_id']) && $row['collection_id'] !== null ? (int) $row['collection_id'] : null,
+            'collectionName' => isset($row['collection_name']) && $row['collection_name'] !== null ? (string) $row['collection_name'] : null,
             'envelopeRecipient' => (string) $row['envelope_recipient'],
             'envelopeSender' => (string) $row['envelope_sender'],
             'senderAddress' => (string) $row['sender_address'],
@@ -449,20 +493,30 @@ final class MessageRepository
     /**
      * @return array<string, mixed>|null
      */
-    private function findLatestUnreadOtp(int $ownerId, ?int $addressId): ?array
-    {
-        $sql = 'SELECT id, address_id, envelope_recipient, sender_name, subject, otp_code, otp_context, received_at
-                FROM messages
-                WHERE owner_id = :owner_id
-                  AND is_read = 0
-                  AND is_spam = 0
-                  AND otp_code IS NOT NULL';
+    private function findLatestUnreadOtp(
+        int $ownerId,
+        ?int $addressId,
+        ?int $collectionId = null,
+        bool $uncategorizedOnly = false,
+    ): ?array {
+        $sql = 'SELECT m.id, m.address_id, m.envelope_recipient, m.sender_name, m.subject, m.otp_code, m.otp_context, m.received_at
+                FROM messages m
+                INNER JOIN mail_addresses a ON a.id = m.address_id
+                WHERE m.owner_id = :owner_id
+                  AND m.is_read = 0
+                  AND m.is_spam = 0
+                  AND m.otp_code IS NOT NULL';
         $params = ['owner_id' => $ownerId];
         if ($addressId !== null) {
-            $sql .= ' AND address_id = :address_id';
+            $sql .= ' AND m.address_id = :address_id';
             $params['address_id'] = $addressId;
+        } elseif ($uncategorizedOnly) {
+            $sql .= ' AND a.collection_id IS NULL';
+        } elseif ($collectionId !== null) {
+            $sql .= ' AND a.collection_id = :collection_id';
+            $params['collection_id'] = $collectionId;
         }
-        $sql .= ' ORDER BY received_at DESC, id DESC LIMIT 1';
+        $sql .= ' ORDER BY m.received_at DESC, m.id DESC LIMIT 1';
 
         $stmt = $this->pdo->prepare($sql);
         $stmt->execute($params);
@@ -492,6 +546,8 @@ final class MessageRepository
         return [
             'id' => (int) $row['id'],
             'addressId' => (int) $row['address_id'],
+            'collectionId' => isset($row['collection_id']) && $row['collection_id'] !== null ? (int) $row['collection_id'] : null,
+            'collectionName' => isset($row['collection_name']) && $row['collection_name'] !== null ? (string) $row['collection_name'] : null,
             'envelopeRecipient' => (string) $row['envelope_recipient'],
             'senderAddress' => (string) $row['sender_address'],
             'senderName' => (string) $row['sender_name'],

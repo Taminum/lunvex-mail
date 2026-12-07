@@ -101,7 +101,7 @@ sudo -u lunvex LUNVEX_ENV_FILE=/etc/lunvex-mail/.env php /opt/lunvex-mail/app/bi
 ```
 
 ### Backups & Retention Composition
-- **Essential backup (`bin/backup.php --mode=essential`, default):** preserves the owner account, domains, addresses, tombstones, settings, `system_policies`, anti-spam lists/rules, and **pinned archive messages + attachments/EMLs** under manifest **v3**. Transient unpinned temporary mail and volatile `system_events` / `admin_audit_logs` are intentionally excluded.
+- **Essential backup (`bin/backup.php --mode=essential`, default):** preserves the owner account, domains, `address_collections`, addresses, tombstones, settings, `system_policies`, anti-spam lists/rules, and **pinned archive messages + attachments/EMLs** under manifest **v4**. Transient unpinned temporary mail and volatile `system_events` / `admin_audit_logs` are intentionally excluded.
 - **Full snapshot (`bin/backup.php --mode=full`):** includes currently existing unpinned messages in addition to essential data for short-lived maintenance or migration cutovers (excluding diagnostic/audit logs, which rotate separately).
 - Store backups off-host with restricted permissions (`2750` `lunvex-backup:lunvex` locally + `0700`/`0600` `lunvex-backup:lunvex-backup` encrypted `rclone crypt`), and verify restore periodically into an isolated test database using `bin/restore.php --from=<dir>`.
 
