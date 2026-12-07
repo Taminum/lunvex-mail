@@ -36,6 +36,9 @@ rm -rf \
     "${STAGE_DIR}/docker" \
     "${STAGE_DIR}/.github" \
     "${STAGE_DIR}/prototype" \
+    "${STAGE_DIR}/docs/screenshots" \
+    "${STAGE_DIR}/docs/prototype.md" \
+    "${STAGE_DIR}"/Lunvex_* \
     "${STAGE_DIR}/phpunit.xml.dist" \
     "${STAGE_DIR}/.gitignore" \
     "${STAGE_DIR}/.gitattributes" \
