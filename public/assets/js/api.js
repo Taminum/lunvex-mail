@@ -85,6 +85,7 @@ export const api = {
         if (params.addressId) qs.set('address_id', String(params.addressId));
         else if (params.uncategorizedOnly) qs.set('collection_id', 'uncategorized');
         else if (params.collectionId) qs.set('collection_id', String(params.collectionId));
+        if (params.domain && params.domain !== 'all') qs.set('domain', String(params.domain));
         if (params.category && params.category !== 'all') qs.set('category', params.category);
         if (params.codesOnly) qs.set('codes', '1');
         if (params.unreadOnly) qs.set('unread', '1');
@@ -141,6 +142,18 @@ export const api = {
     },
     adminRevokeOtherSessions: (password) => request('POST', '/api/admin/security/revoke-sessions', { password }),
     adminReauth: (password) => request('POST', '/api/admin/reauth', { password }),
+    adminListDomains: () => request('GET', '/api/admin/domains'),
+    adminCreateDomain: (payload) => request('POST', '/api/admin/domains', payload),
+    adminUpdateDomain: (id, payload) => request('PATCH', `/api/admin/domains/${id}`, payload),
+    adminCheckDomainDns: (id) => request('POST', `/api/admin/domains/${id}/check-dns`, {}),
+    adminGetDomainDependencies: (id) => request('GET', `/api/admin/domains/${id}/dependencies`),
+    adminArchiveDomain: (id, password) => request('POST', `/api/admin/domains/${id}/archive`, { password }),
+    adminDeleteDomain: (id, payload = {}) => request('DELETE', `/api/admin/domains/${id}`, payload),
+    adminListUsers: () => request('GET', '/api/admin/users'),
+    adminCreateUser: (payload) => request('POST', '/api/admin/users', payload),
+    adminUpdateUser: (id, payload) => request('PATCH', `/api/admin/users/${id}`, payload),
+    adminResetUserPassword: (id, payload) => request('POST', `/api/admin/users/${id}/reset-password`, payload),
+    adminRevokeUserSessions: (id, password) => request('POST', `/api/admin/users/${id}/revoke-sessions`, { password }),
     fetchInlineCidAsDataUrl: async (attachmentId, mimeType) => {
         const res = await fetch(`/api/attachments/${attachmentId}?inline=1`, {
             credentials: 'same-origin',

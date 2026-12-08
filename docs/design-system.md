@@ -1,6 +1,6 @@
-# Lunvex Mail — Carbon Industrial Design System (`v1.2.0`)
+# Lunvex Mail — Carbon Industrial Design System (`v1.3.0-rc.1`)
 
-**Lunvex Mail v1.2.0** implements the approved **Relay Flow 11** visual system directly in the production vanilla-JS / CSS shell (`public/assets/css/app.css`, `public/assets/js/ui.js`, `public/assets/js/app.js`, `public/assets/js/admin.js`) using custom CSS design tokens without build steps, Node.js toolchains, or runtime external font CDNs.
+**Lunvex Mail v1.3.0-rc.1** builds on the approved **Relay Flow 11** / **Carbon Industrial** visual system (`public/assets/css/app.css`, `public/assets/js/ui.js`, `public/assets/js/app.js`, `public/assets/js/admin.js`, `public/assets/js/admin-domains-users.js`), adding a full-width two-zone Administration sidebar layout, responsive stacked data tables, multi-domain pickers, deferred inline form validation, and pointer-based sidebar Drag & Drop with Toast Undo without build steps or Node.js runtime toolchains.
 
 ## 1. Color & Surface Hierarchy
 
@@ -33,7 +33,9 @@
   - Inline **Address Bar** (`.addressbar`): active address picker popover + Copy + single-line Quick Create (`.name-field`, TTL `<select>`, Collection `<select>`, randomizer, Create & Copy, inline validation & clipboard fallback notice).
   - **Inbox List** (`#messageList`): `All / Codes / Unread / Pinned / Spam` tabs, recipient badges (`Personal · domain`), date dividers (`TODAY` / `PREVIOUS`), one-click inline OTP copy (`isRead` unchanged until opened), and pagination.
   - **Closed-by-Default Reader** (`#reader`): opens strictly on explicit message selection, resizable `30%–70%` (`readerShare`), unified `View` dropdown (`Formatted HTML`, `Reader mode`, `Plain text`, `Original HTML`), `Compact` / `Full width` toggle, isolated `<iframe sandbox="">`, safe **Links in message** card (`extractSafeMessageLinks()`), attachment downloads, and collapsible sandbox & SMTP notices.
-- **Shared Primitives:** `<dialog>` native modals (`folderDialog`, `deleteCollectionDialog`, `ttlDialog`, `deleteAddressDialog`, `passwordDialog`, `cmdDialog`, `backupRestoreDialog`), ARIA `menu`/`menuitemradio` popovers, and single bottom-right `.toast` queue.
+  - **Full-Width Administration Shell (`#admin-workspace`):** `.shell.is-admin-view` hides the mail rail/resizer so `#admin-workspace` expands edge-to-edge as a two-zone `.admin-shell` featuring dedicated 10-section `.admin-sidebar` navigation (*Overview*, *Users*, *Domains*, *Storage*, *Backups*, *Mail policy*, *Anti-spam*, *Retention*, *System*, *Logs & Security*), `< 960px` slide-over drawer, and `@container (max-inline-size: 680px)` responsive stacked table cards on narrow mobile viewports (`360px`/`390px`).
+  - **Sidebar Pointer Drag & Drop:** Address rows provide explicit `.side-drag-handle` grips with pointer-events drag state (5px threshold, `450ms` collapsed folder hover auto-expand, `rAF` edge scroll on `#sideTree`, `Escape` cancel, Toast `.toast-action-btn` **Undo** with rapid-move sequence guard, and accessible `…` menu fallback).
+  - **Shared Primitives & Deferred Validation:** `<dialog>` native modals (`folderDialog`, `deleteCollectionDialog`, `ttlDialog`, `deleteAddressDialog`, `passwordDialog`, `cmdDialog`, `backupRestoreDialog`, `userModalDialog`, `userSecurityDialog`, `domainFormDialog`, `domainDnsDialog`, `domainDepsDialog`), ARIA `menu`/`menuitemradio` popovers, and `:user-invalid` / `[aria-invalid="true"]` post-interaction error states (`aria-describedby` linked hints + error containers).
 
 ## 4. Responsive & Accessibility Rules
 

@@ -42,4 +42,33 @@ final class AddressValidatorTest extends TestCase
         self::assertMatchesRegularExpression('/^[a-z0-9]+$/', $generated);
         self::assertFalse(AddressValidator::isReservedLocalPart($generated));
     }
+
+    public function testValidateMailDomainNormalizesUnicodeAndRejectsHostConflicts(): void
+    {
+        $res = AddressValidator::validateMailDomain('  Sub.Example.COM.  ', ['mail.example.test']);
+        self::assertSame('sub.example.com', $res['ascii']);
+        self::assertNull($res['unicode']);
+
+        $idn = AddressValidator::validateMailDomain('Пример.РФ', ['mail.example.test']);
+        self::assertStringStartsWith('xn--', $idn['ascii']);
+        self::assertSame('пример.рф', $idn['unicode']);
+        self::assertSame('пример.рф', AddressValidator::domainToDisplayUnicode($idn['ascii']));
+
+        foreach ([
+            'https://alt.example.com',
+            'alt.example.com:25',
+            '*.example.com',
+            'bad..example.com',
+            'localhost',
+            'localhost.localdomain',
+            'mail.example.test',
+        ] as $invalid) {
+            try {
+                AddressValidator::validateMailDomain($invalid, ['mail.example.test']);
+                self::fail("Expected invalid mail domain '{$invalid}' to be rejected.");
+            } catch (InvalidArgumentException) {
+                self::assertTrue(true);
+            }
+        }
+    }
 }

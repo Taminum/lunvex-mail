@@ -1,10 +1,13 @@
 /* Administration Console Workspace UI renderer for Lunvex Mail */
 
 import { t } from '/assets/js/i18n.js';
+import { renderDomainsTab, renderUsersTab } from '/assets/js/admin-domains-users.js';
 import { escapeHtml, formatBytes, formatDurationHuman, formatLocalDateTime, formatUtcDateTime, iconSvg } from '/assets/js/ui.js';
 
 export const ADMIN_TABS = [
     { id: 'overview', icon: 'inbox' },
+    { id: 'users', icon: 'users' },
+    { id: 'domains', icon: 'globe' },
     { id: 'storage', icon: 'hard-drive' },
     { id: 'backups', icon: 'database' },
     { id: 'mail', icon: 'mail' },
@@ -21,49 +24,64 @@ export function renderAdminWorkspace(container, state) {
 
     const activeTab = ADMIN_TABS.some((tab) => tab.id === state.adminTab) ? state.adminTab : 'overview';
     const data = state.adminData || {};
+    const mobileNavOpen = Boolean(state.adminMobileDrawerOpen);
 
     container.innerHTML = `
-        <div class="admin-container">
-            <div class="admin-header">
-                <div class="admin-header-left">
-                    <button type="button" class="btn btn-secondary btn-sm" id="admin-back-btn">
-                        ${iconSvg('arrow-left', 'icon-sm')}
-                        <span>${escapeHtml(t('admin.backToInbox'))}</span>
+        <div class="admin-shell ${mobileNavOpen ? 'admin-nav-open' : ''}" id="adminShell">
+            <div class="admin-side-shade" id="adminSideShade" ${mobileNavOpen ? '' : 'hidden'} aria-hidden="true"></div>
+
+            <aside class="admin-sidebar" id="adminSidebar" aria-label="${escapeHtml(t('admin.navSectionsLabel'))}">
+                <div class="admin-side-head">
+                    <div class="admin-side-brand">
+                        <span class="admin-title-sm">${escapeHtml(t('admin.title'))}</span>
+                        <span class="muted small">v${escapeHtml(data.overview?.version || state.appVersion || '1.3.0-rc.1')}</span>
+                    </div>
+                    <button type="button" class="icon-btn admin-nav-close-btn" id="adminCloseNavBtn" aria-label="${escapeHtml(t('common.close'))}">
+                        ${iconSvg('panel-left', 'icon-sm')}
                     </button>
-                    <div>
-                        <h1 class="admin-title">${escapeHtml(t('admin.title'))}</h1>
-                        <p class="admin-subtitle">${escapeHtml(t('admin.subtitle'))}</p>
+                </div>
+                <nav class="admin-nav-list" aria-label="${escapeHtml(t('admin.navSectionsLabel'))}">
+                    ${ADMIN_TABS.map(
+                        (tab) => `
+                        <button type="button"
+                                class="admin-nav-btn ${tab.id === activeTab ? 'is-active' : ''}"
+                                data-admin-tab="${tab.id}"
+                                ${tab.id === activeTab ? 'aria-current="page"' : ''}>
+                            ${iconSvg(tab.icon, 'icon-sm')}
+                            <span>${escapeHtml(t('admin.tabs.' + tab.id))}</span>
+                        </button>
+                    `
+                    ).join('')}
+                </nav>
+            </aside>
+
+            <div class="admin-main" id="adminMain">
+                <div class="admin-header">
+                    <div class="admin-header-left">
+                        <button type="button" class="btn btn-secondary btn-sm admin-mobile-nav-btn" id="adminMobileNavBtn" aria-expanded="${mobileNavOpen ? 'true' : 'false'}" aria-controls="adminSidebar">
+                            ${iconSvg('panel-left', 'icon-sm')}
+                            <span>${escapeHtml(t('admin.navMenu'))}</span>
+                        </button>
+                        <div>
+                            <h1 class="admin-title">${escapeHtml(t('admin.tabs.' + activeTab))}</h1>
+                            <p class="admin-subtitle">${escapeHtml(t('admin.subtitle'))}</p>
+                        </div>
+                    </div>
+                    <div class="admin-header-actions">
+                        <button type="button" class="btn btn-secondary btn-sm" id="admin-refresh-btn" ${data.loading ? 'disabled' : ''}>
+                            ${iconSvg('refresh-cw', 'icon-sm')}
+                            <span>${escapeHtml(t('admin.refresh'))}</span>
+                        </button>
                     </div>
                 </div>
-                <div class="admin-header-actions">
-                    <button type="button" class="btn btn-secondary btn-sm" id="admin-refresh-btn" ${data.loading ? 'disabled' : ''}>
-                        ${iconSvg('refresh-cw', 'icon-sm')}
-                        <span>${escapeHtml(t('admin.refresh'))}</span>
-                    </button>
+
+                ${data.error ? `<div class="reader-notice is-warning" role="alert">${iconSvg('shield-alert', 'icon-sm')}<span>${escapeHtml(data.error)}</span></div>` : ''}
+
+                <div class="admin-body" id="admin-tab-content">
+                    ${data.loading && !data.policy && !data.overview
+                        ? `<div class="empty-state"><p class="empty-state-title">${escapeHtml(t('common.loading'))}</p></div>`
+                        : renderActiveAdminTab(activeTab, state)}
                 </div>
-            </div>
-
-            <nav class="admin-tabs" role="tablist" aria-label="${escapeHtml(t('admin.title'))}">
-                ${ADMIN_TABS.map(
-                    (tab) => `
-                    <button type="button"
-                            class="admin-tab-btn ${tab.id === activeTab ? 'is-active' : ''}"
-                            data-admin-tab="${tab.id}"
-                            role="tab"
-                            aria-selected="${tab.id === activeTab ? 'true' : 'false'}">
-                        ${iconSvg(tab.icon, 'icon-sm')}
-                        <span>${escapeHtml(t('admin.tabs.' + tab.id))}</span>
-                    </button>
-                `
-                ).join('')}
-            </nav>
-
-            ${data.error ? `<div class="reader-notice is-warning" role="alert">${iconSvg('shield-alert', 'icon-sm')}<span>${escapeHtml(data.error)}</span></div>` : ''}
-
-            <div class="admin-body" id="admin-tab-content">
-                ${data.loading && !data.policy && !data.overview
-                    ? `<div class="empty-state"><p class="empty-state-title">${escapeHtml(t('common.loading'))}</p></div>`
-                    : renderActiveAdminTab(activeTab, state)}
             </div>
         </div>
     `;
@@ -73,6 +91,10 @@ function renderActiveAdminTab(tab, state) {
     switch (tab) {
         case 'overview':
             return renderOverviewTab(state);
+        case 'users':
+            return renderUsersTab(state);
+        case 'domains':
+            return renderDomainsTab(state);
         case 'storage':
             return renderStorageTab(state);
         case 'backups':
@@ -123,7 +145,32 @@ function renderOverviewTab(state) {
 
     return `
         <div class="admin-stack">
+            <p class="field-hint" style="margin:0;">${escapeHtml(t('admin.overview.systemScopeNote'))}</p>
             <div class="admin-overview-top">
+                <section class="admin-card">
+                    <div class="admin-card-head">
+                        <h2 class="admin-card-title">${escapeHtml(t('admin.overview.usersDomainsTitle'))}</h2>
+                    </div>
+                    <div class="admin-stat-grid">
+                        <div class="admin-stat">
+                            <span class="admin-stat-label">${escapeHtml(t('admin.overview.activeUsers'))}</span>
+                            <span class="admin-stat-value">${Number(c.activeUsers || 0)} <span class="muted small">/ ${Number(c.totalUsers || 0)}</span></span>
+                        </div>
+                        <div class="admin-stat">
+                            <span class="admin-stat-label">${escapeHtml(t('admin.overview.pausedUsers'))}</span>
+                            <span class="admin-stat-value">${Number(c.pausedUsers || 0)}</span>
+                        </div>
+                        <div class="admin-stat">
+                            <span class="admin-stat-label">${escapeHtml(t('admin.overview.activeDomains'))}</span>
+                            <span class="admin-stat-value">${Number(c.activeDomains || 0)} <span class="muted small">/ ${Number(c.totalDomains || 0)}</span></span>
+                        </div>
+                        <div class="admin-stat">
+                            <span class="admin-stat-label">${escapeHtml(t('admin.overview.pendingDomains'))}</span>
+                            <span class="admin-stat-value">${Number(c.pendingDnsDomains || 0)}</span>
+                        </div>
+                    </div>
+                </section>
+
                 <section class="admin-card">
                     <div class="admin-card-head">
                         <h2 class="admin-card-title">${escapeHtml(t('admin.overview.addressesTitle'))}</h2>
@@ -324,6 +371,12 @@ function renderStorageTab(state) {
                             <label class="form-label" for="admin-crit-pct">${escapeHtml(t('admin.storage.criticalPctLabel'))}</label>
                             <input type="number" id="admin-crit-pct" class="text-input" min="51" max="99" value="${Number(pol.criticalThresholdPercent || 95)}" required>
                         </div>
+                    </div>
+
+                    <div class="form-field">
+                        <label class="form-label" for="admin-default-user-quota">${escapeHtml(t('admin.storage.defaultUserQuotaLabel'))}</label>
+                        <input type="number" id="admin-default-user-quota" class="text-input" min="0" step="1" value="${Math.round(Number(pol.defaultUserQuotaBytes || 0) / (1024 * 1024))}" required>
+                        <p class="field-hint">${escapeHtml(t('admin.storage.defaultUserQuotaHint'))}</p>
                     </div>
 
                     <div class="form-field">

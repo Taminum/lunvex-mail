@@ -2,8 +2,15 @@
 
 import { api, ApiError, setCsrfToken, setLoginCsrfToken } from '/assets/js/api.js';
 import { ADMIN_TABS, renderAdminWorkspace } from '/assets/js/admin.js';
+import {
+    renderDomainDepsModalHtml,
+    renderDomainDnsModalHtml,
+    renderDomainFormModalHtml,
+    renderUserModalHtml,
+    renderUserSecurityModalHtml,
+} from '/assets/js/admin-domains-users.js';
 import { getLocale, setLocale, t } from '/assets/js/i18n.js';
-import { copyToClipboard, notifyNewMessages, showToast } from '/assets/js/notifications.js';
+import { copyToClipboard, hideToast, notifyNewMessages, showToast } from '/assets/js/notifications.js';
 import {
     clampNumber,
     clampWidth,
@@ -17,6 +24,7 @@ import {
     resetPrivateSessionState,
     saveReaderHeight,
     saveUiPref,
+    setStorageAccountScope,
 } from '/assets/js/state.js';
 import {
     applyReaderWidthUi,
@@ -50,6 +58,7 @@ let pollTimer = null;
 let searchDebounce = null;
 let activeReaderMessageFetchId = 0;
 let settingsSaveChain = Promise.resolve();
+let activeRefreshPromise = null;
 let latestWidthReqId = 0;
 let lastMenuTriggerEl = null;
 let popMode = '';
@@ -94,9 +103,10 @@ function applyLocale(locale) {
 }
 
 function enqueueSettingsPatch(patch) {
+    if (!state.authenticated) return Promise.resolve();
     settingsSaveChain = settingsSaveChain
         .catch(() => {})
-        .then(() => api.updateSettings(patch));
+        .then(() => (state.authenticated ? api.updateSettings(patch) : Promise.resolve()));
     return settingsSaveChain;
 }
 
@@ -323,7 +333,7 @@ function closeAllPopovers(restoreFocus = false) {
         const b = document.getElementById(btnId);
         if (b) b.setAttribute('aria-expanded', 'false');
     }
-    document.querySelectorAll('[data-msg-more][aria-expanded="true"], [data-collection-menu][aria-expanded="true"]').forEach((b) => {
+    document.querySelectorAll('[data-msg-more][aria-expanded="true"], [data-collection-menu][aria-expanded="true"], [data-address-menu][aria-expanded="true"]').forEach((b) => {
         b.setAttribute('aria-expanded', 'false');
     });
     if (restoreFocus && lastMenuTriggerEl && document.contains(lastMenuTriggerEl)) {
@@ -358,16 +368,28 @@ function positionPopoverNearAnchor(pop, anchorEl, { alignRight = false, widthPx 
 }
 
 function applyWorkspaceViewUi() {
+    if (state.view === 'admin' && state.role !== 'owner') {
+        state.view = 'mail';
+    }
     const view = state.view;
+    const shell = document.getElementById('shell');
     const addrBarEl = document.getElementById('addressBarSection');
     const wsEl = document.getElementById('workspace');
     const addrSec = document.getElementById('addressesSection');
     const setSec = document.getElementById('settingsSection');
     const adminWs = document.getElementById('admin-workspace');
+    const navAdminBtn = document.getElementById('navAdmin');
+    const mainArea = document.getElementById('mainArea');
+    const sidebar = document.getElementById('addressSidebar');
+    const header = document.querySelector('.top');
+    const footer = document.getElementById('appFooter');
+
+    if (navAdminBtn) navAdminBtn.hidden = state.role !== 'owner';
+    if (shell) shell.classList.toggle('is-admin-view', view === 'admin');
 
     document.getElementById('navMail')?.classList.toggle('active', view === 'mail');
     document.getElementById('navAddresses')?.classList.toggle('active', view === 'addresses');
-    document.getElementById('navAdmin')?.classList.toggle('active', view === 'admin');
+    if (navAdminBtn) navAdminBtn.classList.toggle('active', view === 'admin');
     document.getElementById('open-settings-btn')?.classList.toggle('is-active', view === 'settings');
 
     if (addrBarEl) addrBarEl.hidden = view !== 'mail';
@@ -376,21 +398,54 @@ function applyWorkspaceViewUi() {
     if (setSec) setSec.hidden = view !== 'settings';
     if (adminWs) adminWs.hidden = view !== 'admin';
 
-    if (view === 'addresses') {
-        renderAddressesView(addrSec, state);
-    } else if (view === 'settings') {
-        renderSettingsView(setSec, state);
-    } else if (view === 'admin') {
+    if (view === 'admin') {
+        if (sidebar) sidebar.inert = true;
+        if (mainArea) mainArea.inert = true;
+        if (header) header.inert = false;
+        if (footer) footer.inert = false;
+        const activeId = document.activeElement?.id || '';
+        const selStart = activeId === 'admin-users-search' || activeId === 'admin-domains-search'
+            ? document.activeElement.selectionStart
+            : null;
         renderAdminWorkspace(adminWs, state);
+        if (activeId === 'admin-users-search' || activeId === 'admin-domains-search') {
+            const restored = document.getElementById(activeId);
+            if (restored) {
+                restored.focus();
+                if (selStart !== null) {
+                    try {
+                        restored.setSelectionRange(selStart, selStart);
+                    } catch {
+                        // Ignore non-selectable inputs cleanly
+                    }
+                }
+            }
+        }
+    } else {
+        applySidebarLayoutUi();
+        if (view === 'addresses') {
+            renderAddressesView(addrSec, state);
+        } else if (view === 'settings') {
+            renderSettingsView(setSec, state);
+        }
     }
 }
 
 async function setView(nextView, { tab = null, updateHash = true } = {}) {
     closeAllPopovers();
-    const normalized = nextView === 'inbox' ? 'mail' : nextView;
+    let normalized = nextView === 'inbox' ? 'mail' : nextView;
+    if (normalized === 'admin' && state.role !== 'owner') {
+        normalized = 'mail';
+        if (window.location.hash.startsWith('#admin')) {
+            history.replaceState(null, '', window.location.pathname + window.location.search);
+        }
+        showToast(t('errors.ADMIN_REQUIRED'));
+    }
     state.view = normalized;
 
     if (normalized === 'admin') {
+        mobileDrawerOpen = false;
+        state.adminMobileDrawerOpen = false;
         if (tab && ADMIN_TABS.some((x) => x.id === tab)) {
             state.adminTab = tab;
         }
@@ -410,12 +465,12 @@ async function setView(nextView, { tab = null, updateHash = true } = {}) {
 }
 
 async function loadAdminData() {
-    if (!state.authenticated) return;
+    if (!state.authenticated || state.role !== 'owner') return;
     state.adminData = { ...state.adminData, loading: true, error: null };
     applyWorkspaceViewUi();
     try {
         const logsFilter = state.adminData?.logsFilter || {};
-        const [ov, pol, bk, antispam, retention, systemRes, logsRes] = await Promise.all([
+        const [ov, pol, bk, antispam, retention, systemRes, logsRes, domainsRes, usersRes] = await Promise.all([
             api.adminOverview(),
             api.adminGetPolicy(),
             api.adminGetBackups(),
@@ -423,6 +478,8 @@ async function loadAdminData() {
             api.adminGetRetention(),
             api.adminGetSystem(),
             api.adminGetLogs(logsFilter),
+            api.adminListDomains(),
+            api.adminListUsers(),
         ]);
         state.adminData = {
             ...state.adminData,
@@ -436,11 +493,25 @@ async function loadAdminData() {
             retention: retention || null,
             system: systemRes?.system || null,
             logs: logsRes || null,
+            domains: domainsRes || null,
+            users: usersRes || null,
         };
         setOfflineState(false, true);
     } catch (err) {
+        if (!state.authenticated) return;
         if (err instanceof ApiError && err.code === 'NETWORK_ERROR') {
             setOfflineState(false, false);
+        }
+        if (err instanceof ApiError && err.status === 401) {
+            const sess = await api.getSession().catch(() => null);
+            if (sess?.loginCsrf) setLoginCsrfToken(sess.loginCsrf);
+            showLoginScreen(translateApiError(err));
+            return;
+        }
+        if (err instanceof ApiError && err.status === 403) {
+            await setView('mail');
+            showToast(translateApiError(err));
+            return;
         }
         state.adminData = {
             ...state.adminData,
@@ -448,6 +519,7 @@ async function loadAdminData() {
             error: translateApiError(err),
         };
     }
+    if (!state.authenticated) return;
     applyWorkspaceViewUi();
 }
 
@@ -466,11 +538,19 @@ async function refreshAdminLogs() {
 }
 
 function hydrateAuthenticatedSession(session) {
+    state.ownerId = session.ownerId ?? null;
+    setStorageAccountScope(state.ownerId);
     state.authenticated = true;
     state.username = session.username || 'owner';
+    state.role = session.role === 'owner' ? 'owner' : 'user';
     state.appVersion = session.appVersion || '';
     state.primaryDomain = session.primaryDomain || 'example.test';
+    state.domains = Array.isArray(session.domains) ? session.domains : [];
+    state.filterDomains = Array.isArray(session.filterDomains) ? session.filterDomains : [];
+    state.defaultDomain = session.defaultDomain ?? session.settings?.defaultDomain ?? null;
+    state.limits = session.limits || state.limits;
     state.allowRandomAddressGeneration = session.allowRandomAddressGeneration !== false;
+    state.uiRefs.quickDomain = state.defaultDomain || state.domains[0]?.domain || state.primaryDomain;
     if (Array.isArray(session.enabledTtlPresets) && session.enabledTtlPresets.length > 0) {
         state.enabledTtlPresets = session.enabledTtlPresets;
     }
@@ -509,6 +589,17 @@ function hydrateAuthenticatedSession(session) {
 
 function showLoginScreen(errorText = '') {
     stopPolling();
+    if (typeof cancelActiveSidebarDrag === 'function') {
+        cancelActiveSidebarDrag();
+    }
+    closeAllPopovers();
+    document.querySelectorAll('dialog[open]').forEach((dlg) => {
+        if (typeof dlg.close === 'function') dlg.close('');
+    });
+    hideToast();
+    if (window.location.hash.startsWith('#admin')) {
+        history.replaceState(null, '', window.location.pathname + window.location.search);
+    }
     resetPrivateSessionState(state);
     renderLoginView(root, state, errorText);
     bindLoginEvents();
@@ -558,12 +649,18 @@ async function enterAuthenticatedWorkspace() {
 
     const hash = window.location.hash || '';
     if (hash.startsWith('#admin')) {
-        const seg = hash.replace(/^#admin\/?/, '').split('/')[0] || 'overview';
-        await setView('admin', {
-            tab: ADMIN_TABS.some((x) => x.id === seg) ? seg : 'overview',
-            updateHash: false,
-        });
-        await refreshAll({ isPoll: true });
+        if (state.role === 'owner') {
+            const seg = hash.replace(/^#admin\/?/, '').split('/')[0] || 'overview';
+            await setView('admin', {
+                tab: ADMIN_TABS.some((x) => x.id === seg) ? seg : 'overview',
+                updateHash: false,
+            });
+            await refreshAll({ isPoll: true });
+        } else {
+            history.replaceState(null, '', window.location.pathname + window.location.search);
+            await setView('mail', { updateHash: false });
+            await refreshAll({ isPoll: false });
+        }
     } else {
         await setView('mail', { updateHash: false });
         await refreshAll({ isPoll: false });
@@ -596,6 +693,7 @@ async function refreshAll({ isPoll }) {
         addressId: scopeIsAddress(scope) ? scope.id : null,
         collectionId: scopeIsCollection(scope) ? scope.id : null,
         uncategorizedOnly: scopeIsUncategorized(scope),
+        domain: state.filters.domain || 'all',
         category: state.filters.category,
         codesOnly: state.filters.tab === 'codes',
         unreadOnly: state.filters.tab === 'unread',
@@ -608,15 +706,29 @@ async function refreshAll({ isPoll }) {
         perPage: 30,
     };
 
-    try {
-        const [addrRes, msgRes, sysRes] = await Promise.all([
-            api.listAddresses(),
-            api.listMessages(msgQuery),
-            api.getSystemStatus(),
-        ]);
+    const refreshRun = (async () => {
+        try {
+            const [addrRes, msgRes, sysRes] = await Promise.all([
+                api.listAddresses(),
+                api.listMessages(msgQuery),
+                api.getSystemStatus(),
+            ]);
+            if (!state.authenticated) return;
 
-        setOfflineState(!navigator.onLine, true);
+            setOfflineState(!navigator.onLine, true);
         state.addresses = addrRes.addresses || [];
+        if (Array.isArray(addrRes.domains)) {
+            state.domains = addrRes.domains;
+        }
+        if (Array.isArray(addrRes.filterDomains)) {
+            state.filterDomains = addrRes.filterDomains;
+        }
+        if (addrRes.limits) {
+            state.limits = addrRes.limits;
+        }
+        if (addrRes.defaultDomain !== undefined) {
+            state.defaultDomain = addrRes.defaultDomain;
+        }
         if (Array.isArray(addrRes.collections)) {
             state.collections = addrRes.collections;
             if (!state.collectionsAutoExpandedOnce && state.collections.length > 0) {
@@ -660,22 +772,32 @@ async function refreshAll({ isPoll }) {
         renderFooterStorage(state);
         if (state.view === 'addresses') {
             renderAddressesView(document.getElementById('addressesSection'), state);
+        } else if (state.view === 'settings') {
+            renderSettingsView(document.getElementById('settingsSection'), state);
         }
-    } catch (err) {
-        if (err instanceof ApiError && err.status === 401) {
-            const sess = await api.getSession().catch(() => null);
-            if (sess?.loginCsrf) setLoginCsrfToken(sess.loginCsrf);
-            showLoginScreen(t('errors.AUTH_REQUIRED'));
-            return;
+        } catch (err) {
+            if (!state.authenticated) return;
+            if (err instanceof ApiError && err.status === 401) {
+                const sess = await api.getSession().catch(() => null);
+                if (sess?.loginCsrf) setLoginCsrfToken(sess.loginCsrf);
+                showLoginScreen(translateApiError(err));
+                return;
+            }
+            if (err instanceof ApiError && (err.code === 'NETWORK_ERROR' || err.status >= 500)) {
+                setOfflineState(!navigator.onLine, false);
+                return;
+            }
+            if (!isPoll) {
+                showToast(translateApiError(err));
+            }
+        } finally {
+            if (activeRefreshPromise === refreshRun) {
+                activeRefreshPromise = null;
+            }
         }
-        if (err instanceof ApiError && (err.code === 'NETWORK_ERROR' || err.status >= 500)) {
-            setOfflineState(!navigator.onLine, false);
-            return;
-        }
-        if (!isPoll) {
-            showToast(translateApiError(err));
-        }
-    }
+    })();
+    activeRefreshPromise = refreshRun;
+    return refreshRun;
 }
 
 async function openMessage(messageId, { markRead = true, pushMobileHistory = true } = {}) {
@@ -940,6 +1062,99 @@ function openCollectionMenuPopover(anchorEl, collectionId) {
     lastMenuTriggerEl = anchorEl;
 }
 
+async function moveAddressToCollectionWithUndo(addressId, targetColId, { enableUndo = true } = {}) {
+    const addr = state.addresses.find((a) => Number(a.id) === Number(addressId));
+    if (!addr) return;
+    const prevColId = addr.collectionId ?? null;
+    if ((prevColId === null && targetColId === null) || Number(prevColId) === Number(targetColId)) {
+        return;
+    }
+
+    if (!state.dndState) state.dndState = { draggingAddressId: null, dropTargetCollectionKey: null, moveSeqByAddress: {} };
+    if (!state.dndState.moveSeqByAddress) state.dndState.moveSeqByAddress = {};
+    const mySeq = (state.dndState.moveSeqByAddress[addressId] || 0) + 1;
+    state.dndState.moveSeqByAddress[addressId] = mySeq;
+
+    try {
+        const res = await api.updateAddressCollection(addressId, targetColId);
+        if (Array.isArray(res.collections)) state.collections = res.collections;
+        if (res.address) {
+            const idx = state.addresses.findIndex((a) => Number(a.id) === Number(addressId));
+            if (idx !== -1) state.addresses[idx] = res.address;
+        }
+        state.expandedCollectionKeys.add(targetColId === null ? 'uncategorized' : String(targetColId));
+        renderSidebar(state);
+        renderAddressBar(state);
+        if (state.view === 'addresses') {
+            renderAddressesView(document.getElementById('addressesSection'), state);
+        }
+
+        const msg = t('collections.movedToast', { name: getCollectionDisplayName(targetColId, state.collections) });
+        if (enableUndo) {
+            showToast(msg, {
+                actionLabel: t('collections.undoAction'),
+                durationMs: 6500,
+                onAction: async () => {
+                    if ((state.dndState?.moveSeqByAddress?.[addressId] || 0) !== mySeq) return;
+                    await moveAddressToCollectionWithUndo(addressId, prevColId, { enableUndo: false });
+                },
+            });
+        } else {
+            showToast(msg);
+        }
+    } catch (err) {
+        showToast(translateApiError(err));
+        await refreshAll({ isPoll: true });
+    }
+}
+
+function openAddressSidebarMenuPopover(anchorEl, addressId) {
+    const pop = document.getElementById('pop');
+    const addr = state.addresses.find((a) => Number(a.id) === Number(addressId));
+    if (!pop || !addr) return;
+    const wasSame = !pop.hidden && popMode === `addr-menu-${addressId}`;
+    closeAllPopovers();
+    if (wasSame) return;
+    popMode = `addr-menu-${addressId}`;
+
+    const cols = state.collections || [];
+    const curCol = addr.collectionId === null || addr.collectionId === undefined ? 'uncategorized' : String(addr.collectionId);
+    const isPaused = addr.status === 'paused';
+
+    const moveButtons = [
+        `<div class="small muted" style="padding:0.25rem 0.65rem; font-weight:650;">${escapeHtml(t('collections.moveAction'))}</div>`,
+        ...cols.map((c) => {
+            const selected = curCol === String(c.id);
+            return `<button type="button" class="menu-btn ${selected ? 'is-selected' : ''}" role="menuitemradio" aria-checked="${selected ? 'true' : 'false'}" data-quick-move-addr="${addr.id}" data-target-col="${c.id}">
+                <span class="menu-item-check" aria-hidden="true">${selected ? iconSvg('check', 'icon-sm') : ''}</span>
+                ${iconSvg('folder', 'icon-sm')}
+                <span>${escapeHtml(c.name)}</span>
+            </button>`;
+        }),
+        `<button type="button" class="menu-btn ${curCol === 'uncategorized' ? 'is-selected' : ''}" role="menuitemradio" aria-checked="${curCol === 'uncategorized' ? 'true' : 'false'}" data-quick-move-addr="${addr.id}" data-target-col="uncategorized">
+            <span class="menu-item-check" aria-hidden="true">${curCol === 'uncategorized' ? iconSvg('check', 'icon-sm') : ''}</span>
+            ${iconSvg('inbox', 'icon-sm')}
+            <span>${escapeHtml(t('sidebar.uncategorized'))}</span>
+        </button>`,
+    ].join('');
+
+    pop.innerHTML = `
+        <div role="menu" focusgroup="menu nomemory">
+            <button type="button" class="menu-btn" role="menuitem" data-copy="${escapeHtml(addr.fullAddress)}">${iconSvg('copy', 'icon-sm')}<span>${escapeHtml(t('common.copy'))}</span></button>
+            <button type="button" class="menu-btn" role="menuitem" data-open-address-inbox="${addr.id}">${iconSvg('inbox', 'icon-sm')}<span>${escapeHtml(t('addresses.openInbox'))}</span></button>
+            <button type="button" class="menu-btn" role="menuitem" data-open-ttl-modal="${addr.id}">${iconSvg('clock', 'icon-sm')}<span>${escapeHtml(t('addresses.changeTtl'))}</span></button>
+            <button type="button" class="menu-btn" role="menuitem" data-toggle-pause="${addr.id}">${iconSvg(isPaused ? 'play' : 'pause', 'icon-sm')}<span>${escapeHtml(t(isPaused ? 'addresses.resume' : 'addresses.pause'))}</span></button>
+            <div class="popover-divider" role="separator"></div>
+            ${moveButtons}
+            <div class="popover-divider" role="separator"></div>
+            <button type="button" class="menu-btn danger" role="menuitem" data-open-delete-addr="${addr.id}">${iconSvg('trash-2', 'icon-sm')}<span>${escapeHtml(t('common.delete'))}</span></button>
+        </div>
+    `;
+    positionPopoverNearAnchor(pop, anchorEl, { alignRight: false, widthPx: 250 });
+    anchorEl.setAttribute('aria-expanded', 'true');
+    lastMenuTriggerEl = anchorEl;
+}
+
 function openMessageActionsPopover(anchorEl, msgId) {
     const pop = document.getElementById('pop');
     const msg =
@@ -1189,13 +1404,17 @@ function getCommands() {
             icon: 'settings',
             run: () => setView('settings'),
         },
-        {
-            id: 'admin',
-            label: t('commands.openAdmin'),
-            shortcut: '',
-            icon: 'sliders-horizontal',
-            run: () => setView('admin', { tab: 'overview' }),
-        },
+        ...(state.role === 'owner'
+            ? [
+                  {
+                      id: 'admin',
+                      label: t('commands.openAdmin'),
+                      shortcut: '',
+                      icon: 'sliders-horizontal',
+                      run: () => setView('admin', { tab: 'overview' }),
+                  },
+              ]
+            : []),
     ];
 }
 
@@ -1303,10 +1522,18 @@ async function createAddressFromQuickForm({ forceRandom = false } = {}) {
     const localInput = document.getElementById('quickLocal');
     const ttlSelect = document.getElementById('quickTTL');
     const colSelect = document.getElementById('quickFolder');
+    const domainSelect = document.getElementById('quickDomainSelect');
+
+    if (!Array.isArray(state.domains) || state.domains.length === 0) {
+        state.uiRefs.quickError = t('errors.NO_ALLOWED_DOMAINS');
+        renderAddressBar(state);
+        return;
+    }
 
     const rawLocal = forceRandom ? '' : (localInput?.value ?? state.uiRefs.quickLocal ?? '').trim();
     const ttlPreset = ttlSelect?.value || state.uiRefs.quickTtl || state.settings.defaultTtl || '24h';
     const colChoice = colSelect?.value || state.uiRefs.quickCollection || 'auto';
+    const domainChoice = (domainSelect && !domainSelect.hidden ? domainSelect.value : '') || state.uiRefs.quickDomain || state.domains[0]?.domain || state.primaryDomain;
 
     state.uiRefs.quickError = '';
     state.uiRefs.quickCreatedManualFallback = null;
@@ -1335,10 +1562,15 @@ async function createAddressFromQuickForm({ forceRandom = false } = {}) {
         const res = await api.createAddress({
             random: rawLocal === '',
             localPart: rawLocal !== '' ? rawLocal.toLowerCase() : null,
+            domain: domainChoice || null,
             ttlPreset,
             collectionId: collectionPayload,
         });
         const created = res.address;
+        if (created?.domain) {
+            state.defaultDomain = created.domain;
+            state.uiRefs.quickDomain = created.domain;
+        }
         if (Array.isArray(res.collections)) {
             state.collections = res.collections;
         }
@@ -1481,6 +1713,20 @@ function bindWorkspaceEvents() {
     });
     document.getElementById('quickTTL')?.addEventListener('change', (e) => {
         state.uiRefs.quickTtl = e.target.value;
+    });
+    document.getElementById('quickDomainSelect')?.addEventListener('change', (e) => {
+        const nextDomain = e.target.value;
+        state.uiRefs.quickDomain = nextDomain;
+        state.defaultDomain = nextDomain;
+        if (nextDomain) {
+            enqueueSettingsPatch({ defaultDomain: nextDomain }).catch(() => {});
+        }
+    });
+    document.getElementById('inboxDomainFilter')?.addEventListener('change', async (e) => {
+        state.filters.domain = e.target.value || 'all';
+        state.filters.page = 1;
+        closeReader();
+        await refreshAll({ isPoll: false });
     });
     document.getElementById('quickFolder')?.addEventListener('change', (e) => {
         state.uiRefs.quickCollection = e.target.value;
@@ -1774,6 +2020,23 @@ document.addEventListener('click', async (e) => {
         return;
     }
 
+    const addrMenuBtn = target.closest('[data-address-menu]');
+    if (addrMenuBtn) {
+        e.stopPropagation();
+        openAddressSidebarMenuPopover(addrMenuBtn, Number(addrMenuBtn.dataset.addressMenu));
+        return;
+    }
+
+    const quickMoveBtn = target.closest('[data-quick-move-addr]');
+    if (quickMoveBtn) {
+        const addressId = Number(quickMoveBtn.dataset.quickMoveAddr);
+        const rawTarget = quickMoveBtn.dataset.targetCol;
+        const targetColId = rawTarget === 'uncategorized' ? null : Number(rawTarget);
+        closeAllPopovers();
+        await moveAddressToCollectionWithUndo(addressId, targetColId, { enableUndo: true });
+        return;
+    }
+
     const sideAddrBtn = target.closest('[data-side-address]');
     if (sideAddrBtn) {
         await selectScope({ type: 'address', id: Number(sideAddrBtn.dataset.sideAddress) });
@@ -1832,6 +2095,7 @@ document.addEventListener('click', async (e) => {
         state.filters = {
             tab: 'all',
             category: 'all',
+            domain: 'all',
             attachmentsOnly: false,
             sort: 'desc',
             search: '',
@@ -2110,6 +2374,11 @@ document.addEventListener('click', async (e) => {
         return;
     }
     if (target.closest('#settingsLogoutBtn')) {
+        const logoutBtn = target.closest('#settingsLogoutBtn');
+        if (logoutBtn) logoutBtn.disabled = true;
+        stopPolling();
+        state.authenticated = false;
+        await Promise.allSettled([settingsSaveChain, activeRefreshPromise]);
         try {
             await api.logout();
         } catch {
@@ -2167,12 +2436,23 @@ document.addEventListener('click', async (e) => {
     }
 
     // Administration console interactions
+    if (target.closest('#adminMobileNavBtn')) {
+        state.adminMobileDrawerOpen = !state.adminMobileDrawerOpen;
+        applyWorkspaceViewUi();
+        return;
+    }
+    if (target.closest('#adminCloseNavBtn') || target.closest('#adminSideShade')) {
+        state.adminMobileDrawerOpen = false;
+        applyWorkspaceViewUi();
+        return;
+    }
     if (target.closest('#admin-refresh-btn')) {
         await loadAdminData();
         return;
     }
     const adminTabBtn = target.closest('[data-admin-tab]');
     if (adminTabBtn) {
+        state.adminMobileDrawerOpen = false;
         await setView('admin', { tab: adminTabBtn.dataset.adminTab });
         return;
     }
@@ -2397,6 +2677,11 @@ document.addEventListener('change', async (e) => {
         renderAddressesView(document.getElementById('addressesSection'), state);
         return;
     }
+    if (target.id === 'addressDomainSelect') {
+        state.addressViewDomainFilter = target.value || 'all';
+        renderAddressesView(document.getElementById('addressesSection'), state);
+        return;
+    }
     if (target.id === 'addressStatusSelect') {
         state.addressViewStatusFilter = target.value;
         renderAddressesView(document.getElementById('addressesSection'), state);
@@ -2406,22 +2691,7 @@ document.addEventListener('change', async (e) => {
         const addressId = Number(target.dataset.moveAddressCollection);
         const val = target.value;
         const nextColId = val === 'none' ? null : Number(val);
-        try {
-            const res = await api.updateAddressCollection(addressId, nextColId);
-            if (Array.isArray(res.collections)) state.collections = res.collections;
-            if (res.address) {
-                const idx = state.addresses.findIndex((a) => a.id === addressId);
-                if (idx !== -1) state.addresses[idx] = res.address;
-            }
-            if (nextColId !== null) state.expandedCollectionKeys.add(String(nextColId));
-            showToast(t('collections.movedToast', { name: getCollectionDisplayName(nextColId, state.collections) }));
-            renderSidebar(state);
-            renderAddressBar(state);
-            renderAddressesView(document.getElementById('addressesSection'), state);
-        } catch (err) {
-            showToast(translateApiError(err));
-            await refreshAll({ isPoll: true });
-        }
+        await moveAddressToCollectionWithUndo(addressId, nextColId, { enableUndo: true });
     }
 });
 
@@ -2441,6 +2711,7 @@ document.addEventListener('submit', async (e) => {
         const warningThresholdPercent = Number(document.getElementById('admin-warn-pct')?.value || 80);
         const criticalThresholdPercent = Number(document.getElementById('admin-crit-pct')?.value || 95);
         const diskReserveBytes = Math.round(Number(document.getElementById('admin-disk-reserve')?.value || 0) * 1024 * 1024);
+        const defaultUserQuotaBytes = Math.max(0, Math.round(Number(document.getElementById('admin-default-user-quota')?.value || 0) * 1024 * 1024));
 
         try {
             const res = await api.adminUpdateStoragePolicy({
@@ -2448,6 +2719,7 @@ document.addEventListener('submit', async (e) => {
                 warningThresholdPercent,
                 criticalThresholdPercent,
                 diskReserveBytes,
+                defaultUserQuotaBytes,
             });
             state.adminData = {
                 ...state.adminData,
@@ -2772,6 +3044,12 @@ window.addEventListener('hashchange', async () => {
     if (!state.authenticated) return;
     const h = window.location.hash || '';
     if (h.startsWith('#admin')) {
+        if (state.role !== 'owner') {
+            history.replaceState(null, '', window.location.pathname + window.location.search);
+            await setView('mail', { updateHash: false });
+            showToast(t('errors.ADMIN_REQUIRED'));
+            return;
+        }
         const seg = h.replace(/^#admin\/?/, '').split('/')[0] || 'overview';
         await setView('admin', {
             tab: ADMIN_TABS.some((x) => x.id === seg) ? seg : 'overview',
@@ -2807,6 +3085,10 @@ document.addEventListener('keydown', (e) => {
     }
 
     if (e.key === 'Escape') {
+        if (cancelActiveSidebarDrag()) {
+            e.preventDefault();
+            return;
+        }
         const hadPopover = ['pop', 'reader-view-popover', 'reader-more-popover'].some(
             (id) => !document.getElementById(id)?.hidden
         );
@@ -2894,6 +3176,610 @@ document.addEventListener('keydown', (e) => {
     }
 });
 
+let activeSidebarDrag = null;
+
+function cancelActiveSidebarDrag() {
+    if (!activeSidebarDrag) return false;
+    const prev = activeSidebarDrag;
+    activeSidebarDrag = null;
+    if (prev.hoverExpandTimer) clearTimeout(prev.hoverExpandTimer);
+    if (prev.scrollRaf) cancelAnimationFrame(prev.scrollRaf);
+    window.removeEventListener('pointermove', prev.onMove);
+    window.removeEventListener('pointerup', prev.onUp);
+    window.removeEventListener('pointercancel', prev.onCancel);
+    const previewEl = document.getElementById('dndDragPreview');
+    if (previewEl) {
+        previewEl.hidden = true;
+        previewEl.textContent = '';
+    }
+    document.querySelectorAll('.folder-group.is-drop-target').forEach((el) => el.classList.remove('is-drop-target'));
+    if (state.dndState) {
+        const wasActive = Boolean(prev.active);
+        state.dndState.draggingAddressId = null;
+        state.dndState.dropTargetCollectionKey = null;
+        if (wasActive && state.authenticated) {
+            renderSidebar(state);
+        }
+    }
+    return prev.active;
+}
+
+function bindSidebarDragAndDrop() {
+    document.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0 || !state.authenticated) return;
+        const handleBtn = e.target.closest('[data-drag-address]');
+        if (!handleBtn) return;
+
+        const addressId = Number(handleBtn.dataset.dragAddress);
+        const addr = state.addresses.find((a) => Number(a.id) === addressId);
+        if (!addr || addr.status === 'deleted') return;
+
+        cancelActiveSidebarDrag();
+        e.preventDefault();
+
+        const dragCtx = {
+            active: false,
+            pointerId: e.pointerId,
+            addressId,
+            fullAddress: addr.fullAddress,
+            sourceColKey: addr.collectionId === null || addr.collectionId === undefined ? 'uncategorized' : String(addr.collectionId),
+            startX: e.clientX,
+            startY: e.clientY,
+            lastY: e.clientY,
+            targetColKey: null,
+            hoverExpandColKey: null,
+            hoverExpandTimer: null,
+            scrollRaf: null,
+            onMove: null,
+            onUp: null,
+            onCancel: null,
+        };
+
+        const runEdgeAutoScroll = () => {
+            if (!activeSidebarDrag || activeSidebarDrag !== dragCtx || !dragCtx.active) return;
+            const sideTree = document.getElementById('sideTree');
+            if (sideTree) {
+                const rect = sideTree.getBoundingClientRect();
+                const edgeZone = 34;
+                if (dragCtx.lastY >= rect.top - 12 && dragCtx.lastY <= rect.bottom + 12) {
+                    if (dragCtx.lastY < rect.top + edgeZone) {
+                        sideTree.scrollTop -= 6;
+                    } else if (dragCtx.lastY > rect.bottom - edgeZone) {
+                        sideTree.scrollTop += 6;
+                    }
+                }
+            }
+            dragCtx.scrollRaf = requestAnimationFrame(runEdgeAutoScroll);
+        };
+
+        dragCtx.onMove = (ev) => {
+            if (ev.pointerId !== dragCtx.pointerId) return;
+            dragCtx.lastY = ev.clientY;
+
+            if (!dragCtx.active) {
+                const dist = Math.hypot(ev.clientX - dragCtx.startX, ev.clientY - dragCtx.startY);
+                if (dist < 5) return;
+                dragCtx.active = true;
+                closeAllPopovers();
+                if (!state.dndState) state.dndState = { draggingAddressId: null, dropTargetCollectionKey: null, moveSeqByAddress: {} };
+                state.dndState.draggingAddressId = dragCtx.addressId;
+                renderSidebar(state);
+                const previewEl = document.getElementById('dndDragPreview');
+                if (previewEl) {
+                    previewEl.textContent = dragCtx.fullAddress;
+                    previewEl.hidden = false;
+                }
+                dragCtx.scrollRaf = requestAnimationFrame(runEdgeAutoScroll);
+            }
+
+            const previewEl = document.getElementById('dndDragPreview');
+            if (previewEl && !previewEl.hidden) {
+                previewEl.style.transform = `translate3d(${Math.round(ev.clientX + 12)}px, ${Math.round(ev.clientY + 12)}px, 0)`;
+            }
+
+            const under = document.elementFromPoint(ev.clientX, ev.clientY);
+            const dropGroup = under?.closest('.folder-group[data-drop-collection]');
+            const nextKey = dropGroup ? String(dropGroup.dataset.dropCollection) : null;
+
+            if (nextKey !== dragCtx.targetColKey) {
+                dragCtx.targetColKey = nextKey;
+                if (state.dndState) state.dndState.dropTargetCollectionKey = nextKey;
+                document.querySelectorAll('.folder-group.is-drop-target').forEach((el) => el.classList.remove('is-drop-target'));
+                if (dropGroup) dropGroup.classList.add('is-drop-target');
+
+                if (dragCtx.hoverExpandTimer) {
+                    clearTimeout(dragCtx.hoverExpandTimer);
+                    dragCtx.hoverExpandTimer = null;
+                }
+                dragCtx.hoverExpandColKey = null;
+
+                if (nextKey && !state.expandedCollectionKeys.has(nextKey)) {
+                    dragCtx.hoverExpandColKey = nextKey;
+                    dragCtx.hoverExpandTimer = setTimeout(() => {
+                        if (!activeSidebarDrag || activeSidebarDrag !== dragCtx || dragCtx.targetColKey !== nextKey) return;
+                        state.expandedCollectionKeys.add(nextKey);
+                        renderSidebar(state);
+                        const reFound = document.querySelector(`.folder-group[data-drop-collection="${CSS.escape(nextKey)}"]`);
+                        if (reFound) reFound.classList.add('is-drop-target');
+                    }, 450);
+                }
+            }
+        };
+
+        dragCtx.onUp = async (ev) => {
+            if (ev.pointerId !== dragCtx.pointerId) return;
+            const wasActive = dragCtx.active;
+            const dropKey = dragCtx.targetColKey;
+            const srcKey = dragCtx.sourceColKey;
+            const addrId = dragCtx.addressId;
+            cancelActiveSidebarDrag();
+            if (!wasActive || !dropKey || dropKey === srcKey) return;
+            const targetColId = dropKey === 'uncategorized' ? null : Number(dropKey);
+            await moveAddressToCollectionWithUndo(addrId, targetColId, { enableUndo: true });
+        };
+
+        dragCtx.onCancel = (ev) => {
+            if (ev.pointerId !== dragCtx.pointerId) return;
+            cancelActiveSidebarDrag();
+        };
+
+        activeSidebarDrag = dragCtx;
+        window.addEventListener('pointermove', dragCtx.onMove);
+        window.addEventListener('pointerup', dragCtx.onUp);
+        window.addEventListener('pointercancel', dragCtx.onCancel);
+    });
+}
+
+function syncFieldAriaValidity(inputEl, forceCheck = false) {
+    if (!inputEl || !inputEl.dataset || !inputEl.dataset.error) return true;
+    const errorId = inputEl.dataset.error;
+    const baseDesc = (inputEl.dataset.baseDescribedby ?? inputEl.getAttribute('aria-describedby') ?? '').trim();
+    if (!inputEl.dataset.baseDescribedby) inputEl.dataset.baseDescribedby = baseDesc;
+    if (!forceCheck && !inputEl.dataset.interacted) return true;
+    inputEl.dataset.interacted = '1';
+
+    const valid = inputEl.checkValidity();
+    if (valid) {
+        inputEl.removeAttribute('aria-invalid');
+        if (baseDesc) inputEl.setAttribute('aria-describedby', baseDesc);
+        else inputEl.removeAttribute('aria-describedby');
+    } else {
+        inputEl.setAttribute('aria-invalid', 'true');
+        const nextDesc = [baseDesc, errorId].filter(Boolean).join(' ');
+        if (nextDesc) inputEl.setAttribute('aria-describedby', nextDesc);
+    }
+    return valid;
+}
+
+function validateFormControlsAfterSubmit(formEl) {
+    let firstInvalid = null;
+    formEl.querySelectorAll('input, select, textarea').forEach((el) => {
+        if (el.disabled || el.readOnly) return;
+        const ok = syncFieldAriaValidity(el, true);
+        if (!ok && !firstInvalid) firstInvalid = el;
+    });
+    if (firstInvalid) firstInvalid.focus();
+    return firstInvalid === null;
+}
+
+function showInlineModalError(elId, message) {
+    const el = document.getElementById(elId);
+    if (!el) return;
+    if (message) {
+        el.textContent = message;
+        el.hidden = false;
+    } else {
+        el.textContent = '';
+        el.hidden = true;
+    }
+}
+
+function findAdminUserById(userId) {
+    const list = state.adminData?.users?.users;
+    return Array.isArray(list) ? list.find((u) => Number(u.id) === Number(userId)) || null : null;
+}
+
+function findAdminDomainById(domainId) {
+    const list = state.adminData?.domains?.domains;
+    return Array.isArray(list) ? list.find((d) => Number(d.id) === Number(domainId)) || null : null;
+}
+
+function openUserModal(userId = null) {
+    const user = userId !== null ? findAdminUserById(userId) : null;
+    const titleEl = document.getElementById('userModalTitle');
+    const bodyEl = document.getElementById('userModalBody');
+    if (!bodyEl) return;
+    if (titleEl) titleEl.textContent = user ? t('admin.users.editTitle') : t('admin.users.createTitle');
+    bodyEl.innerHTML = renderUserModalHtml(user, state.adminData?.domains, state.adminData?.policy);
+
+    const activeOwnersCount = (state.adminData?.users?.users || []).filter((u) => u.role === 'owner' && u.status === 'active').length;
+    const isSelf = user && Number(user.id) === Number(state.ownerId);
+    const lockOwnerRole = Boolean(user && user.role === 'owner' && (isSelf || (user.status === 'active' && activeOwnersCount <= 1)));
+    const lockOwnerStatus = Boolean(user && user.role === 'owner' && (isSelf || (user.status === 'active' && activeOwnersCount <= 1)));
+    const roleEl = document.getElementById('userFormRole');
+    const statusEl = document.getElementById('userFormStatus');
+    if (roleEl && lockOwnerRole) roleEl.disabled = true;
+    if (statusEl && lockOwnerStatus) statusEl.disabled = true;
+
+    showDialogModal('userModalDialog');
+    (user ? roleEl : document.getElementById('userFormUsername'))?.focus();
+}
+
+function openUserSecurityModal(userId) {
+    const user = findAdminUserById(userId);
+    const titleEl = document.getElementById('userSecurityTitle');
+    const bodyEl = document.getElementById('userSecurityBody');
+    if (!user || !bodyEl) return;
+    if (titleEl) titleEl.textContent = t('admin.users.securityTitle');
+    bodyEl.innerHTML = renderUserSecurityModalHtml(user);
+    showDialogModal('userSecurityDialog');
+    document.getElementById('userResetPwInput')?.focus();
+}
+
+function openDomainFormModal(domainId = null) {
+    const domain = domainId !== null ? findAdminDomainById(domainId) : null;
+    const titleEl = document.getElementById('domainFormTitle');
+    const bodyEl = document.getElementById('domainFormBody');
+    if (!bodyEl) return;
+    if (titleEl) titleEl.textContent = domain ? t('admin.domains.editTitle') : t('admin.domains.addTitle');
+    bodyEl.innerHTML = renderDomainFormModalHtml(domain, state.adminData?.users);
+    const statusEl = document.getElementById('domainFormStatus');
+    const defEl = document.getElementById('domainFormDefault');
+    if (statusEl && defEl && statusEl.value !== 'active') {
+        defEl.disabled = true;
+    }
+    showDialogModal('domainFormDialog');
+    (domain ? document.getElementById('domainFormDisplayName') : document.getElementById('domainFormName'))?.focus();
+}
+
+function openDomainDnsModal(domainId, report = null) {
+    const domain = findAdminDomainById(domainId);
+    const bodyEl = document.getElementById('domainDnsBody');
+    if (!domain || !bodyEl) return;
+    const domainsPayload = state.adminData?.domains || {};
+    const effectiveReport = report || domain.dnsLastReport || null;
+    bodyEl.innerHTML = renderDomainDnsModalHtml(
+        domain,
+        effectiveReport,
+        domainsPayload.mailHost || 'mail.example.test',
+        Boolean(domainsPayload.ipv6Enabled)
+    );
+    showDialogModal('domainDnsDialog');
+}
+
+async function openDomainDepsModal(domainId) {
+    const domain = findAdminDomainById(domainId);
+    const bodyEl = document.getElementById('domainDepsBody');
+    if (!domain || !bodyEl) return;
+    try {
+        const res = await api.adminGetDomainDependencies(domainId);
+        bodyEl.innerHTML = renderDomainDepsModalHtml(domain, res.dependencies || {});
+        showDialogModal('domainDepsDialog');
+    } catch (err) {
+        showToast(translateApiError(err));
+    }
+}
+
+document.addEventListener('blur', (e) => {
+    if (e.target instanceof HTMLElement && e.target.dataset?.error) {
+        syncFieldAriaValidity(e.target, true);
+    }
+}, true);
+
+document.addEventListener('input', (e) => {
+    const target = e.target;
+    if (target instanceof HTMLElement && target.dataset?.error && target.dataset?.interacted) {
+        syncFieldAriaValidity(target, true);
+    }
+    if (!state.authenticated || state.role !== 'owner') return;
+    if (target.id === 'admin-users-search') {
+        if (!state.adminData.usersFilter) state.adminData.usersFilter = { q: '', status: 'all', role: 'all' };
+        state.adminData.usersFilter.q = target.value;
+        applyWorkspaceViewUi();
+    } else if (target.id === 'admin-domains-search') {
+        if (!state.adminData.domainsFilter) state.adminData.domainsFilter = { q: '', status: 'all' };
+        state.adminData.domainsFilter.q = target.value;
+        applyWorkspaceViewUi();
+    }
+}, true);
+
+document.addEventListener('change', (e) => {
+    if (!state.authenticated || state.role !== 'owner') return;
+    const tEl = e.target;
+    if (tEl.id === 'admin-users-role-filter') {
+        state.adminData.usersFilter = { ...(state.adminData.usersFilter || { q: '', status: 'all', role: 'all' }), role: tEl.value || 'all' };
+        applyWorkspaceViewUi();
+    } else if (tEl.id === 'admin-users-status-filter') {
+        state.adminData.usersFilter = { ...(state.adminData.usersFilter || { q: '', status: 'all', role: 'all' }), status: tEl.value || 'all' };
+        applyWorkspaceViewUi();
+    } else if (tEl.id === 'admin-domains-status-filter') {
+        state.adminData.domainsFilter = { ...(state.adminData.domainsFilter || { q: '', status: 'all' }), status: tEl.value || 'all' };
+        applyWorkspaceViewUi();
+    } else if (tEl.id === 'userFormRole') {
+        const isOwner = tEl.value === 'owner';
+        const checks = document.getElementById('userFormDomainChecks');
+        const note = document.getElementById('userFormOwnerDomainsNote');
+        if (checks) checks.hidden = isOwner;
+        if (note) note.hidden = !isOwner;
+    } else if (tEl.id === 'domainFormStatus') {
+        const defBox = document.getElementById('domainFormDefault');
+        if (defBox) {
+            const isActive = tEl.value === 'active';
+            defBox.disabled = !isActive;
+            if (!isActive) defBox.checked = false;
+        }
+    }
+});
+
+document.addEventListener('click', async (e) => {
+    if (!state.authenticated || state.role !== 'owner') return;
+    const target = e.target;
+
+    if (target.closest('#admin-user-create-btn')) {
+        openUserModal(null);
+        return;
+    }
+    const editUserBtn = target.closest('[data-admin-user-edit]');
+    if (editUserBtn) {
+        openUserModal(Number(editUserBtn.dataset.adminUserEdit));
+        return;
+    }
+    const secUserBtn = target.closest('[data-admin-user-resetpw]') || target.closest('[data-admin-user-revoke]');
+    if (secUserBtn) {
+        const uid = Number(secUserBtn.dataset.adminUserResetpw || secUserBtn.dataset.adminUserRevoke);
+        openUserSecurityModal(uid);
+        return;
+    }
+    const toggleUserBtn = target.closest('[data-admin-user-toggle-status]');
+    if (toggleUserBtn) {
+        const uid = Number(toggleUserBtn.dataset.adminUserToggleStatus);
+        const nextStatus = toggleUserBtn.dataset.nextStatus;
+        try {
+            await api.adminUpdateUser(uid, { status: nextStatus });
+            showToast(t('admin.saved'));
+            await loadAdminData();
+        } catch (err) {
+            showToast(translateApiError(err));
+        }
+        return;
+    }
+    if (target.closest('#userSecurityRevokeBtn')) {
+        const btn = target.closest('#userSecurityRevokeBtn');
+        const uid = Number(btn.dataset.userId);
+        const ownerPw = document.getElementById('userSecurityOwnerPw')?.value || '';
+        showInlineModalError('userSecurityError', '');
+        try {
+            await api.adminRevokeUserSessions(uid, ownerPw);
+            closeDialogModal('userSecurityDialog');
+            showToast(t('admin.users.sessionsRevokedToast'));
+            await loadAdminData();
+        } catch (err) {
+            showInlineModalError('userSecurityError', translateApiError(err));
+        }
+        return;
+    }
+
+    if (target.closest('#admin-domain-create-btn')) {
+        openDomainFormModal(null);
+        return;
+    }
+    const dnsBtn = target.closest('[data-admin-domain-dns]');
+    if (dnsBtn) {
+        openDomainDnsModal(Number(dnsBtn.dataset.adminDomainDns));
+        return;
+    }
+    if (target.closest('#runDomainDnsCheckBtn')) {
+        const btn = target.closest('#runDomainDnsCheckBtn');
+        const did = Number(btn.dataset.domainId);
+        const dlg = document.getElementById('domainDnsDialog');
+        btn.disabled = true;
+        try {
+            const res = await api.adminCheckDomainDns(did);
+            if (Array.isArray(res.domains) && state.adminData?.domains) {
+                state.adminData.domains.domains = res.domains;
+            }
+            if (dlg?.open) {
+                const domain = res.domain || findAdminDomainById(did);
+                const domainsPayload = state.adminData?.domains || {};
+                const bodyEl = document.getElementById('domainDnsBody');
+                if (domain && bodyEl) {
+                    bodyEl.innerHTML = renderDomainDnsModalHtml(
+                        domain,
+                        res.report || domain.dnsLastReport || null,
+                        domainsPayload.mailHost || 'mail.example.test',
+                        Boolean(domainsPayload.ipv6Enabled)
+                    );
+                }
+            }
+            await loadAdminData();
+        } catch (err) {
+            showToast(translateApiError(err));
+        } finally {
+            const currentBtn = document.getElementById('runDomainDnsCheckBtn');
+            if (currentBtn) currentBtn.disabled = false;
+        }
+        return;
+    }
+    const editDomainBtn = target.closest('[data-admin-domain-edit]');
+    if (editDomainBtn) {
+        openDomainFormModal(Number(editDomainBtn.dataset.adminDomainEdit));
+        return;
+    }
+    const actionDomainBtn = target.closest('[data-admin-domain-action]');
+    if (actionDomainBtn) {
+        const did = Number(actionDomainBtn.dataset.adminDomainAction);
+        const action = actionDomainBtn.dataset.domainAction;
+        try {
+            await api.adminUpdateDomain(did, { action });
+            showToast(t('admin.saved'));
+            await loadAdminData();
+            await refreshAll({ isPoll: true });
+        } catch (err) {
+            showToast(translateApiError(err));
+        }
+        return;
+    }
+    const defaultDomainBtn = target.closest('[data-admin-domain-default]');
+    if (defaultDomainBtn) {
+        const did = Number(defaultDomainBtn.dataset.adminDomainDefault);
+        try {
+            await api.adminUpdateDomain(did, { isDefault: true });
+            showToast(t('admin.saved'));
+            await loadAdminData();
+            await refreshAll({ isPoll: true });
+        } catch (err) {
+            showToast(translateApiError(err));
+        }
+        return;
+    }
+    const depsBtn = target.closest('[data-admin-domain-deps]');
+    if (depsBtn) {
+        await openDomainDepsModal(Number(depsBtn.dataset.adminDomainDeps));
+        return;
+    }
+    if (target.closest('#confirmDomainArchiveBtn')) {
+        const did = Number(target.closest('#confirmDomainArchiveBtn').dataset.domainId);
+        const ownerPw = document.getElementById('domainDepsOwnerPw')?.value || '';
+        showInlineModalError('domainDepsError', '');
+        try {
+            await api.adminArchiveDomain(did, ownerPw);
+            closeDialogModal('domainDepsDialog');
+            showToast(t('admin.domains.archivedToast'));
+            await loadAdminData();
+            await refreshAll({ isPoll: true });
+        } catch (err) {
+            showInlineModalError('domainDepsError', translateApiError(err));
+        }
+        return;
+    }
+    if (target.closest('#confirmDomainDeleteBtn')) {
+        const did = Number(target.closest('#confirmDomainDeleteBtn').dataset.domainId);
+        const ownerPw = document.getElementById('domainDepsOwnerPw')?.value || '';
+        showInlineModalError('domainDepsError', '');
+        try {
+            await api.adminDeleteDomain(did, { password: ownerPw });
+            closeDialogModal('domainDepsDialog');
+            showToast(t('admin.domains.deletedToast'));
+            await loadAdminData();
+            await refreshAll({ isPoll: true });
+        } catch (err) {
+            showInlineModalError('domainDepsError', translateApiError(err));
+        }
+    }
+});
+
+document.addEventListener('submit', async (e) => {
+    if (!state.authenticated || state.role !== 'owner') return;
+    const form = e.target;
+
+    if (form.id === 'userModalForm') {
+        e.preventDefault();
+        showInlineModalError('userModalError', '');
+        if (!validateFormControlsAfterSubmit(form)) return;
+
+        const editIdRaw = form.dataset.editUserId || '';
+        const isEdit = editIdRaw !== '';
+        const role = document.getElementById('userFormRole')?.value || 'user';
+        const status = document.getElementById('userFormStatus')?.value || 'active';
+        const quotaMibRaw = (document.getElementById('userFormQuotaMib')?.value || '').trim();
+        const quotaBytes = quotaMibRaw === '' || Number(quotaMibRaw) <= 0 ? null : Math.round(Number(quotaMibRaw) * 1024 * 1024);
+        const maxAddrRaw = (document.getElementById('userFormMaxAddresses')?.value || '').trim();
+        const maxActiveAddresses = maxAddrRaw === '' || Number(maxAddrRaw) <= 0 ? null : Math.round(Number(maxAddrRaw));
+        const domainIds = role === 'owner'
+            ? []
+            : Array.from(form.querySelectorAll('input[name="domainIds"]:checked')).map((el) => Number(el.value));
+
+        try {
+            if (isEdit) {
+                await api.adminUpdateUser(Number(editIdRaw), {
+                    role,
+                    status,
+                    quotaBytes,
+                    maxActiveAddresses,
+                    domainIds,
+                });
+            } else {
+                const username = (document.getElementById('userFormUsername')?.value || '').trim();
+                const password = document.getElementById('userFormPassword')?.value || '';
+                await api.adminCreateUser({
+                    username,
+                    password,
+                    role,
+                    status,
+                    quotaBytes,
+                    maxActiveAddresses,
+                    domainIds,
+                });
+            }
+            closeDialogModal('userModalDialog');
+            showToast(t('admin.saved'));
+            await loadAdminData();
+            await refreshAll({ isPoll: true });
+        } catch (err) {
+            showInlineModalError('userModalError', translateApiError(err));
+        }
+        return;
+    }
+
+    if (form.id === 'userResetPwForm') {
+        e.preventDefault();
+        showInlineModalError('userSecurityError', '');
+        if (!validateFormControlsAfterSubmit(form)) return;
+        const uid = Number(form.dataset.userId);
+        const newPassword = document.getElementById('userResetPwInput')?.value || '';
+        const ownerPassword = document.getElementById('userSecurityOwnerPw')?.value || '';
+        try {
+            await api.adminResetUserPassword(uid, { newPassword, password: ownerPassword });
+            closeDialogModal('userSecurityDialog');
+            showToast(t('admin.users.pwResetToast'));
+            await loadAdminData();
+        } catch (err) {
+            showInlineModalError('userSecurityError', translateApiError(err));
+        }
+        return;
+    }
+
+    if (form.id === 'domainForm') {
+        e.preventDefault();
+        showInlineModalError('domainFormError', '');
+        if (!validateFormControlsAfterSubmit(form)) return;
+        const editIdRaw = form.dataset.editDomainId || '';
+        const isEdit = editIdRaw !== '';
+        const displayName = (document.getElementById('domainFormDisplayName')?.value || '').trim() || null;
+        const statusVal = document.getElementById('domainFormStatus')?.value || 'pending_dns';
+        const isDefault = statusVal === 'active' && Boolean(document.getElementById('domainFormDefault')?.checked);
+        const allowedUserIds = Array.from(form.querySelectorAll('input[name="allowedUserIds"]:checked')).map((el) => Number(el.value));
+
+        try {
+            if (isEdit) {
+                await api.adminUpdateDomain(Number(editIdRaw), {
+                    displayName,
+                    status: statusVal,
+                    isDefault,
+                    allowedUserIds,
+                });
+            } else {
+                const domainName = (document.getElementById('domainFormName')?.value || '').trim();
+                const res = await api.adminCreateDomain({
+                    domain: domainName,
+                    displayName,
+                    allowedUserIds,
+                });
+                const createdId = res?.domain?.id;
+                if (createdId && (statusVal !== 'pending_dns' || isDefault)) {
+                    await api.adminUpdateDomain(createdId, { status: statusVal, isDefault });
+                }
+            }
+            closeDialogModal('domainFormDialog');
+            showToast(t('admin.saved'));
+            await loadAdminData();
+            await refreshAll({ isPoll: true });
+        } catch (err) {
+            showInlineModalError('domainFormError', translateApiError(err));
+        }
+    }
+});
+
 function registerServiceWorker() {
     if ('serviceWorker' in navigator) {
         navigator.serviceWorker
@@ -2908,6 +3794,7 @@ async function boot() {
     applyLocale(state.settings.locale);
     applyReaderWidth(state.settings.readerWidth);
     applyTypographyAndDensity(state.settings.uiScale || state.settings.fontSize, state.settings.density);
+    bindSidebarDragAndDrop();
     registerServiceWorker();
 
     window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {

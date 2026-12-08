@@ -1,11 +1,12 @@
 /* Lunvex Mail Service Worker — Static Application Shell Only */
 
-const SHELL_CACHE = 'lunvex-shell-v1.2.0';
+const SHELL_CACHE = 'lunvex-shell-v1.3.0-rc.1';
 
 const ALLOWED_SHELL_ASSETS = new Set([
     '/assets/css/app.css',
     '/assets/js/app.js',
     '/assets/js/admin.js',
+    '/assets/js/admin-domains-users.js',
     '/assets/js/api.js',
     '/assets/js/i18n.js',
     '/assets/js/notifications.js',

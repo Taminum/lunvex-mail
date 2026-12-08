@@ -40,6 +40,7 @@ $importMap = [
     'imports' => [
         '/assets/js/app.js' => '/assets/js/app.js?v=' . $assetVersion,
         '/assets/js/admin.js' => '/assets/js/admin.js?v=' . $assetVersion,
+        '/assets/js/admin-domains-users.js' => '/assets/js/admin-domains-users.js?v=' . $assetVersion,
         '/assets/js/api.js' => '/assets/js/api.js?v=' . $assetVersion,
         '/assets/js/i18n.js' => '/assets/js/i18n.js?v=' . $assetVersion,
         '/assets/js/notifications.js' => '/assets/js/notifications.js?v=' . $assetVersion,

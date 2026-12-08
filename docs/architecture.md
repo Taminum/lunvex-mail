@@ -2,7 +2,7 @@
 
 ## 1. System Overview
 
-Lunvex Mail is a single-owner, receive-only mail address manager designed to run on a standard Linux host (Ubuntu 24.04 LTS+) with Nginx, PHP-FPM, MariaDB, and Postfix without requiring Node.js, Redis, or external queue brokers in production.
+Lunvex Mail is an Owner-managed, multi-domain, multi-user receive-only mail address manager designed to run on a standard Linux host (Ubuntu 24.04 LTS+) with Nginx, PHP-FPM, MariaDB, and Postfix without requiring Node.js, Redis, or external queue brokers in production.
 
 ### Mail Delivery Flow
 
@@ -10,14 +10,15 @@ Lunvex Mail is a single-owner, receive-only mail address manager designed to run
 Internet SMTP (:25)
   |
   v
-Postfix (verify active recipient via read-only SQL lookup / map)
-  |  reject unknown/paused/expired at RCPT TO
+Postfix (verify active domain & active recipient via SQL maps)
+  |  v_active_postfix_domains + v_active_postfix_recipients
+  |  reject pending_dns/paused/archived domains and unknown/paused/expired/unpermitted recipients at RCPT TO
   v
 Postfix local pipe transport (*_destination_recipient_limit = 1)
   |  passes normalized SMTP envelope recipient + raw RFC 5322 stream on STDIN
   v
-bin/ingest.php (PHP CLI, unprivileged app user)
-  |-- re-checks domain & address status/TTL inside MariaDB
+bin/ingest.php (PHP CLI, unprivileged app user, lunvex_ingest DB role)
+  |-- re-checks domain status, account status, domain ACL, and both global + per-user quotas
   |-- parses MIME safely (zbateson/mail-mime-parser) with strict part/depth/size limits
   |-- extracts RU/EN OTP & assigns local heuristic category
   |-- sanitizes HTML (symfony/html-sanitizer allowlist + remote resource blocking)
@@ -35,10 +36,10 @@ Nginx (virtual host only; blocks internal dirs; executes only public/ entrypoint
   |  FastCGI unix socket (dedicated PHP-FPM pool, mail() disabled)
   v
 public/index.php & public/api.php
-  |-- Auth / Session / CSRF middleware
-  |-- Address & TTL management (UTC storage, explicit NULL for 'never')
-  |-- Unified & per-address Inbox queries with pagination
-  |-- Safe HTML view + authenticated attachment/EML download
+  |-- Auth (owner / user RBAC) / Session / CSRF / Owner Reauth middleware
+  |-- Scoped Address & TTL management (UTC storage, explicit NULL for 'never')
+  |-- Owner-isolated & domain-filtered Inbox queries with pagination
+  |-- Safe HTML view + authenticated ownership-enforced attachment/EML download
   `-- MariaDB + private storage outside webroot
 ```
 
@@ -46,13 +47,16 @@ public/index.php & public/api.php
 
 - `public/` — sole HTTP document root (`index.php`, `api.php`, `manifest.webmanifest`, `sw.js`, `assets/`).
 - `src/` — PSR-4 `LunvexMail\` modules:
-  - `Config/` — typed environment & limits configuration loader.
-  - `Database/` — PDO MariaDB connector & migration runner.
-  - `Auth/` — owner verification, login rate limiter, session & CSRF protection.
-  - `Address/` — TTL presets, local-part/site-domain validation, tombstone-aware address repository.
-  - `Mail/` — MIME parser adapter, HTML sanitizer, OTP extractor, local classifier, deduplication key builder.
-  - `Storage/` — safe atomic file staging, path-traversal-proof key layout, quota checks, orphan cleanup.
-  - `Http/` — JSON response helpers, input validators, API controllers.
+  - `Config/` — typed environment, version (`AppVersion`), and limits configuration loader.
+  - `Database/` — PDO MariaDB connector & idempotent migration runner (`Migrator`).
+  - `Auth/` — `OwnerAuthService` (authentication, session/CSRF/epoch hardening) and `UserService` (RBAC accounts, domain permissions, per-user limits).
+  - `Domain/` — `DomainService` (multi-domain lifecycle, IDN Punycode, safe archive/dependency inspection) and `DnsDiagnosticService` (live `MX`/`A`/`AAAA` diagnostics).
+  - `Address/` — TTL presets, local-part/IDN/domain validation (`AddressValidator`), collection repository, and tombstone-aware address repository.
+  - `Admin/` — runtime policies, audit log, system events, telemetry collector, backup coordinator.
+  - `Mail/` — MIME parser adapter, HTML sanitizer, OTP extractor, local classifier, spam filter & Rspamd adapter, delivery & retention services.
+  - `Storage/` — safe atomic file staging, path-traversal-proof key layout, dual global/per-owner quota accounting, orphan cleanup.
+  - `Backup/` — Manifest `v5` native database + storage backup/restore engine.
+  - `Http/` — JSON response helpers, RBAC & owner-isolation enforcement, API controllers (`ApiRouter`).
   - `Migration/` — neutral import format validator & idempotent importer (`dry-run` capable).
 - `bin/` — CLI commands:
   - `ingest.php` — Postfix pipe receiver.

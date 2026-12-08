@@ -11,22 +11,26 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON lunvex_mail.* TO 'lunvex_app'@'127.0.0.1
 -- Temporary DDL privileges ONLY for initial schema creation or maintenance migrations (bin/migrate.php):
 GRANT CREATE, ALTER, DROP, INDEX, REFERENCES, CREATE VIEW, SHOW VIEW ON lunvex_mail.* TO 'lunvex_app'@'127.0.0.1';
 
--- 2. Postfix pipe ingest worker user (cannot read owner password hashes or rate limits)
+-- 2. Postfix pipe ingest worker user (cannot read owner password hashes or auth rate limits)
 CREATE USER IF NOT EXISTS 'lunvex_ingest'@'127.0.0.1' IDENTIFIED BY 'replace-with-ingest-password';
 GRANT SELECT ON lunvex_mail.mail_domains TO 'lunvex_ingest'@'127.0.0.1';
 GRANT SELECT ON lunvex_mail.mail_addresses TO 'lunvex_ingest'@'127.0.0.1';
+GRANT SELECT ON lunvex_mail.owner_domain_permissions TO 'lunvex_ingest'@'127.0.0.1';
+GRANT SELECT ON lunvex_mail.v_ingest_account_state TO 'lunvex_ingest'@'127.0.0.1';
 GRANT SELECT, INSERT ON lunvex_mail.messages TO 'lunvex_ingest'@'127.0.0.1';
 GRANT INSERT ON lunvex_mail.message_attachments TO 'lunvex_ingest'@'127.0.0.1';
 GRANT SELECT ON lunvex_mail.system_policies TO 'lunvex_ingest'@'127.0.0.1';
 GRANT SELECT, INSERT, UPDATE, DELETE ON lunvex_mail.storage_usage_counters TO 'lunvex_ingest'@'127.0.0.1';
+GRANT SELECT, INSERT, UPDATE, DELETE ON lunvex_mail.owner_storage_usage_counters TO 'lunvex_ingest'@'127.0.0.1';
 GRANT SELECT, INSERT, UPDATE, DELETE ON lunvex_mail.storage_reservations TO 'lunvex_ingest'@'127.0.0.1';
 GRANT INSERT ON lunvex_mail.system_events TO 'lunvex_ingest'@'127.0.0.1';
 GRANT SELECT ON lunvex_mail.spam_list_entries TO 'lunvex_ingest'@'127.0.0.1';
 GRANT SELECT, UPDATE ON lunvex_mail.spam_rules TO 'lunvex_ingest'@'127.0.0.1';
 
--- 3. Postfix RCPT TO verification user (read-only on active recipient view only;
--- apply after running bin/migrate.php or migrations/001_initial_schema.sql so the view exists)
+-- 3. Postfix RCPT TO verification user (read-only on active domain & recipient views only;
+-- apply after running bin/migrate.php so views exist)
 CREATE USER IF NOT EXISTS 'lunvex_postfix'@'127.0.0.1' IDENTIFIED BY 'replace-with-postfix-readonly-password';
+GRANT SELECT ON lunvex_mail.v_active_postfix_domains TO 'lunvex_postfix'@'127.0.0.1';
 GRANT SELECT ON lunvex_mail.v_active_postfix_recipients TO 'lunvex_postfix'@'127.0.0.1';
 
 FLUSH PRIVILEGES;

@@ -7,7 +7,25 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ## [Unreleased]
 
-- Next major milestone: **`v1.3.0` Domains & Users** (awaiting separate technical specification; no implementation prior to sign-off).
+- Pending Owner VPS acceptance for **`v1.3.0-rc.1` (`Domains & Users`)** prior to stable `v1.3.0` promotion on `main`.
+
+## [1.3.0-rc.1] - 2026-12-08
+
+### Added (`Domains & Users`)
+- **Multi-Domain Receiving Pipeline & DNS Diagnostics (`migrations/006_v130_domains_and_users.sql`, `DomainService`, `DnsDiagnosticService`, `AddressValidator`):**
+  - Added full domain lifecycle (`pending_dns`, `active`, `paused`, `archived`, `display_name`, `is_default`, `dns_last_checked_at`, `dns_last_status`, `dns_last_summary_json`, `deactivated_at`, `archived_at`), IDN Punycode normalization (`ext-intl` + pure-PHP RFC 3492 Bootstring fallback), forbidden system host guards (`mailHost`, `APP_URL`, `localhost`, IP literals), and non-destructive dependency inspection + safe domain archiving (`/api/admin/domains/*`).
+  - Added live `MX`, `A`, and optional `AAAA` (`MAIL_HOST_IPV6_ENABLED`) DNS diagnostics modal with one-click copy DNS setup instructions (`MX`, `SPF`, `DMARC`) and `IPv4-only SMTP` posture notes.
+  - Added SQL view `v_active_postfix_domains` (`deploy/postfix/mysql-domains.cf.template`, updated `deploy/postfix/main.cf.snippet`) plus updated `v_active_postfix_recipients` joining `mail_addresses`, `mail_domains`, `owners`, and `owner_domain_permissions` so `pending_dns`, paused, archived, unpermitted, and suspended recipients reject cleanly at Postfix `RCPT TO`.
+- **Owner & Isolated User Accounts (RBAC, Quotas & Domain ACLs, `UserService`):**
+  - Extended `owners` with `role` (`owner` / `user`), `status` (`active` / `paused`), optional per-user `quota_bytes`, optional `max_active_addresses`, `last_login_at`, `paused_at`, `archived_at`, plus `owner_domain_permissions` and `owner_storage_usage_counters`.
+  - Added `/api/admin/users/*` endpoints and modal workflows for user creation, role/status updates (with self-pause & last-Owner protection), allowed-domain assignment, per-user limits (`defaultUserQuotaBytes` default in global storage policy), Owner-reauthenticated password resets, and immediate secondary `auth_epoch` session revocation.
+  - Enforced strict account isolation (`owner_id`) across addresses, collections, messages, `.eml` downloads, attachments (`404` cross-owner blocking), search, and `403 ADMIN_REQUIRED` on all `/api/admin/*` endpoints for `user` accounts, alongside dual quota checks (`owner_storage_usage_counters` + global `storage_usage_counters`) during SMTP `bin/ingest.php` via least-privilege `v_ingest_account_state` (excluding `password_hash`).
+- **Full-Width Administration Navigation & Multi-Domain Mail UX (`admin.js`, `admin-domains-users.js`, `ui.js`, `app.js`, `app.css`):**
+  - Replaced the mail rail in `#admin/*` with a full-width two-zone `.admin-shell` featuring dedicated 10-section `.admin-sidebar` navigation (*Overview*, *Users*, *Domains*, *Storage*, *Backups*, *Mail policy*, *Anti-spam*, *Retention*, *System*, *Logs & Security*), `< 960px` mobile slide-over drawer, responsive `@container (max-inline-size: 680px)` stacked table cards on `360px`/`390px` viewports, and deferred post-interaction form validation (`:user-invalid`, `aria-invalid`, `aria-describedby`).
+  - Added multi-domain UX in Mail/Addresses (`#quickDomainSelect`, `#inboxDomainFilter`, `#addressDomainSelect`, zero-domain disabled guard, per-user Limits & Domains summary in `#settingsSection`), plus Pointer Events sidebar Drag & Drop (`#sideTree` handle drag, `450ms` collapsed folder hover auto-expand, `rAF` edge scroll, `Escape` cancel, Toast **Undo** with rapid-move sequence safety, and accessible `…` menu fallback).
+- **Backup Manifest v5 & Compatibility (`BackupService`, `bin/preflight.php`, `bin/quota-reconcile.php`):**
+  - Upgraded `CURRENT_MANIFEST_VERSION = 5` adding `owner_domain_permissions`, extended `owners`/`mail_domains` columns, and per-owner `owner_storage_usage_counters` rebuild on restore; pre-`v5` (`v2`–`v4`) archives are classified as legacy/incomplete, blocked from default `--wipe`, and restored safely with `--allow-incomplete` (defaulting legacy owner permissions cleanly without losing collections/policies).
+  - Updated `OwnerAuthService` with pre-006 schema fallbacks (`hasV130OwnerColumns`), hardened logout session draining against in-flight settings/poll requests (`app.js`), escaped RegExp `/v` input pattern on usernames, and bumped `AppVersion::VERSION` to `'1.3.0-rc.1'` and `public/sw.js` `SHELL_CACHE` to `'lunvex-shell-v1.3.0-rc.1'`.
 
 ## [1.2.0] - 2026-12-07
 

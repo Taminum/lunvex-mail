@@ -9,8 +9,17 @@ const UI_PREF_DENSITY = 'lunvex_ui_density';
 const UI_PREF_SIDEBAR_OPEN = 'lunvex_ui_sidebar_open';
 const UI_PREF_SIDEBAR_W = 'lunvex_ui_sidebar_w';
 const UI_PREF_READER_SHARE = 'lunvex_ui_reader_share';
-const UI_PREF_READER_HEIGHTS = 'lunvex_ui_reader_heights';
+const UI_PREF_READER_HEIGHTS_PREFIX = 'lunvex_ui_reader_heights_u_';
 const MAX_STORED_READER_HEIGHTS = 100;
+let activeAccountScopeId = 'anon';
+
+export function setStorageAccountScope(ownerId) {
+    activeAccountScopeId = ownerId && Number(ownerId) > 0 ? String(Number(ownerId)) : 'anon';
+}
+
+function getScopedHeightsKey() {
+    return `${UI_PREF_READER_HEIGHTS_PREFIX}${activeAccountScopeId}`;
+}
 
 export const VALID_UI_SCALES = ['90', '100', '110', '125', '150'];
 
@@ -50,7 +59,7 @@ export function clampWidth(val, min, max, fallback) {
 export function getSavedReaderHeight(messageId) {
     if (!messageId) return null;
     try {
-        const raw = localStorage.getItem(UI_PREF_READER_HEIGHTS);
+        const raw = localStorage.getItem(getScopedHeightsKey());
         if (!raw) return null;
         const map = JSON.parse(raw);
         if (!map || typeof map !== 'object') return null;
@@ -69,7 +78,8 @@ export function saveReaderHeight(messageId, heightPx, paneWidth = 0) {
     const h = Math.round(Number(heightPx));
     if (!Number.isFinite(h) || h < 48) return;
     try {
-        const raw = localStorage.getItem(UI_PREF_READER_HEIGHTS);
+        const scopedKey = getScopedHeightsKey();
+        const raw = localStorage.getItem(scopedKey);
         const map = raw ? JSON.parse(raw) : {};
         const nextMap = map && typeof map === 'object' ? { ...map } : {};
         const key = String(messageId);
@@ -82,7 +92,7 @@ export function saveReaderHeight(messageId, heightPx, paneWidth = 0) {
                 delete nextMap[keys[i]];
             }
         }
-        localStorage.setItem(UI_PREF_READER_HEIGHTS, JSON.stringify(nextMap));
+        localStorage.setItem(scopedKey, JSON.stringify(nextMap));
     } catch {
         // Ignore storage errors cleanly
     }
@@ -91,12 +101,13 @@ export function saveReaderHeight(messageId, heightPx, paneWidth = 0) {
 export function clearSavedReaderHeight(messageId) {
     if (!messageId) return;
     try {
-        const raw = localStorage.getItem(UI_PREF_READER_HEIGHTS);
+        const scopedKey = getScopedHeightsKey();
+        const raw = localStorage.getItem(scopedKey);
         if (!raw) return;
         const map = JSON.parse(raw);
         if (!map || typeof map !== 'object') return;
         delete map[String(messageId)];
-        localStorage.setItem(UI_PREF_READER_HEIGHTS, JSON.stringify(map));
+        localStorage.setItem(scopedKey, JSON.stringify(map));
     } catch {
         // Ignore storage errors cleanly
     }
@@ -104,7 +115,8 @@ export function clearSavedReaderHeight(messageId) {
 
 export function clearAllSavedReaderHeights() {
     try {
-        localStorage.removeItem(UI_PREF_READER_HEIGHTS);
+        localStorage.removeItem(getScopedHeightsKey());
+        localStorage.removeItem('lunvex_ui_reader_heights');
     } catch {
         // Ignore storage errors cleanly
     }
@@ -134,17 +146,26 @@ export function createInitialState() {
 
     return {
         authenticated: false,
+        ownerId: null,
         username: '',
+        role: 'user',
         appVersion: '',
         primaryDomain: 'example.test',
+        defaultDomain: null,
+        domains: [],
+        filterDomains: [],
+        limits: { globalQuotaBytes: 0, quotaBytes: 0, maxActiveAddresses: 0 },
         allowRandomAddressGeneration: true,
         enabledTtlPresets: ['10m', '1h', '24h', '7d', 'never'],
         view: 'mail', // 'mail' | 'addresses' | 'settings' | 'admin'
         adminTab: 'overview',
+        adminMobileDrawerOpen: false,
         adminData: {
             loading: false,
             error: null,
             overview: null,
+            users: null,
+            domains: null,
             policy: null,
             storage: null,
             backups: null,
@@ -152,6 +173,15 @@ export function createInitialState() {
             retention: null,
             system: null,
             logs: null,
+            usersFilter: {
+                q: '',
+                status: 'all',
+                role: 'all',
+            },
+            domainsFilter: {
+                q: '',
+                status: 'all',
+            },
             logsFilter: {
                 channel: 'all',
                 severity: 'all',
@@ -162,6 +192,8 @@ export function createInitialState() {
             spamTestResult: null,
             backupRestoreModalId: null,
             backupPreview: null,
+            activeDnsModalDomainId: null,
+            activeDnsReport: null,
         },
         settings: {
             locale: loadUiPref(UI_PREF_LOCALE, 'en'),
@@ -170,6 +202,7 @@ export function createInitialState() {
             uiScale: normalizeUiScale(loadUiPref(UI_PREF_SCALE, loadUiPref(UI_PREF_FONT_SIZE, '100'))),
             density: normalizeDensity(loadUiPref(UI_PREF_DENSITY, 'comfortable')),
             defaultTtl: '24h',
+            defaultDomain: null,
             soundEnabled: false,
             desktopNotifications: false,
             sidebarOpen: savedSidebarOpen,
@@ -185,6 +218,7 @@ export function createInitialState() {
         sidebarSearch: '',
         addressViewSearch: '',
         addressViewCollectionFilter: 'all', // 'all' | 'uncategorized' | String(collectionId)
+        addressViewDomainFilter: 'all',
         addressViewStatusFilter: 'all', // 'all' | 'active' | 'archive'
         selectedMessageId: null,
         lastOpenedMessageId: null,
@@ -209,6 +243,7 @@ export function createInitialState() {
         backendReachable: true,
         filters: {
             tab: 'all', // 'all' | 'codes' | 'unread' | 'pinned' | 'spam'
+            domain: 'all',
             category: 'all',
             attachmentsOnly: false,
             sort: 'desc',
@@ -224,8 +259,13 @@ export function createInitialState() {
         desktopSidebarOpen: savedSidebarOpen,
         sidebarWidth: savedSidebarWidth,
         readerShare: savedReaderShare,
+        dndState: {
+            draggingAddressId: null,
+            moveSeqByAddress: {},
+        },
         uiRefs: {
             quickLocal: '',
+            quickDomain: '',
             quickTtl: '24h',
             quickCollection: 'auto',
             quickError: '',
@@ -256,13 +296,22 @@ export const PREF_KEYS = {
 
 export function resetPrivateSessionState(state) {
     state.authenticated = false;
+    state.ownerId = null;
     state.username = '';
+    state.role = 'user';
+    state.defaultDomain = null;
+    state.domains = [];
+    state.filterDomains = [];
+    state.limits = { globalQuotaBytes: 0, quotaBytes: 0, maxActiveAddresses: 0 };
     state.view = 'mail';
     state.adminTab = 'overview';
+    state.adminMobileDrawerOpen = false;
     state.adminData = {
         loading: false,
         error: null,
         overview: null,
+        users: null,
+        domains: null,
         policy: null,
         storage: null,
         backups: null,
@@ -270,6 +319,8 @@ export function resetPrivateSessionState(state) {
         retention: null,
         system: null,
         logs: null,
+        usersFilter: { q: '', status: 'all', role: 'all' },
+        domainsFilter: { q: '', status: 'all' },
         logsFilter: {
             channel: 'all',
             severity: 'all',
@@ -280,6 +331,8 @@ export function resetPrivateSessionState(state) {
         spamTestResult: null,
         backupRestoreModalId: null,
         backupPreview: null,
+        activeDnsModalDomainId: null,
+        activeDnsReport: null,
     };
     state.selectedScope = { type: 'all' };
     state.activeAddressId = null;
@@ -289,7 +342,17 @@ export function resetPrivateSessionState(state) {
     state.sidebarSearch = '';
     state.addressViewSearch = '';
     state.addressViewCollectionFilter = 'all';
+    state.addressViewDomainFilter = 'all';
     state.addressViewStatusFilter = 'all';
+    state.filters = {
+        tab: 'all',
+        domain: 'all',
+        category: 'all',
+        attachmentsOnly: false,
+        sort: 'desc',
+        search: '',
+        page: 1,
+    };
     state.selectedMessageId = null;
     state.lastOpenedMessageId = null;
     state.selectedMessageDetail = null;
@@ -297,6 +360,7 @@ export function resetPrivateSessionState(state) {
     state.readerOriginalHtml = false;
     state.readerCleanMode = false;
     clearAllSavedReaderHeights();
+    setStorageAccountScope(null);
     state.addresses = [];
     state.messagesResult = {
         items: [],
@@ -313,4 +377,9 @@ export function resetPrivateSessionState(state) {
     };
     state.systemStatus = null;
     state.knownMessageIds = null;
+    state.dndState = { draggingAddressId: null, moveSeqByAddress: {} };
+    state.uiRefs.quickLocal = '';
+    state.uiRefs.quickDomain = '';
+    state.uiRefs.quickError = '';
+    state.uiRefs.quickCreatedManualFallback = null;
 }

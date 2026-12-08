@@ -1,8 +1,29 @@
 # Acceptance Verification Report
 
-This report records automated, regression, isolated DR, and browser verification results for **Lunvex Mail**, covering the accepted stable **`v1.2.0` Design & Identity** release (Relay Flow 11 + Carbon Industrial + Address Collections + Backup v4), prior `v1.2.0-rc.1`, and the earlier `v1.1.0` and `v1.0.0` milestones.
+This report records automated, regression, isolated DR, and browser verification results for **Lunvex Mail**, covering the release candidate **`v1.3.0-rc.1` (`Domains & Users`)** on branch `feat/v1.3.0-domains-users` alongside the prior stable **`v1.2.0`**, **`v1.1.0`**, and **`v1.0.0`** baselines.
 
-## Environment Tested (`v1.2.0`)
+## Environment Tested (`v1.3.0-rc.1`)
+
+- **Containerized Database Matrix:** Official **MariaDB 11.8.10** (Ubuntu 24.04) and **MariaDB 10.11.20** (Ubuntu 22.04) running real migrations (`001..006`), least-privilege grants (`lunvex_app`, `lunvex_ingest`, `lunvex_postfix`), concurrent ingest, and quota reconciliation.
+- **PHP Matrix:** Static `php -l`, `composer validate --strict`, and `--testsuite Unit` on **PHP 8.5.13**, plus static `php -l` and full PHPUnit (`Unit` + `Integration`) on **PHP 8.3.6** against both **MariaDB 10.11.20** and **MariaDB 11.8.10**.
+- **Live Stack & SMTP / DR Drill (`verify_v130_stack.py`):** Docker app stack (`Nginx` + `PHP 8.3-FPM` + `Postfix` `:25` with ephemeral STARTTLS cert + `MariaDB 10.11.20`) verifying opportunistic TLS `STARTTLS`, `5xx` `RCPT TO` rejections (`pending_dns` domain, unknown/paused recipients), multi-domain BCC delivery (`sales@example.test`, `sales@alt.example.test`) + PDF attachment SHA-256 check, Spam rule quarantine (`?spam=1`), simulated DB-outage Postfix deferral (`451 4.3.0`) + post-restart recovery (`250`), cross-account `403`/`404` isolation, and isolated Backup Manifest **v5** `--dry-run` / `--wipe` restoration (`owners=3`, `perms=2`, bit-identical attachment SHA-256).
+- **Browser & Responsive Matrix (`run_v130_e2e.py`):** **Playwright Firefox headless** and **Chromium headless** verifying `0` console/page errors and `0` horizontal overflows across `2560x1440`, `1920x1080`, `1440x900`, `1280x800`, `1024x768`, `390x844`, and `360x800`, Dark/Light themes, EN/RU locales, `100%/125%/150%` scales, `Compact`/`Comfortable` density, all 10 Admin sidebar sections & mobile drawer, Cyrillic IDN `пример.рф` (`xn--e1afmkfd.xn--p1ai`), DNS diagnostics modal (`IPv4-only SMTP`), deferred form validation (`aria-invalid="true"`), `105` seeded addresses, pointer DnD (collapsed folder auto-expand, `rAF` edge scroll, `Escape` cancel, Toast **Undo**, `500` drop rollback), multi-user RBAC & zero-domain guard (`alice_e2e`, `charlie_empty`).
+- **Simulated Scope:** In containerized local checks, host `systemd` unit telemetry remains `Partial telemetry` (no `/run/systemd/system`), `DnsDiagnosticService` unit tests mock DNS resolution via `DnsResolverInterface`, and Google Drive backup transport uses isolated mocked `RcloneTransportInterface` while POSIX directory boundaries remain strictly active. Live VPS deployment acceptance of `v1.3.0-rc.1` stays pending until owner testing on target hardware.
+
+## Automated Test & Regression Results (`v1.3.0-rc.1`)
+
+| Suite / Check | Environment | Result |
+| --- | --- | --- |
+| Composer validation & JS syntax / i18n parity | `composer` & Node.js `v24.22.1` | `./composer.json is valid`; `node --check` clean on `public/assets/**/*.js` and `public/sw.js` |
+| PHP syntax lint (`php -l`) across `bin`, `public`, `src`, `tests` | PHP 8.5.13 & PHP 8.3.6 CLI | Clean (`PHP85_LINT_OK`, `PHP83_LINT_OK`, `0` errors) |
+| Unit PHPUnit (`--testsuite Unit`) | PHP 8.5.13 CLI | `OK (50 tests, 322 assertions)` (includes IDN Bootstring unit checks and pure-PHP `DnsDiagnosticServiceUnitTest` alongside `ConcurrencyRetryTest` and `BackupRetentionUnitTest`) |
+| Full PHPUnit (`Unit` + `Integration`) | PHP 8.3.6 + MariaDB 10.11.20 (`lunvex_test`) | `OK (66 tests, 1928 assertions)` (`0` skipped; includes `MultiDomainUsersIsolationTest`, upgraded `CollectionsAndUiPrefsWorkflowTest`, and `DatabaseWorkflowTest` covering v4 legacy blocking + Manifest v5 recovery) |
+| Full PHPUnit (`Unit` + `Integration`) | PHP 8.3.6 + MariaDB 11.8.10 (`lunvex_test`) | `OK (66 tests, 1928 assertions)` (`0` skipped) |
+| Least-Privilege Grants, Preflight & Quota Reconcile | MariaDB `10.11.20` (`lunvex_crud`, `lunvex_ingest`, `lunvex_postfix`) | `MIGRATE_CRUD_OK`, `INGEST_GRANTS_OK` (`v_ingest_account_state`: `id, role, status, quota_bytes`), `POSTFIX_MAP_GRANTS_OK`, `preflight.php --verify-db --verify-ingest --json` (`ok: true`, `migrations: 6`), `quota-reconcile.php --json` (`ok: true`) |
+| Live Postfix / RBAC / Isolated Backup v5 Drill (`verify_v130_stack.py`) | Docker Postfix `:25` + Nginx + PHP 8.3-FPM + MariaDB `10.11.20` | `STARTTLS` handshake passed, `pending_dns`/unknown/paused `5xx`, BCC + PDF + GTUBE quarantine delivered, DB outage `451 4.3.0` deferral & `250` recovery passed, Bob `403`/`404` isolation verified, `ISOLATED_V5_RESTORE_OK` (`owners=3 perms=2`, SHA-256 bit-identical) |
+| Browser E2E & Visual Matrix (`run_v130_e2e.py`) | Firefox + Chromium headless + Postfix | Passed cleanly (`0` console/page errors, `0` overflows) across `2560x1440`..`360x800`, 10 Admin sidebar tabs + mobile drawer + stacked user cards, IDN Punycode/DNS modal, `105` seeded addresses + pointer DnD/Undo/edge scroll, multi-domain filtering, and multi-user RBAC isolation (`v130_01`..`v130_08` visually inspected) |
+
+## Prior Baseline Automated Results (`v1.2.0`)
 
 - **Containerized Database Matrix:** Official **MariaDB 11.8.10** (Ubuntu 24.04) and **MariaDB 10.11.20** (Ubuntu 22.04) running real concurrent `bin/ingest.php` bursts alongside `lunvex_test` and `lunvex_upg`.
 - **PHP Matrix:** Static `php -l` and full PHPUnit (`Unit` + `Integration`) on **PHP 8.3.6** against both **MariaDB 10.11.20** and **MariaDB 11.8.10**, plus static `php -l`, strict `composer validate`, and `--testsuite Unit` on **PHP 8.5.13**.
@@ -81,7 +102,7 @@ This report records automated, regression, isolated DR, and browser verification
 ### 3. Visual Inspection (`v1.1.0-rc.3`, Dark & Light, Desktop & Mobile)
 - Visually inspected rendered Playwright screenshots covering inbox (`rc3_01`), open email (`rc3_02`), `View` dropdown (`rc3_02b`), `Full width` (`rc3_02c`), `…` secondary menu (`rc3_02d`), `Original HTML` (`rc3_reader_original`), `Settings` (`rc3_03`), `150%` scale (`rc3_scale_150`), all 8 Administration tabs (`rc3_04_admin_1..8`), mobile `390x844` (`rc3_05_mobile_*`), and Light theme (`rc3_06_light_*`). Updated showcase captures in [screenshots/](screenshots/).
 
-## Private Stable Baseline Status (`v1.2.0`)
+## Release Candidate Baseline Status (`v1.3.0-rc.1`)
 
-- **Design & Identity milestone (`v1.2.0`) completed and promoted on `main`:** Live VPS acceptance of `v1.2.0-rc.1` accepted, external SMTP + isolated Backup v4 recovery verified, stable release bumped to `v1.2.0` (`AppVersion` + `SHELL_CACHE`), non-blocking cosmetic backlog recorded in [../ROADMAP.md](../ROADMAP.md), and VPS upgrade/rollback instructions provided in [../UPDATE_HANDOFF.md](../UPDATE_HANDOFF.md). Next milestone **`v1.3.0 Domains & Users`** remains strictly on hold until a dedicated TZ is approved.
+- **Domains & Users milestone (`v1.3.0-rc.1`) ready for VPS review on `feat/v1.3.0-domains-users`:** Stable `v1.2.0` remains untouched on `main` pending live owner acceptance of `v1.3.0-rc.1`; upgrade and pre/post-expansion rollback instructions are documented in [../UPDATE_HANDOFF.md](../UPDATE_HANDOFF.md).
 - **Public publication hold:** Updating [../LICENSE](../LICENSE) copyright attribution, creating public GitHub Releases, and changing the private `lunvex-mail` GitHub repository visibility remain intentionally deferred pending explicit owner sign-off.

@@ -28,7 +28,7 @@ final class AddressRepository
     {
         $sql = 'SELECT a.id, a.local_part, a.full_address, a.site_domain, a.collection_id, a.ttl_preset, a.status,
                        a.created_at, a.expires_at, a.paused_at, a.deleted_at,
-                       d.domain,
+                       d.domain, d.status AS domain_status,
                        c.name AS collection_name, c.slug_key AS collection_slug,
                        (SELECT COUNT(*) FROM messages m WHERE m.address_id = a.id AND m.is_read = 0 AND m.is_spam = 0) AS unread_count,
                        (SELECT COUNT(*) FROM messages m WHERE m.address_id = a.id AND m.is_spam = 0) AS total_count,
@@ -60,7 +60,7 @@ final class AddressRepository
     {
         $stmt = $this->pdo->prepare(
             'SELECT a.id, a.local_part, a.full_address, a.site_domain, a.collection_id, a.ttl_preset, a.status,
-                    a.created_at, a.expires_at, a.paused_at, a.deleted_at, d.domain,
+                    a.created_at, a.expires_at, a.paused_at, a.deleted_at, d.domain, d.status AS domain_status,
                     c.name AS collection_name, c.slug_key AS collection_slug,
                     (SELECT COUNT(*) FROM messages m WHERE m.address_id = a.id AND m.is_read = 0 AND m.is_spam = 0) AS unread_count,
                     (SELECT COUNT(*) FROM messages m WHERE m.address_id = a.id AND m.is_spam = 0) AS total_count,
@@ -78,7 +78,8 @@ final class AddressRepository
     }
 
     /**
-     * Creates either a random or manual address with tombstone collision protection and policy limits.
+     * Creates either a random or manual address with domain permission enforcement,
+     * transactional active address cap check, and global tombstone collision protection.
      *
      * @param list<string> $extraReserved
      * @param int|string|null $collectionSelection 'auto', 'none'/null, or explicit collection ID
@@ -95,8 +96,9 @@ final class AddressRepository
         array $extraReserved = [],
         int $maxActiveAddresses = 0,
         int|string|null $collectionSelection = null,
+        bool $enforceDomainPermission = true,
     ): array {
-        $domainRow = $this->getDomainByName($primaryDomain);
+        $domainRow = $this->getDomainForCreate($ownerId, $primaryDomain, $enforceDomainPermission);
         $siteDomain = AddressValidator::normalizeSiteDomain($siteDomainInput);
 
         $collectionsRepo = new CollectionRepository($this->pdo);
@@ -116,24 +118,36 @@ final class AddressRepository
             $resolvedCollectionId = $cid;
         }
 
-        if ($maxActiveAddresses > 0) {
-            $cntStmt = $this->pdo->prepare(
-                'SELECT COUNT(*) FROM mail_addresses
-                 WHERE owner_id = :owner_id AND status IN (\'active\', \'paused\')
-                   AND (expires_at IS NULL OR expires_at > UTC_TIMESTAMP())'
-            );
-            $cntStmt->execute(['owner_id' => $ownerId]);
-            if ((int) $cntStmt->fetchColumn() >= $maxActiveAddresses) {
-                throw new RuntimeException('MAX_ACTIVE_ADDRESSES_REACHED');
-            }
-        }
-
         $now = new DateTimeImmutable('now', new DateTimeZone('UTC'));
         $nowSql = $now->format('Y-m-d H:i:s');
         $expiresSql = $preset->computeExpiresAtSql($now);
 
         $this->pdo->beginTransaction();
         try {
+            // Lock owner row to enforce individual/policy active-address limits without race conditions
+            $ownerStmt = $this->pdo->prepare(
+                'SELECT status, max_active_addresses FROM owners WHERE id = :id LIMIT 1 FOR UPDATE'
+            );
+            $ownerStmt->execute(['id' => $ownerId]);
+            $ownerRow = $ownerStmt->fetch();
+            if (!is_array($ownerRow) || (string) ($ownerRow['status'] ?? 'active') !== 'active') {
+                throw new RuntimeException('ACCOUNT_PAUSED');
+            }
+            $ownerMax = $ownerRow['max_active_addresses'] !== null ? (int) $ownerRow['max_active_addresses'] : 0;
+            $effectiveMaxActive = $ownerMax > 0 ? $ownerMax : $maxActiveAddresses;
+
+            if ($effectiveMaxActive > 0) {
+                $cntStmt = $this->pdo->prepare(
+                    'SELECT COUNT(*) FROM mail_addresses
+                     WHERE owner_id = :owner_id AND status IN (\'active\', \'paused\')
+                       AND (expires_at IS NULL OR expires_at > UTC_TIMESTAMP())'
+                );
+                $cntStmt->execute(['owner_id' => $ownerId]);
+                if ((int) $cntStmt->fetchColumn() >= $effectiveMaxActive) {
+                    throw new RuntimeException('MAX_ACTIVE_ADDRESSES_REACHED');
+                }
+            }
+
             if ($random) {
                 $localPart = $this->pickUnusedRandomLocalPart($domainRow['domain'], $randomLocalPartLength, $extraReserved);
             } else {
@@ -155,18 +169,25 @@ final class AddressRepository
                     :ttl_preset, \'active\', :created_at, :updated_at, :expires_at
                 )'
             );
-            $ins->execute([
-                'owner_id' => $ownerId,
-                'domain_id' => $domainRow['id'],
-                'local_part' => $localPart,
-                'full_address' => $fullAddress,
-                'site_domain' => $siteDomain,
-                'collection_id' => $resolvedCollectionId,
-                'ttl_preset' => $preset->value,
-                'created_at' => $nowSql,
-                'updated_at' => $nowSql,
-                'expires_at' => $expiresSql,
-            ]);
+            try {
+                $ins->execute([
+                    'owner_id' => $ownerId,
+                    'domain_id' => $domainRow['id'],
+                    'local_part' => $localPart,
+                    'full_address' => $fullAddress,
+                    'site_domain' => $siteDomain,
+                    'collection_id' => $resolvedCollectionId,
+                    'ttl_preset' => $preset->value,
+                    'created_at' => $nowSql,
+                    'updated_at' => $nowSql,
+                    'expires_at' => $expiresSql,
+                ]);
+            } catch (\PDOException $pdoEx) {
+                if ((string) $pdoEx->getCode() === '23000') {
+                    throw new RuntimeException('ADDRESS_CONFLICT', 0, $pdoEx);
+                }
+                throw $pdoEx;
+            }
 
             $addressId = (int) $this->pdo->lastInsertId();
 
@@ -330,7 +351,7 @@ final class AddressRepository
             $delMsg->execute(['id' => $addressId, 'owner_id' => $ownerId]);
             $deletedUnpinned = $delMsg->rowCount();
 
-            (new StorageQuotaService($this->pdo, ''))->subtractCommittedBytes($freedBytes);
+            (new StorageQuotaService($this->pdo, ''))->subtractCommittedBytes($freedBytes, $ownerId);
 
             $pinnedStmt = $this->pdo->prepare('SELECT COUNT(*) FROM messages WHERE address_id = :id AND owner_id = :owner_id AND is_pinned = 1');
             $pinnedStmt->execute(['id' => $addressId, 'owner_id' => $ownerId]);
@@ -409,17 +430,36 @@ final class AddressRepository
     }
 
     /**
+     * Resolves an active domain and verifies optional per-user permission cleanly.
+     *
      * @return array{id: int, domain: string}
      */
-    private function getDomainByName(string $domain): array
+    private function getDomainForCreate(int $ownerId, string $domain, bool $enforcePermission): array
     {
         $normalized = AddressValidator::normalizeDomain($domain);
-        $stmt = $this->pdo->prepare('SELECT id, domain FROM mail_domains WHERE domain = :domain AND is_active = 1 LIMIT 1');
+        $stmt = $this->pdo->prepare(
+            'SELECT id, domain, status, is_active FROM mail_domains WHERE domain = :domain LIMIT 1'
+        );
         $stmt->execute(['domain' => $normalized]);
         $row = $stmt->fetch();
 
-        if (!is_array($row)) {
-            throw new RuntimeException(sprintf('Active domain "%s" is not configured.', $normalized));
+        if (!is_array($row) || (int) $row['is_active'] !== 1 || (string) ($row['status'] ?? 'active') !== 'active') {
+            throw new RuntimeException('DOMAIN_NOT_ACTIVE');
+        }
+
+        if ($enforcePermission) {
+            $ownerStmt = $this->pdo->prepare('SELECT role FROM owners WHERE id = :id LIMIT 1');
+            $ownerStmt->execute(['id' => $ownerId]);
+            $role = (string) ($ownerStmt->fetchColumn() ?: 'owner');
+            if ($role !== 'owner') {
+                $permStmt = $this->pdo->prepare(
+                    'SELECT 1 FROM owner_domain_permissions WHERE owner_id = :owner_id AND domain_id = :domain_id LIMIT 1'
+                );
+                $permStmt->execute(['owner_id' => $ownerId, 'domain_id' => (int) $row['id']]);
+                if ($permStmt->fetchColumn() === false) {
+                    throw new RuntimeException('DOMAIN_FORBIDDEN');
+                }
+            }
         }
 
         return ['id' => (int) $row['id'], 'domain' => (string) $row['domain']];
@@ -440,12 +480,15 @@ final class AddressRepository
             'paused' => 'paused',
             default => $isExpired ? 'expired' : 'active',
         };
+        $domain = (string) $row['domain'];
 
         return [
             'id' => (int) $row['id'],
             'localPart' => (string) $row['local_part'],
             'fullAddress' => (string) $row['full_address'],
-            'domain' => (string) $row['domain'],
+            'domain' => $domain,
+            'unicodeDomain' => AddressValidator::domainToDisplayUnicode($domain),
+            'domainStatus' => (string) ($row['domain_status'] ?? 'active'),
             'siteDomain' => $row['site_domain'] !== null ? (string) $row['site_domain'] : null,
             'collectionId' => isset($row['collection_id']) && $row['collection_id'] !== null ? (int) $row['collection_id'] : null,
             'collectionName' => isset($row['collection_name']) && $row['collection_name'] !== null ? (string) $row['collection_name'] : null,

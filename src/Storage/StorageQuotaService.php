@@ -28,12 +28,18 @@ final class StorageQuotaService
     }
 
     /**
-     * Atomically checks application quota + OS disk reserve and creates a short-lived reservation row.
+     * Atomically checks filesystem free space, global instance quota, AND optional per-user quota,
+     * creating a short-lived reservation row with strict canonical lock order.
      *
      * @return array{ok: bool, token: string|null, reason: string|null}
      */
-    public function reserveForIngest(int $neededBytes, int $effectiveQuotaBytes, int $diskReserveBytes): array
-    {
+    public function reserveForIngest(
+        int $neededBytes,
+        int $effectiveQuotaBytes,
+        int $diskReserveBytes,
+        ?int $ownerId = null,
+        int $ownerQuotaBytes = 0,
+    ): array {
         $needed = max(0, $neededBytes);
         $ownTx = !$this->pdo->inTransaction();
         $maxAttempts = $ownTx ? $this->maxLockRetries : 1;
@@ -45,7 +51,7 @@ final class StorageQuotaService
             }
 
             try {
-                // Canonical lock order: acquire storage_usage_counters(id=1) FIRST before reading or mutating storage_reservations
+                // Canonical lock order: acquire storage_usage_counters(id=1) FIRST before per-owner counters or reservations
                 $counterStmt = $this->pdo->query('SELECT committed_bytes FROM storage_usage_counters WHERE id = 1 FOR UPDATE');
                 $committed = (int) ($counterStmt !== false ? $counterStmt->fetchColumn() : 0);
 
@@ -87,14 +93,56 @@ final class StorageQuotaService
                     ];
                 }
 
-                $ins = $this->pdo->prepare(
-                    'INSERT INTO storage_reservations (reservation_token, reserved_bytes, created_at, expires_at)
-                     VALUES (:token, :bytes, UTC_TIMESTAMP(), DATE_ADD(UTC_TIMESTAMP(), INTERVAL 300 SECOND))'
-                );
-                $ins->execute([
-                    'token' => $token,
-                    'bytes' => $needed,
-                ]);
+                if ($ownerId !== null && $ownerId > 0 && $ownerQuotaBytes > 0) {
+                    $ownerCommitted = $this->lockAndReadOwnerCommittedBytes($ownerId);
+                    $ownerResStmt = $this->pdo->prepare(
+                        'SELECT COALESCE(SUM(reserved_bytes), 0) FROM storage_reservations
+                         WHERE owner_id = :owner_id AND expires_at > UTC_TIMESTAMP()'
+                    );
+                    $ownerResStmt->execute(['owner_id' => $ownerId]);
+                    $ownerReserved = (int) $ownerResStmt->fetchColumn();
+
+                    if (($ownerCommitted + $ownerReserved + $needed) > $ownerQuotaBytes) {
+                        if ($ownTx) {
+                            $this->pdo->rollBack();
+                        }
+                        return [
+                            'ok' => false,
+                            'token' => null,
+                            'reason' => sprintf(
+                                'User storage quota exceeded (%d committed + %d reserved + %d needed > %d limit).',
+                                $ownerCommitted,
+                                $ownerReserved,
+                                $needed,
+                                $ownerQuotaBytes
+                            ),
+                        ];
+                    }
+                }
+
+                try {
+                    $ins = $this->pdo->prepare(
+                        'INSERT INTO storage_reservations (reservation_token, owner_id, reserved_bytes, created_at, expires_at)
+                         VALUES (:token, :owner_id, :bytes, UTC_TIMESTAMP(), DATE_ADD(UTC_TIMESTAMP(), INTERVAL 300 SECOND))'
+                    );
+                    $ins->execute([
+                        'token' => $token,
+                        'owner_id' => $ownerId,
+                        'bytes' => $needed,
+                    ]);
+                } catch (Throwable $insEx) {
+                    if (self::isRetryableDatabaseConflict($insEx) || !str_contains($insEx->getMessage(), 'Unknown column')) {
+                        throw $insEx;
+                    }
+                    $ins = $this->pdo->prepare(
+                        'INSERT INTO storage_reservations (reservation_token, reserved_bytes, created_at, expires_at)
+                         VALUES (:token, :bytes, UTC_TIMESTAMP(), DATE_ADD(UTC_TIMESTAMP(), INTERVAL 300 SECOND))'
+                    );
+                    $ins->execute([
+                        'token' => $token,
+                        'bytes' => $needed,
+                    ]);
+                }
 
                 if ($ownTx) {
                     $this->pdo->commit();
@@ -117,28 +165,47 @@ final class StorageQuotaService
     }
 
     /**
-     * Acquires the canonical storage counter row lock at the start of an ingest commit transaction.
+     * Acquires the canonical global + optional per-owner counter locks at the start of an ingest commit transaction.
      * Serializing on id=1 before consistent-read SELECTs avoids MariaDB 11.x ER_CHECKREAD (1020)
      * conflicts and deadlocks across concurrent deliveries.
      */
-    public function lockCounterForCommit(): void
+    public function lockCounterForCommit(?int $ownerId = null): void
     {
         $this->pdo->query('SELECT committed_bytes FROM storage_usage_counters WHERE id = 1 FOR UPDATE');
+        if ($ownerId !== null && $ownerId > 0) {
+            $this->lockAndReadOwnerCommittedBytes($ownerId);
+        }
     }
 
     /**
-     * Converts a reservation into committed bytes inside or right after a successful message commit.
+     * Converts a reservation into committed bytes (global + per-owner) inside or right after a successful message commit.
      */
-    public function commitReservation(?string $token, int $actualCommittedBytes): void
+    public function commitReservation(?string $token, int $actualCommittedBytes, ?int $ownerId = null): void
     {
-        // Canonical lock order matching reserveForIngest: counter row BEFORE storage_reservations
+        // Canonical lock order matching reserveForIngest: global counter BEFORE per-owner counter BEFORE storage_reservations
         if ($actualCommittedBytes > 0) {
             $upd = $this->pdo->prepare(
                 'UPDATE storage_usage_counters SET committed_bytes = committed_bytes + :delta WHERE id = 1'
             );
             $upd->execute(['delta' => $actualCommittedBytes]);
+
+            if ($ownerId !== null && $ownerId > 0) {
+                try {
+                    $ownerUpd = $this->pdo->prepare(
+                        'INSERT INTO owner_storage_usage_counters (owner_id, committed_bytes, reconciled_at)
+                         VALUES (:owner_id, :delta, UTC_TIMESTAMP())
+                         ON DUPLICATE KEY UPDATE owner_storage_usage_counters.committed_bytes = owner_storage_usage_counters.committed_bytes + VALUES(committed_bytes)'
+                    );
+                    $ownerUpd->execute(['owner_id' => $ownerId, 'delta' => $actualCommittedBytes]);
+                } catch (Throwable $ownerEx) {
+                    if (self::isRetryableDatabaseConflict($ownerEx)) {
+                        throw $ownerEx;
+                    }
+                    // Tolerate pre-006 missing table ONLY
+                }
+            }
         } else {
-            $this->lockCounterForCommit();
+            $this->lockCounterForCommit($ownerId);
         }
 
         if ($token !== null && $token !== '') {
@@ -208,7 +275,7 @@ final class StorageQuotaService
         }
     }
 
-    public function subtractCommittedBytes(int $removedBytes): void
+    public function subtractCommittedBytes(int $removedBytes, ?int $ownerId = null): void
     {
         if ($removedBytes <= 0) {
             return;
@@ -221,6 +288,15 @@ final class StorageQuotaService
                  WHERE id = 1'
             );
             $upd->execute(['delta' => $removedBytes, 'delta2' => $removedBytes]);
+
+            if ($ownerId !== null && $ownerId > 0) {
+                $updOwner = $this->pdo->prepare(
+                    'UPDATE owner_storage_usage_counters
+                     SET committed_bytes = CASE WHEN committed_bytes > :delta THEN committed_bytes - :delta2 ELSE 0 END
+                     WHERE owner_id = :owner_id'
+                );
+                $updOwner->execute(['delta' => $removedBytes, 'delta2' => $removedBytes, 'owner_id' => $ownerId]);
+            }
         } catch (Throwable) {
             // Reconciled during periodic cleanup
         }
@@ -235,8 +311,57 @@ final class StorageQuotaService
                  ON DUPLICATE KEY UPDATE committed_bytes = VALUES(committed_bytes), reconciled_at = VALUES(reconciled_at)'
             );
             $stmt->execute(['bytes' => max(0, $actualDiskUsedBytes)]);
+            $this->reconcilePerOwnerCommittedBytes();
         } catch (Throwable) {
             // Pre-migration tolerant
+        }
+    }
+
+    public function reconcilePerOwnerCommittedBytes(): void
+    {
+        try {
+            $this->pdo->exec(
+                'INSERT INTO owner_storage_usage_counters (owner_id, committed_bytes, reconciled_at)
+                 SELECT
+                     o.id,
+                     COALESCE((
+                         SELECT SUM(CASE WHEN m.raw_eml_key IS NOT NULL THEN m.raw_eml_size ELSE 0 END)
+                         FROM messages m WHERE m.owner_id = o.id
+                     ), 0)
+                     + COALESCE((
+                         SELECT SUM(ma.size_bytes)
+                         FROM message_attachments ma
+                         INNER JOIN messages m2 ON m2.id = ma.message_id
+                         WHERE m2.owner_id = o.id
+                     ), 0) AS logical_bytes,
+                     UTC_TIMESTAMP()
+                 FROM owners o
+                 ON DUPLICATE KEY UPDATE
+                     owner_storage_usage_counters.committed_bytes = VALUES(committed_bytes),
+                     owner_storage_usage_counters.reconciled_at = VALUES(reconciled_at)'
+            );
+        } catch (Throwable) {
+            // Tolerate pre-006 or restricted ingest connections without owner_storage_usage_counters DDL
+        }
+    }
+
+    private function lockAndReadOwnerCommittedBytes(int $ownerId): int
+    {
+        try {
+            $ins = $this->pdo->prepare(
+                'INSERT IGNORE INTO owner_storage_usage_counters (owner_id, committed_bytes, reconciled_at)
+                 VALUES (:id, 0, UTC_TIMESTAMP())'
+            );
+            $ins->execute(['id' => $ownerId]);
+
+            $stmt = $this->pdo->prepare(
+                'SELECT committed_bytes FROM owner_storage_usage_counters WHERE owner_id = :id FOR UPDATE'
+            );
+            $stmt->execute(['id' => $ownerId]);
+            $val = $stmt->fetchColumn();
+            return $val !== false ? max(0, (int) $val) : 0;
+        } catch (Throwable) {
+            return 0;
         }
     }
 
@@ -282,6 +407,7 @@ final class StorageQuotaService
                      ON DUPLICATE KEY UPDATE committed_bytes = VALUES(committed_bytes), reconciled_at = VALUES(reconciled_at)'
                 );
                 $upsert->execute(['bytes' => $diskBytes]);
+                $this->reconcilePerOwnerCommittedBytes();
 
                 if ($ownTx) {
                     $this->pdo->commit();

@@ -42,6 +42,38 @@ final class StorageMetricsService
     }
 
     /**
+     * Returns fast O(1) per-owner committed + reserved storage bytes for user UI/status isolation.
+     */
+    public function getOwnerUsedBytes(PDO $pdo, int $ownerId): int
+    {
+        if ($ownerId <= 0) {
+            return 0;
+        }
+        try {
+            $stmt = $pdo->prepare(
+                'SELECT
+                    COALESCE((SELECT committed_bytes FROM owner_storage_usage_counters WHERE owner_id = :oid1), 0) AS committed,
+                    COALESCE((SELECT SUM(reserved_bytes) FROM storage_reservations WHERE owner_id = :oid2 AND expires_at > UTC_TIMESTAMP()), 0) AS reserved'
+            );
+            $stmt->execute(['oid1' => $ownerId, 'oid2' => $ownerId]);
+            $row = $stmt->fetch();
+            if (is_array($row)) {
+                return max(0, (int) ($row['committed'] ?? 0)) + max(0, (int) ($row['reserved'] ?? 0));
+            }
+        } catch (\Throwable) {
+            // Fallback: aggregate owner logical bytes safely without reading other owners
+        }
+
+        $fallback = $pdo->prepare(
+            'SELECT
+                COALESCE((SELECT SUM(CASE WHEN raw_eml_key IS NOT NULL THEN raw_eml_size ELSE 0 END) FROM messages WHERE owner_id = :oid1), 0)
+                + COALESCE((SELECT SUM(ma.size_bytes) FROM message_attachments ma INNER JOIN messages m ON m.id = ma.message_id WHERE m.owner_id = :oid2), 0)'
+        );
+        $fallback->execute(['oid1' => $ownerId, 'oid2' => $ownerId]);
+        return max(0, (int) $fallback->fetchColumn());
+    }
+
+    /**
      * Measures mail storage, local backup size, host filesystem stats, and safe quota ceilings.
      *
      * @return array<string, mixed>

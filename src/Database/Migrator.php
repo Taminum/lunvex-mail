@@ -76,10 +76,18 @@ final class Migrator
             return (int) $existingId;
         }
 
-        $insert = $this->pdo->prepare(
-            'INSERT INTO mail_domains (domain, is_active, is_primary, created_at) VALUES (:domain, 1, 1, UTC_TIMESTAMP())'
-        );
-        $insert->execute(['domain' => $domain]);
+        try {
+            $insert = $this->pdo->prepare(
+                'INSERT INTO mail_domains (domain, status, is_active, is_primary, is_default, created_at, updated_at)
+                 VALUES (:domain, \'active\', 1, 1, 1, UTC_TIMESTAMP(), UTC_TIMESTAMP())'
+            );
+            $insert->execute(['domain' => $domain]);
+        } catch (\Throwable) {
+            $insert = $this->pdo->prepare(
+                'INSERT INTO mail_domains (domain, is_active, is_primary, created_at) VALUES (:domain, 1, 1, UTC_TIMESTAMP())'
+            );
+            $insert->execute(['domain' => $domain]);
+        }
 
         return (int) $this->pdo->lastInsertId();
     }

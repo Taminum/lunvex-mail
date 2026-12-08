@@ -11,9 +11,12 @@ use LunvexMail\Admin\EventLogger;
 use LunvexMail\Admin\PolicyService;
 use LunvexMail\Admin\SystemCollectorService;
 use LunvexMail\Auth\OwnerAuthService;
+use LunvexMail\Auth\UserService;
 use LunvexMail\Backup\BackupCoordinator;
 use LunvexMail\Backup\BackupService;
 use LunvexMail\Bootstrap;
+use LunvexMail\Domain\DnsDiagnosticService;
+use LunvexMail\Domain\DomainService;
 use LunvexMail\Http\ApiRouter;
 use LunvexMail\Http\JsonResponse;
 use LunvexMail\Mail\MessageRepository;
@@ -37,6 +40,9 @@ try {
     $spamFilter = new SpamFilterService($pdo, $rspamd);
     $retentionService = new RetentionService($pdo, $storage, $policyService, $events);
     $collector = new SystemCollectorService($pdo, $config, Bootstrap::projectRoot(), $rspamd);
+    $dnsDiagnostics = new DnsDiagnosticService($pdo, $config);
+    $domainService = new DomainService($pdo, $config, $audit, $events, $dnsDiagnostics);
+    $userService = new UserService($pdo, $config, $auth, $policyService, $audit, $events);
     $router = new ApiRouter(
         $config,
         $auth,
@@ -55,6 +61,8 @@ try {
         $retentionService,
         $collector,
         new CollectionRepository($pdo),
+        $domainService,
+        $userService,
     );
 
     $method = (string) ($_SERVER['REQUEST_METHOD'] ?? 'GET');
