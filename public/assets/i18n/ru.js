@@ -183,6 +183,7 @@ export default {
         openInbox: 'Открыть входящие',
         messagesCount: 'Писем: {count}',
         summaryTotal: 'Адресов: {count}',
+        summaryTotalOne: '1 адрес',
         noMatchingAddresses: 'Подходящие адреса не найдены',
     },
     list: {

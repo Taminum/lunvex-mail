@@ -7,7 +7,19 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ## [Unreleased]
 
-- Pending Owner VPS acceptance for **`v1.3.0-rc.1` (`Domains & Users`)** prior to stable `v1.3.0` promotion on `main`.
+- Pending Owner VPS acceptance for **`v1.3.0-rc.2` (`Domains & Users`)** prior to stable `v1.3.0` promotion on `main`.
+
+## [1.3.0-rc.2] - 2026-12-09
+
+### Changed & Fixed (`v1.3.0-rc.2` Polish)
+- **Long Multi-Domain Address Rail & Icon Sizing (`public/assets/js/ui.js`, `public/assets/css/app.css`):** Split `<span class="side-address-name">` at `@` (`localPart@<wbr>domain`) so long multi-domain email addresses break cleanly at `@` without orphan character wraps (`title` attribute preserved), and refined `.side-drag-handle` (`1.2rem`) and desktop `.side-copy` / `.side-addr-more-btn` (`min-width: 1.5rem; min-height: 1.9rem; padding: 0.15rem`) while preserving `2.5rem` mobile tap targets.
+- **Short HTML Reader Height Estimation (`public/assets/js/ui.js`):** Increased heading block allowance (`+24` for `H1`–`H3` vs `+12` for other blocks) and base frame padding (`+ 36`) in `estimateHtmlFrameHeight()` so short HTML emails containing headings render completely unclipped.
+- **Singular Addresses Summary Localization (`public/assets/i18n/en.js`, `public/assets/i18n/ru.js`, `public/assets/js/ui.js`):** Added `addresses.summaryTotalOne` (`'1 address'` / `'1 адрес'`) when `filtered.length === 1`, resolving the deferred `v1.2.0` pluralization backlog item.
+- **Mobile Admin Drawer Keyboard Close (`public/assets/js/app.js`):** Added `Escape` key handling in the global `keydown` listener to close `#adminShell` mobile navigation when `state.view === 'admin' && state.adminMobileDrawerOpen` and return focus cleanly to `#adminMobileNavBtn`.
+- **Release Version & Cache Alignment:** Bumped `AppVersion::VERSION` to `'1.3.0-rc.2'` and `public/sw.js` `SHELL_CACHE` to `'lunvex-shell-v1.3.0-rc.2'`.
+
+### Verified
+- Executed full post-edit verification: `composer validate --strict`, JS `node --check` + EN/RU dictionary parity (`873` keys each), PHP `8.5.13` lint + `--testsuite Unit` (`50 tests, 322 assertions`), PHP `8.3.6` full PHPUnit across **MariaDB `10.11.20`** and **MariaDB `11.8.10`** (`66 tests, 1928 assertions`, `0` skipped), `v1.2.0 -> v1.3.0-rc.2 -> v1.2.0 -> v1.3.0-rc.2` upgrade/rollback/re-upgrade drill under strict CRUD-only runtime grants, live Docker Postfix `:25` + Backup Manifest v5 isolated recovery, and **Playwright Firefox + Chromium headless** E2E (`0` console/page errors, `0` overflows, screenshots `v130_01`–`v130_08` visually inspected).
 
 ## [1.3.0-rc.1] - 2026-12-08
 

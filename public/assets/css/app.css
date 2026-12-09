@@ -1004,7 +1004,7 @@ svg.icon.icon-lg {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 1.35rem;
+    width: 1.2rem;
     min-height: 1.95rem;
     padding: 0;
     color: var(--muted);
@@ -1084,9 +1084,9 @@ svg.icon.icon-lg {
 
 .side-copy,
 .side-addr-more-btn {
-    min-width: 1.65rem;
-    min-height: 1.95rem;
-    padding: 0.2rem;
+    min-width: 1.5rem;
+    min-height: 1.9rem;
+    padding: 0.15rem;
     color: var(--muted);
 }
 

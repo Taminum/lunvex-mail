@@ -183,6 +183,7 @@ export default {
         openInbox: 'Open inbox',
         messagesCount: '{count} messages',
         summaryTotal: '{count} addresses',
+        summaryTotalOne: '1 address',
         noMatchingAddresses: 'No matching addresses',
     },
     list: {

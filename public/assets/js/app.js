@@ -3099,6 +3099,13 @@ document.addEventListener('keydown', (e) => {
             setSidebarOpen(false, { restoreFocus: true });
             return;
         }
+        if (state.view === 'admin' && state.adminMobileDrawerOpen) {
+            state.adminMobileDrawerOpen = false;
+            applyWorkspaceViewUi();
+            document.getElementById('adminMobileNavBtn')?.focus();
+            e.preventDefault();
+            return;
+        }
 
         if (document.querySelector('dialog[open]')) {
             return; // native dialog Esc handles closing safely

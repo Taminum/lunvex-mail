@@ -869,13 +869,17 @@ export function renderSidebar(state) {
                                                   }
                                                   const ttlStr = formatAddressTtlLabel(a);
                                                   const unreadSuffix = a.unreadCount > 0 ? ` · ${t('sidebar.newCount', { count: a.unreadCount })}` : '';
+                                                  const atIdx = String(a.fullAddress || '').indexOf('@');
+                                                  const addressHtml = atIdx > 0
+                                                      ? `${escapeHtml(a.fullAddress.slice(0, atIdx + 1))}<wbr>${escapeHtml(a.fullAddress.slice(atIdx + 1))}`
+                                                      : escapeHtml(a.fullAddress);
                                                   return `
                                                       <div class="side-address ${isAddrSelected ? 'active' : ''} ${isDraggedSource ? 'is-drag-source' : ''}" data-side-address-row="${a.id}" data-source-collection="${a.collectionId === null ? 'uncategorized' : String(a.collectionId)}">
                                                           <button type="button" class="side-drag-handle" data-drag-address="${a.id}" title="${escapeHtml(t('collections.dragHint'))}" aria-label="${escapeHtml(t('collections.dragHint'))} ${escapeHtml(a.fullAddress)}">
                                                               ${iconSvg('grip-vertical', 'icon-sm')}
                                                           </button>
                                                           <button type="button" class="side-address-select" data-side-address="${a.id}" title="${escapeHtml(a.fullAddress)}">
-                                                              <span class="side-address-name">${escapeHtml(a.fullAddress)}</span>
+                                                              <span class="side-address-name">${addressHtml}</span>
                                                               <span class="side-address-meta ${metaClass}">${escapeHtml(ttlStr + unreadSuffix)}</span>
                                                           </button>
                                                           <button type="button" class="side-copy" data-copy="${escapeHtml(a.fullAddress)}" title="${escapeHtml(t('common.copy'))} ${escapeHtml(a.fullAddress)}" aria-label="${escapeHtml(t('common.copy'))} ${escapeHtml(a.fullAddress)}">
@@ -1587,6 +1591,7 @@ export function estimateHtmlFrameHeight(htmlBody, fullWidth = false) {
         if (isBlock) {
             flushLine();
             if (tag === 'TABLE') blockSpacing += 44;
+            else if (tag === 'H1' || tag === 'H2' || tag === 'H3') blockSpacing += 24;
             else if (tag === 'P' || tag.startsWith('H') || tag === 'BLOCKQUOTE' || tag === 'PRE') blockSpacing += 12;
             else if (tag === 'TR') blockSpacing += 14;
             else if (tag === 'HR') blockSpacing += 8;
@@ -1598,7 +1603,7 @@ export function estimateHtmlFrameHeight(htmlBody, fullWidth = false) {
 
     if (totalLines === 0 && imgHeight === 0) totalLines = 1;
 
-    const rawEstimate = Math.round(totalLines * 24 + blockSpacing + imgHeight + 18);
+    const rawEstimate = Math.round(totalLines * 24 + blockSpacing + imgHeight + 36);
     const maxViewportCap = Math.max(280, Math.round((window.innerHeight || 900) * 0.65));
     return Math.min(maxViewportCap, Math.max(48, rawEstimate));
 }
@@ -2015,10 +2020,14 @@ export function renderAddressesView(container, state) {
     const activeInputFocused = document.activeElement?.id === 'addressSearchInput';
     const selStart = activeInputFocused ? document.activeElement.selectionStart : null;
 
+    const summaryLabel = filtered.length === 1
+        ? t('addresses.summaryTotalOne')
+        : t('addresses.summaryTotal', { count: filtered.length });
+
     container.innerHTML = `
         <div class="address-heading">
             <h1>${escapeHtml(t('nav.addresses'))}</h1>
-            <span class="muted">${escapeHtml(t('addresses.summaryTotal', { count: filtered.length }))}</span>
+            <span class="muted">${escapeHtml(summaryLabel)}</span>
             <div class="spacer"></div>
             <button type="button" class="outline btn-sm" id="addressesNewCollectionBtn">
                 ${iconSvg('plus', 'icon-sm')}
