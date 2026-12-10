@@ -6,6 +6,7 @@ namespace LunvexMail\Http;
 
 use InvalidArgumentException;
 use LunvexMail\Address\AddressRepository;
+use LunvexMail\Address\AddressValidator;
 use LunvexMail\Address\CollectionRepository;
 use LunvexMail\Address\TtlPreset;
 use LunvexMail\Admin\AuditLogService;
@@ -13,10 +14,13 @@ use LunvexMail\Admin\EventLogger;
 use LunvexMail\Admin\PolicyService;
 use LunvexMail\Admin\SystemCollectorService;
 use LunvexMail\Auth\OwnerAuthService;
+use LunvexMail\Auth\UserService;
 use LunvexMail\Backup\BackupCoordinator;
 use LunvexMail\Backup\BackupService;
 use LunvexMail\Config\AppConfig;
 use LunvexMail\Config\AppVersion;
+use LunvexMail\Domain\DnsDiagnosticService;
+use LunvexMail\Domain\DomainService;
 use LunvexMail\Mail\MessageRepository;
 use LunvexMail\Mail\RetentionService;
 use LunvexMail\Mail\RspamdAdapter;
@@ -51,12 +55,37 @@ final class ApiRouter
         private readonly ?RetentionService $retentionService = null,
         private readonly ?SystemCollectorService $collector = null,
         private readonly ?CollectionRepository $collections = null,
+        private readonly ?DomainService $domainService = null,
+        private readonly ?UserService $userService = null,
     ) {
     }
 
     private function collectionsRepo(): CollectionRepository
     {
         return $this->collections ?? new CollectionRepository($this->addresses->getPdo());
+    }
+
+    private function domainsRepo(): DomainService
+    {
+        return $this->domainService ?? new DomainService(
+            $this->pdo ?? $this->addresses->getPdo(),
+            $this->config,
+            $this->auditService,
+            $this->eventLogger,
+            new DnsDiagnosticService($this->pdo ?? $this->addresses->getPdo(), $this->config),
+        );
+    }
+
+    private function usersRepo(): UserService
+    {
+        return $this->userService ?? new UserService(
+            $this->pdo ?? $this->addresses->getPdo(),
+            $this->config,
+            $this->auth,
+            $this->policyService,
+            $this->auditService,
+            $this->eventLogger,
+        );
     }
 
     /**
@@ -97,6 +126,7 @@ final class ApiRouter
         }
 
         $ownerId = $session['ownerId'];
+        $role = (string) ($session['role'] ?? OwnerAuthService::ROLE_OWNER);
 
         if ($method === 'POST' && $path === '/api/logout') {
             $this->auth->logoutSession();
@@ -105,10 +135,16 @@ final class ApiRouter
 
         if ($method === 'PATCH' && $path === '/api/settings') {
             try {
+                if (array_key_exists('defaultDomain', $body) && is_string($body['defaultDomain']) && trim($body['defaultDomain']) !== '') {
+                    // Only remember a domain the user can actually use
+                    $this->domainsRepo()->assertCanUseDomainForCreate($ownerId, $role, (string) $body['defaultDomain']);
+                }
                 $settings = $this->auth->updateSettings($ownerId, $body);
                 return JsonResponse::ok(['settings' => $settings]);
             } catch (InvalidArgumentException $e) {
                 return JsonResponse::error('INVALID_INPUT', $e->getMessage(), 422);
+            } catch (RuntimeException $e) {
+                return JsonResponse::error($e->getMessage(), 'Selected domain is not active or not permitted.', 403);
             }
         }
 
@@ -117,8 +153,8 @@ final class ApiRouter
             $next = (string) ($body['newPassword'] ?? '');
             try {
                 $this->auth->changePassword($ownerId, $current, $next);
-                $newCsrf = $this->auth->loginSession($ownerId, $session['username']);
-                $this->eventLogger?->log(EventLogger::CHANNEL_AUTH, EventLogger::SEVERITY_INFO, 'AUTH_PASSWORD_CHANGED', 'Owner updated account password.', ['clientIp' => $clientIp]);
+                $newCsrf = $this->auth->loginSession($ownerId, $session['username'], $role);
+                $this->eventLogger?->log(EventLogger::CHANNEL_AUTH, EventLogger::SEVERITY_INFO, 'AUTH_PASSWORD_CHANGED', 'User updated account password.', ['ownerId' => $ownerId, 'clientIp' => $clientIp]);
                 $this->auditService?->record($ownerId, 'auth.change_password', 'owner', (string) $ownerId, null, ['status' => 'updated'], $clientIp);
                 return JsonResponse::ok(['ok' => true, 'csrfToken' => $newCsrf]);
             } catch (RuntimeException $e) {
@@ -133,13 +169,26 @@ final class ApiRouter
         }
 
         if ($method === 'GET' && $path === '/api/system/status') {
+            $limits = $this->usersRepo()->resolveEffectiveLimits(
+                $ownerId,
+                $role,
+                $session['quotaBytes'] ?? null,
+                $session['maxActiveAddresses'] ?? null
+            );
             return JsonResponse::ok([
-                'status' => $this->messages->getSystemStatus($ownerId, $this->storage, $this->policyService, $this->metricsService),
+                'status' => $this->messages->getSystemStatus(
+                    $ownerId,
+                    $this->storage,
+                    $this->policyService,
+                    $this->metricsService,
+                    $limits['quotaBytes'],
+                    $limits['maxActiveAddresses']
+                ),
             ]);
         }
 
         if (str_starts_with($path, '/api/admin/')) {
-            return $this->handleAdminRoute($method, $path, $ownerId, $query, $body, $clientIp);
+            return $this->handleAdminRoute($method, $path, $session, $query, $body, $clientIp);
         }
 
         if ($method === 'GET' && $path === '/api/collections') {
@@ -207,10 +256,21 @@ final class ApiRouter
 
         if ($method === 'GET' && $path === '/api/addresses') {
             $collections = $this->collectionsRepo()->listForOwner($ownerId);
+            $domainScopes = $this->domainsRepo()->listAccountDomainScopes($ownerId, $role);
+            $limits = $this->usersRepo()->resolveEffectiveLimits(
+                $ownerId,
+                $role,
+                $session['quotaBytes'] ?? null,
+                $session['maxActiveAddresses'] ?? null
+            );
+            $defaultDom = $domainScopes['selectable'][0]['domain'] ?? null;
             return JsonResponse::ok([
                 'addresses' => $this->addresses->listForOwner($ownerId),
                 'collections' => $collections,
-                'primaryDomain' => $this->config->primaryDomain,
+                'domains' => $domainScopes['selectable'],
+                'filterDomains' => $domainScopes['filterable'],
+                'primaryDomain' => $defaultDom ?? $this->config->primaryDomain,
+                'limits' => $limits,
             ]);
         }
 
@@ -226,12 +286,24 @@ final class ApiRouter
             $localPart = isset($body['localPart']) ? (string) $body['localPart'] : null;
             $siteDomain = isset($body['siteDomain']) ? (string) $body['siteDomain'] : null;
             $ttlRaw = (string) ($body['ttlPreset'] ?? $defaultTtl);
+            $requestedDomain = isset($body['domain']) && is_string($body['domain']) && trim($body['domain']) !== ''
+                ? trim($body['domain'])
+                : null;
 
             if ($random && !$allowRandom) {
                 return JsonResponse::error('RANDOM_DISABLED', 'Random address generation is disabled.', 403);
             }
 
             try {
+                if ($requestedDomain === null) {
+                    $resolvedDefault = $this->domainsRepo()->resolveDefaultSelectableDomain($ownerId, $role);
+                    if ($resolvedDefault === null) {
+                        return JsonResponse::error('NO_ALLOWED_DOMAINS', 'No active mail domains are assigned to this account.', 403);
+                    }
+                    $requestedDomain = $resolvedDefault;
+                }
+                $domainInfo = $this->domainsRepo()->assertCanUseDomainForCreate($ownerId, $role, $requestedDomain);
+
                 $preset = TtlPreset::fromInput($ttlRaw);
                 $enabledTtlPresets = is_array($retentionPolicy['enabledTtlPresets'] ?? null)
                     ? $retentionPolicy['enabledTtlPresets']
@@ -242,7 +314,13 @@ final class ApiRouter
 
                 $randomLen = (int) ($retentionPolicy['randomLocalPartLength'] ?? 10);
                 $extraReserved = is_array($retentionPolicy['extraReservedLocalParts'] ?? null) ? $retentionPolicy['extraReservedLocalParts'] : [];
-                $maxActive = (int) ($retentionPolicy['maxActiveAddresses'] ?? 0);
+                $limits = $this->usersRepo()->resolveEffectiveLimits(
+                    $ownerId,
+                    $role,
+                    $session['quotaBytes'] ?? null,
+                    $session['maxActiveAddresses'] ?? null
+                );
+                $maxActive = $limits['maxActiveAddresses'];
 
                 $collectionSelection = 'auto';
                 if (array_key_exists('collectionId', $body)) {
@@ -260,7 +338,7 @@ final class ApiRouter
 
                 $created = $this->addresses->create(
                     $ownerId,
-                    $this->config->primaryDomain,
+                    $domainInfo['domain'],
                     $random,
                     $localPart,
                     $preset,
@@ -268,8 +346,12 @@ final class ApiRouter
                     $randomLen,
                     $extraReserved,
                     $maxActive,
-                    $collectionSelection
+                    $collectionSelection,
+                    true
                 );
+                // Remember last used domain per account
+                $this->auth->updateSettings($ownerId, ['defaultDomain' => $domainInfo['domain']]);
+
                 return JsonResponse::ok([
                     'address' => $created,
                     'collections' => $this->collectionsRepo()->listForOwner($ownerId),
@@ -277,6 +359,15 @@ final class ApiRouter
             } catch (\InvalidArgumentException $e) {
                 return JsonResponse::error('INVALID_ADDRESS_INPUT', $e->getMessage(), 422);
             } catch (RuntimeException $e) {
+                if ($e->getMessage() === 'DOMAIN_FORBIDDEN') {
+                    return JsonResponse::error('DOMAIN_FORBIDDEN', 'You do not have permission to create addresses on this domain.', 403);
+                }
+                if ($e->getMessage() === 'DOMAIN_NOT_ACTIVE') {
+                    return JsonResponse::error('DOMAIN_NOT_ACTIVE', 'Selected domain is paused, archived, or pending activation.', 422);
+                }
+                if ($e->getMessage() === 'ACCOUNT_PAUSED') {
+                    return JsonResponse::error('AUTH_ACCOUNT_PAUSED', 'This account is suspended.', 403);
+                }
                 if ($e->getMessage() === 'COLLECTION_NOT_FOUND') {
                     return JsonResponse::error('COLLECTION_NOT_FOUND', 'Selected collection not found.', 404);
                 }
@@ -284,7 +375,7 @@ final class ApiRouter
                     return JsonResponse::error('ADDRESS_CONFLICT', 'This address already exists or is reserved by tombstone history.', 409);
                 }
                 if ($e->getMessage() === 'MAX_ACTIVE_ADDRESSES_REACHED') {
-                    return JsonResponse::error('MAX_ACTIVE_ADDRESSES_REACHED', 'Maximum active mailbox limit reached per retention policy.', 422);
+                    return JsonResponse::error('MAX_ACTIVE_ADDRESSES_REACHED', 'Maximum active mailbox limit reached for this account.', 422);
                 }
                 throw $e;
             }
@@ -385,6 +476,7 @@ final class ApiRouter
                 'collectionId' => $collectionId,
                 'uncategorizedOnly' => $uncategorizedOnly,
                 'sort' => $sortDir,
+                'domain' => isset($query['domain']) && (string) $query['domain'] !== '' && (string) $query['domain'] !== 'all' ? (string) $query['domain'] : null,
                 'category' => isset($query['category']) ? (string) $query['category'] : null,
                 'codesOnly' => (($query['codes'] ?? '') === '1' || ($query['codes'] ?? '') === 'true'),
                 'unreadOnly' => (($query['unread'] ?? '') === '1' || ($query['unread'] ?? '') === 'true'),
@@ -482,8 +574,14 @@ final class ApiRouter
         }
 
         $ownerId = $session['ownerId'];
+        $role = (string) ($session['role'] ?? OwnerAuthService::ROLE_OWNER);
 
         if ($isBackupDownload) {
+            if ($role !== OwnerAuthService::ROLE_OWNER) {
+                $this->eventLogger?->log(EventLogger::CHANNEL_AUTH, EventLogger::SEVERITY_WARNING, 'ADMIN_ACCESS_DENIED', 'Non-owner attempted to download system backup.', ['ownerId' => $ownerId]);
+                JsonResponse::error('ADMIN_REQUIRED', 'Owner administrator privileges are required.', 403)->emit();
+                return true;
+            }
             if ($this->backupCoordinator === null) {
                 JsonResponse::error('ADMIN_UNAVAILABLE', 'Backup service is unavailable.', 503)->emit();
                 return true;
@@ -577,16 +675,37 @@ final class ApiRouter
         }
 
         $effRet = $this->policyService?->getEffectivePolicy()['retention'] ?? [];
+        $role = (string) ($session['role'] ?? OwnerAuthService::ROLE_OWNER);
+        $settings = $this->auth->getSettings($session['ownerId']);
+        $domainScopes = $this->domainsRepo()->listAccountDomainScopes($session['ownerId'], $role);
+        $limits = $this->usersRepo()->resolveEffectiveLimits(
+            $session['ownerId'],
+            $role,
+            $session['quotaBytes'] ?? null,
+            $session['maxActiveAddresses'] ?? null
+        );
+        $selectableDomains = $domainScopes['selectable'];
+        $remembered = $settings['defaultDomain'] ?? null;
+        $validDomNames = array_column($selectableDomains, 'domain');
+        if (!is_string($remembered) || !in_array($remembered, $validDomNames, true)) {
+            $remembered = $selectableDomains[0]['domain'] ?? null;
+        }
         return JsonResponse::ok([
             'authenticated' => true,
+            'ownerId' => $session['ownerId'],
             'username' => $session['username'],
+            'role' => $role,
             'csrfToken' => $session['csrfToken'],
-            'primaryDomain' => $this->config->primaryDomain,
+            'primaryDomain' => $remembered ?? $this->config->primaryDomain,
+            'defaultDomain' => $remembered,
+            'domains' => $selectableDomains,
+            'filterDomains' => $domainScopes['filterable'],
+            'limits' => $limits,
             'allowRandomAddressGeneration' => (bool) ($effRet['allowRandomAddresses'] ?? $this->config->allowRandomAddressGeneration),
             'defaultTtlPreset' => (string) ($effRet['defaultTtlPreset'] ?? $this->config->defaultTtlPreset->value),
             'enabledTtlPresets' => $effRet['enabledTtlPresets'] ?? ['10m', '1h', '24h', '7d', 'never'],
             'appVersion' => AppVersion::VERSION,
-            'settings' => $this->auth->getSettings($session['ownerId']),
+            'settings' => $settings,
             'collections' => $this->collectionsRepo()->listForOwner($session['ownerId']),
         ]);
     }
@@ -619,41 +738,80 @@ final class ApiRouter
                     ['retryAfterSeconds' => $res['retryAfterSeconds']]
                 );
             }
-            $this->eventLogger?->log(EventLogger::CHANNEL_AUTH, EventLogger::SEVERITY_WARNING, 'AUTH_LOGIN_FAILED', 'Invalid owner login attempt.', ['clientIp' => $clientIp]);
+            if ($res['errorCode'] === 'AUTH_ACCOUNT_PAUSED') {
+                $this->eventLogger?->log(EventLogger::CHANNEL_AUTH, EventLogger::SEVERITY_WARNING, 'AUTH_PAUSED_LOGIN_BLOCKED', 'Suspended user login rejected.', ['clientIp' => $clientIp, 'ownerId' => $res['ownerId']]);
+                return JsonResponse::error('AUTH_ACCOUNT_PAUSED', 'This account has been suspended by the administrator.', 403);
+            }
+            $this->eventLogger?->log(EventLogger::CHANNEL_AUTH, EventLogger::SEVERITY_WARNING, 'AUTH_LOGIN_FAILED', 'Invalid login attempt.', ['clientIp' => $clientIp]);
             return JsonResponse::error('AUTH_INVALID_CREDENTIALS', 'Invalid username or password.', 401);
         }
 
-        $csrfToken = $this->auth->loginSession((int) $res['ownerId'], (string) $res['username']);
+        $loginOwnerId = (int) $res['ownerId'];
+        $loginRole = (string) ($res['role'] ?? OwnerAuthService::ROLE_OWNER);
+        $csrfToken = $this->auth->loginSession($loginOwnerId, (string) $res['username'], $loginRole);
         unset($_SESSION['login_csrf']);
-        $this->eventLogger?->log(EventLogger::CHANNEL_AUTH, EventLogger::SEVERITY_INFO, 'AUTH_LOGIN_SUCCESS', 'Owner signed in cleanly.', ['clientIp' => $clientIp]);
+        $this->eventLogger?->log(EventLogger::CHANNEL_AUTH, EventLogger::SEVERITY_INFO, 'AUTH_LOGIN_SUCCESS', 'User signed in cleanly.', ['ownerId' => $loginOwnerId, 'role' => $loginRole, 'clientIp' => $clientIp]);
 
         $effRet = $this->policyService?->getEffectivePolicy()['retention'] ?? [];
+        $settings = $this->auth->getSettings($loginOwnerId);
+        $domainScopes = $this->domainsRepo()->listAccountDomainScopes($loginOwnerId, $loginRole);
+        $limits = $this->usersRepo()->resolveEffectiveLimits($loginOwnerId, $loginRole, null, null);
+        // Re-fetch accurate owner limits cleanly
+        $sess = $this->auth->getAuthenticatedSession();
+        if ($sess !== null) {
+            $limits = $this->usersRepo()->resolveEffectiveLimits($loginOwnerId, $loginRole, $sess['quotaBytes'], $sess['maxActiveAddresses']);
+        }
+        $selectableDomains = $domainScopes['selectable'];
+        $remembered = $settings['defaultDomain'] ?? null;
+        $validDomNames = array_column($selectableDomains, 'domain');
+        if (!is_string($remembered) || !in_array($remembered, $validDomNames, true)) {
+            $remembered = $selectableDomains[0]['domain'] ?? null;
+        }
         return JsonResponse::ok([
             'authenticated' => true,
+            'ownerId' => $loginOwnerId,
             'username' => $res['username'],
+            'role' => $loginRole,
             'csrfToken' => $csrfToken,
-            'primaryDomain' => $this->config->primaryDomain,
+            'primaryDomain' => $remembered ?? $this->config->primaryDomain,
+            'defaultDomain' => $remembered,
+            'domains' => $selectableDomains,
+            'filterDomains' => $domainScopes['filterable'],
+            'limits' => $limits,
             'allowRandomAddressGeneration' => (bool) ($effRet['allowRandomAddresses'] ?? $this->config->allowRandomAddressGeneration),
             'defaultTtlPreset' => (string) ($effRet['defaultTtlPreset'] ?? $this->config->defaultTtlPreset->value),
             'enabledTtlPresets' => $effRet['enabledTtlPresets'] ?? ['10m', '1h', '24h', '7d', 'never'],
             'appVersion' => AppVersion::VERSION,
-            'settings' => $this->auth->getSettings((int) $res['ownerId']),
-            'collections' => $this->collectionsRepo()->listForOwner((int) $res['ownerId']),
+            'settings' => $settings,
+            'collections' => $this->collectionsRepo()->listForOwner($loginOwnerId),
         ]);
     }
 
     /**
+     * @param array{ownerId: int, username: string, role: string, quotaBytes: int|null, maxActiveAddresses: int|null, csrfToken: string} $session
      * @param array<string, mixed> $query
      * @param array<string, mixed> $body
      */
     private function handleAdminRoute(
         string $method,
         string $path,
-        int $ownerId,
+        array $session,
         array $query,
         array $body,
         string $clientIp,
     ): JsonResponse {
+        $ownerId = (int) $session['ownerId'];
+        if (($session['role'] ?? OwnerAuthService::ROLE_OWNER) !== OwnerAuthService::ROLE_OWNER) {
+            $this->eventLogger?->log(
+                EventLogger::CHANNEL_AUTH,
+                EventLogger::SEVERITY_WARNING,
+                'ADMIN_ACCESS_DENIED',
+                'Non-owner account attempted to access admin API route.',
+                ['ownerId' => $ownerId, 'path' => $path, 'clientIp' => $clientIp]
+            );
+            return JsonResponse::error('ADMIN_REQUIRED', 'Owner administrator privileges are required.', 403);
+        }
+
         if ($this->pdo === null || $this->policyService === null || $this->metricsService === null) {
             return JsonResponse::error('ADMIN_UNAVAILABLE', 'Administration services are not initialized.', 503);
         }
@@ -666,6 +824,14 @@ final class ApiRouter
             }
             $_SESSION['admin_reauth_at'] = time();
             return JsonResponse::ok(['ok' => true, 'reauthExpiresInSeconds' => 300]);
+        }
+
+        if (str_starts_with($path, '/api/admin/domains')) {
+            return $this->handleAdminDomainRoute($method, $path, $ownerId, $body, $clientIp);
+        }
+
+        if (str_starts_with($path, '/api/admin/users')) {
+            return $this->handleAdminUserRoute($method, $path, $ownerId, $body, $clientIp);
         }
 
         if ($method === 'GET' && $path === '/api/admin/overview') {
@@ -681,29 +847,49 @@ final class ApiRouter
                 false
             );
 
-            $addrRow = $this->pdo->prepare(
+            $addrRow = $this->pdo->query(
                 'SELECT
                     COUNT(*) AS total_addresses,
                     SUM(CASE WHEN status = \'active\' AND (expires_at IS NULL OR expires_at > UTC_TIMESTAMP()) THEN 1 ELSE 0 END) AS active_addresses,
                     SUM(CASE WHEN status = \'active\' AND expires_at IS NULL THEN 1 ELSE 0 END) AS permanent_addresses,
                     SUM(CASE WHEN status = \'paused\' THEN 1 ELSE 0 END) AS paused_addresses,
                     SUM(CASE WHEN status = \'active\' AND expires_at IS NOT NULL AND expires_at <= UTC_TIMESTAMP() THEN 1 ELSE 0 END) AS expired_addresses
-                 FROM mail_addresses WHERE owner_id = :owner_id AND status <> \'deleted\''
+                 FROM mail_addresses WHERE status <> \'deleted\''
             );
-            $addrRow->execute(['owner_id' => $ownerId]);
-            $a = $addrRow->fetch() ?: [];
+            $a = ($addrRow !== false ? $addrRow->fetch() : null) ?: [];
 
-            $msgRow = $this->pdo->prepare(
+            $msgRow = $this->pdo->query(
                 'SELECT
                     COUNT(*) AS total_messages,
                     SUM(CASE WHEN is_read = 0 AND is_spam = 0 THEN 1 ELSE 0 END) AS unread_messages,
                     SUM(CASE WHEN is_pinned = 1 THEN 1 ELSE 0 END) AS pinned_messages,
                     SUM(CASE WHEN is_spam = 1 THEN 1 ELSE 0 END) AS spam_messages,
                     MAX(received_at) AS last_received_at
-                 FROM messages WHERE owner_id = :owner_id'
+                 FROM messages'
             );
-            $msgRow->execute(['owner_id' => $ownerId]);
-            $m = $msgRow->fetch() ?: [];
+            $m = ($msgRow !== false ? $msgRow->fetch() : null) ?: [];
+
+            $userRow = $this->pdo->query(
+                'SELECT
+                    COUNT(*) AS total_users,
+                    SUM(CASE WHEN status = \'active\' THEN 1 ELSE 0 END) AS active_users,
+                    SUM(CASE WHEN status = \'paused\' THEN 1 ELSE 0 END) AS paused_users,
+                    SUM(CASE WHEN role = \'owner\' THEN 1 ELSE 0 END) AS owner_accounts,
+                    SUM(CASE WHEN role = \'user\' THEN 1 ELSE 0 END) AS user_accounts
+                 FROM owners'
+            );
+            $u = ($userRow !== false ? $userRow->fetch() : null) ?: [];
+
+            $domRow = $this->pdo->query(
+                'SELECT
+                    COUNT(*) AS total_domains,
+                    SUM(CASE WHEN status = \'active\' THEN 1 ELSE 0 END) AS active_domains,
+                    SUM(CASE WHEN status = \'pending_dns\' THEN 1 ELSE 0 END) AS pending_domains,
+                    SUM(CASE WHEN status = \'paused\' THEN 1 ELSE 0 END) AS paused_domains,
+                    SUM(CASE WHEN status = \'archived\' THEN 1 ELSE 0 END) AS archived_domains
+                 FROM mail_domains'
+            );
+            $d = ($domRow !== false ? $domRow->fetch() : null) ?: [];
 
             $lastBackup = null;
             if ($this->backupCoordinator !== null) {
@@ -727,6 +913,16 @@ final class ApiRouter
                     'unreadMessages' => (int) ($m['unread_messages'] ?? 0),
                     'pinnedMessages' => (int) ($m['pinned_messages'] ?? 0),
                     'spamMessages' => (int) ($m['spam_messages'] ?? 0),
+                    'totalUsers' => (int) ($u['total_users'] ?? 0),
+                    'activeUsers' => (int) ($u['active_users'] ?? 0),
+                    'pausedUsers' => (int) ($u['paused_users'] ?? 0),
+                    'ownerAccounts' => (int) ($u['owner_accounts'] ?? 0),
+                    'userAccounts' => (int) ($u['user_accounts'] ?? 0),
+                    'totalDomains' => (int) ($d['total_domains'] ?? 0),
+                    'activeDomains' => (int) ($d['active_domains'] ?? 0),
+                    'pendingDnsDomains' => (int) ($d['pending_domains'] ?? 0),
+                    'pausedDomains' => (int) ($d['paused_domains'] ?? 0),
+                    'archivedDomains' => (int) ($d['archived_domains'] ?? 0),
                 ],
                 'storage' => $storageMetrics,
                 'policy' => $policy,
@@ -908,6 +1104,239 @@ final class ApiRouter
                 'authEpoch' => $newEpoch,
                 'csrfToken' => isset($_SESSION['csrf_token']) ? (string) $_SESSION['csrf_token'] : null,
             ]);
+        }
+
+        return JsonResponse::error('ROUTE_NOT_FOUND', 'Endpoint not found.', 404);
+    }
+
+    /**
+     * @param array<string, mixed> $body
+     */
+    private function handleAdminDomainRoute(
+        string $method,
+        string $path,
+        int $ownerId,
+        array $body,
+        string $clientIp,
+    ): JsonResponse {
+        $domains = $this->domainsRepo();
+
+        if ($method === 'GET' && $path === '/api/admin/domains') {
+            $users = array_map(
+                static fn (array $u): array => [
+                    'id' => $u['id'],
+                    'username' => $u['username'],
+                    'role' => $u['role'],
+                    'status' => $u['status'],
+                ],
+                $this->usersRepo()->listUsers()
+            );
+            return JsonResponse::ok([
+                'domains' => $domains->listAllDomains(),
+                'mailHost' => $this->config->mailHost,
+                'ipv6Enabled' => $this->config->mailHostIpv6Enabled,
+                'users' => $users,
+            ]);
+        }
+
+        if ($method === 'POST' && $path === '/api/admin/domains') {
+            try {
+                $created = $domains->createDomain($ownerId, $body, $clientIp);
+                return JsonResponse::ok(['domain' => $created, 'domains' => $domains->listAllDomains()], 201);
+            } catch (InvalidArgumentException $e) {
+                return JsonResponse::error('INVALID_INPUT', $e->getMessage(), 422);
+            } catch (RuntimeException $e) {
+                if ($e->getMessage() === 'DOMAIN_CONFLICT') {
+                    return JsonResponse::error('DOMAIN_CONFLICT', 'A domain with this canonical name already exists.', 409);
+                }
+                if ($e->getMessage() === 'USER_NOT_FOUND') {
+                    return JsonResponse::error('USER_NOT_FOUND', 'One or more assigned users were not found.', 404);
+                }
+                throw $e;
+            }
+        }
+
+        if ($method === 'PATCH' && preg_match('#^/api/admin/domains/(\d+)$#', $path, $m) === 1) {
+            try {
+                $updated = $domains->updateDomain($ownerId, (int) $m[1], $body, $clientIp);
+                return JsonResponse::ok(['domain' => $updated, 'domains' => $domains->listAllDomains()]);
+            } catch (InvalidArgumentException $e) {
+                return JsonResponse::error('INVALID_INPUT', $e->getMessage(), 422);
+            } catch (RuntimeException $e) {
+                return match ($e->getMessage()) {
+                    'DOMAIN_NOT_FOUND' => JsonResponse::error('NOT_FOUND', 'Domain not found.', 404),
+                    'USER_NOT_FOUND' => JsonResponse::error('USER_NOT_FOUND', 'One or more assigned users were not found.', 404),
+                    'DEFAULT_REQUIRES_ACTIVE_DOMAIN' => JsonResponse::error('DEFAULT_REQUIRES_ACTIVE_DOMAIN', 'Only an Active domain can be assigned as the default domain.', 422),
+                    default => throw $e,
+                };
+            }
+        }
+
+        if ($method === 'POST' && preg_match('#^/api/admin/domains/(\d+)/check-dns$#', $path, $m) === 1) {
+            try {
+                $report = $domains->checkDns($ownerId, (int) $m[1], false, $clientIp);
+                return JsonResponse::ok([
+                    'report' => $report,
+                    'domain' => $domains->findById((int) $m[1]),
+                    'domains' => $domains->listAllDomains(),
+                ]);
+            } catch (RuntimeException $e) {
+                if ($e->getMessage() === 'DOMAIN_NOT_FOUND') {
+                    return JsonResponse::error('NOT_FOUND', 'Domain not found.', 404);
+                }
+                throw $e;
+            }
+        }
+
+        if ($method === 'GET' && preg_match('#^/api/admin/domains/(\d+)/dependencies$#', $path, $m) === 1) {
+            try {
+                return JsonResponse::ok(['dependencies' => $domains->inspectDependencies((int) $m[1])]);
+            } catch (RuntimeException $e) {
+                if ($e->getMessage() === 'DOMAIN_NOT_FOUND') {
+                    return JsonResponse::error('NOT_FOUND', 'Domain not found.', 404);
+                }
+                throw $e;
+            }
+        }
+
+        if ($method === 'POST' && preg_match('#^/api/admin/domains/(\d+)/archive$#', $path, $m) === 1) {
+            if (!$this->hasRecentReauthOrPassword($ownerId, $body)) {
+                return JsonResponse::error('REAUTH_REQUIRED', 'Owner password confirmation is required before archiving a domain.', 403);
+            }
+            try {
+                $updated = $domains->updateDomain($ownerId, (int) $m[1], ['action' => 'archive'], $clientIp);
+                return JsonResponse::ok(['domain' => $updated, 'domains' => $domains->listAllDomains()]);
+            } catch (RuntimeException $e) {
+                if ($e->getMessage() === 'DOMAIN_NOT_FOUND') {
+                    return JsonResponse::error('NOT_FOUND', 'Domain not found.', 404);
+                }
+                throw $e;
+            }
+        }
+
+        if ($method === 'DELETE' && preg_match('#^/api/admin/domains/(\d+)$#', $path, $m) === 1) {
+            if (!$this->hasRecentReauthOrPassword($ownerId, $body)) {
+                return JsonResponse::error('REAUTH_REQUIRED', 'Owner password confirmation is required before removing or archiving a domain.', 403);
+            }
+            $archiveFallback = !empty($body['archiveFallback']);
+            try {
+                $res = $domains->deleteOrArchive($ownerId, (int) $m[1], $archiveFallback, $clientIp);
+                return JsonResponse::ok($res + ['domains' => $domains->listAllDomains()]);
+            } catch (RuntimeException $e) {
+                if ($e->getMessage() === 'DOMAIN_NOT_FOUND') {
+                    return JsonResponse::error('NOT_FOUND', 'Domain not found.', 404);
+                }
+                if ($e->getMessage() === 'DOMAIN_HAS_DEPENDENCIES') {
+                    return JsonResponse::error(
+                        'DOMAIN_HAS_DEPENDENCIES',
+                        'Cannot permanently delete a domain with existing addresses, messages, or tombstones; archive it non-destructively instead.',
+                        409,
+                        ['dependencies' => $domains->inspectDependencies((int) $m[1])]
+                    );
+                }
+                throw $e;
+            }
+        }
+
+        return JsonResponse::error('ROUTE_NOT_FOUND', 'Endpoint not found.', 404);
+    }
+
+    /**
+     * @param array<string, mixed> $body
+     */
+    private function handleAdminUserRoute(
+        string $method,
+        string $path,
+        int $ownerId,
+        array $body,
+        string $clientIp,
+    ): JsonResponse {
+        $users = $this->usersRepo();
+
+        if ($method === 'GET' && $path === '/api/admin/users') {
+            $policy = $this->policyService?->getEffectivePolicy() ?? [];
+            $doms = array_map(
+                static fn (array $d): array => [
+                    'id' => $d['id'],
+                    'domain' => $d['domain'],
+                    'unicodeDomain' => $d['unicodeDomain'],
+                    'status' => $d['status'],
+                ],
+                $this->domainsRepo()->listAllDomains()
+            );
+            return JsonResponse::ok([
+                'users' => $users->listUsers(),
+                'domains' => $doms,
+                'storagePolicy' => $policy['storage'] ?? [],
+                'retentionPolicy' => $policy['retention'] ?? [],
+            ]);
+        }
+
+        if ($method === 'POST' && $path === '/api/admin/users') {
+            try {
+                $created = $users->createUser($ownerId, $body, $clientIp);
+                return JsonResponse::ok(['user' => $created, 'users' => $users->listUsers()], 201);
+            } catch (InvalidArgumentException $e) {
+                return JsonResponse::error('INVALID_INPUT', $e->getMessage(), 422);
+            } catch (RuntimeException $e) {
+                if ($e->getMessage() === 'USERNAME_CONFLICT') {
+                    return JsonResponse::error('USERNAME_CONFLICT', 'An account with this username already exists.', 409);
+                }
+                if ($e->getMessage() === 'DOMAIN_NOT_FOUND') {
+                    return JsonResponse::error('DOMAIN_NOT_FOUND', 'One or more assigned domains were not found.', 404);
+                }
+                throw $e;
+            }
+        }
+
+        if ($method === 'PATCH' && preg_match('#^/api/admin/users/(\d+)$#', $path, $m) === 1) {
+            try {
+                $updated = $users->updateUser($ownerId, (int) $m[1], $body, $clientIp);
+                return JsonResponse::ok(['user' => $updated, 'users' => $users->listUsers()]);
+            } catch (InvalidArgumentException $e) {
+                return JsonResponse::error('INVALID_INPUT', $e->getMessage(), 422);
+            } catch (RuntimeException $e) {
+                return match ($e->getMessage()) {
+                    'USER_NOT_FOUND' => JsonResponse::error('NOT_FOUND', 'User account not found.', 404),
+                    'DOMAIN_NOT_FOUND' => JsonResponse::error('DOMAIN_NOT_FOUND', 'One or more assigned domains were not found.', 404),
+                    'SELF_PAUSE_FORBIDDEN' => JsonResponse::error('SELF_PAUSE_FORBIDDEN', 'You cannot suspend your own currently signed-in owner account.', 422),
+                    'LAST_OWNER_PROTECTED' => JsonResponse::error('LAST_OWNER_PROTECTED', 'The last active Owner administrator account cannot be disabled or demoted.', 422),
+                    default => throw $e,
+                };
+            }
+        }
+
+        if ($method === 'POST' && preg_match('#^/api/admin/users/(\d+)/reset-password$#', $path, $m) === 1) {
+            if (!$this->hasRecentReauthOrPassword($ownerId, $body)) {
+                return JsonResponse::error('REAUTH_REQUIRED', 'Owner password confirmation is required before resetting user credentials.', 403);
+            }
+            $newPassword = (string) ($body['newPassword'] ?? '');
+            try {
+                $epoch = $users->resetUserPassword($ownerId, (int) $m[1], $newPassword, $clientIp);
+                return JsonResponse::ok(['ok' => true, 'authEpoch' => $epoch, 'users' => $users->listUsers()]);
+            } catch (InvalidArgumentException $e) {
+                return JsonResponse::error('INVALID_INPUT', $e->getMessage(), 422);
+            } catch (RuntimeException $e) {
+                if ($e->getMessage() === 'USER_NOT_FOUND') {
+                    return JsonResponse::error('NOT_FOUND', 'User account not found.', 404);
+                }
+                throw $e;
+            }
+        }
+
+        if ($method === 'POST' && preg_match('#^/api/admin/users/(\d+)/revoke-sessions$#', $path, $m) === 1) {
+            if (!$this->hasRecentReauthOrPassword($ownerId, $body)) {
+                return JsonResponse::error('REAUTH_REQUIRED', 'Owner password confirmation is required to revoke user sessions.', 403);
+            }
+            try {
+                $epoch = $users->revokeSessions($ownerId, (int) $m[1], $clientIp);
+                return JsonResponse::ok(['ok' => true, 'authEpoch' => $epoch, 'users' => $users->listUsers()]);
+            } catch (RuntimeException $e) {
+                if ($e->getMessage() === 'USER_NOT_FOUND') {
+                    return JsonResponse::error('NOT_FOUND', 'User account not found.', 404);
+                }
+                throw $e;
+            }
         }
 
         return JsonResponse::error('ROUTE_NOT_FOUND', 'Endpoint not found.', 404);

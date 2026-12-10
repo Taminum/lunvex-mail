@@ -1,0 +1,5 @@
+user = lunvex_postfix
+password = CHANGE_ME_POSTFIX_DB_PASSWORD
+hosts = 127.0.0.1
+dbname = lunvex_mail
+query = SELECT domain FROM v_active_postfix_domains WHERE domain = '%s' LIMIT 1

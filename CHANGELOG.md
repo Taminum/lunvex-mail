@@ -7,7 +7,45 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ## [Unreleased]
 
-- Next major milestone: **`v1.3.0` Domains & Users** (awaiting separate technical specification; no implementation prior to sign-off).
+- **`v1.3.0` (`Domains & Users`)** promoted to stable on `main`; next planned stage is **`v1.4.0` (`Browser Integration`)**, held until stable `v1.3.0` is deployed on production VPS.
+
+## [1.3.0] - 2026-12-10
+
+### Promoted to Stable Release (`Domains & Users`)
+- Promoted **`v1.3.0`** as the stable **Domains & Users** release on `main` following approved Owner production VPS acceptance of `v1.3.0-rc.2` (no functional, visual, or schema changes beyond `v1.3.0-rc.2`).
+- **Handoff `DROP` DDL Grant Fix & Upgrade Guidance (`UPDATE_HANDOFF.md`):** Added the mandatory temporary `DROP` privilege (`GRANT CREATE, ALTER, INDEX, REFERENCES, CREATE VIEW, SHOW VIEW, DROP`) required by MariaDB for `CREATE OR REPLACE VIEW v_active_postfix_recipients` in migration `006`, alongside explicit immediate `REVOKE` of `DROP` and all other DDL privileges back to CRUD-only runtime grants, plus fast-path `v1.3.0-rc.2 -> v1.3.0` cutover instructions.
+- **Verification Scope & Safe Rollback Boundary (`docs/acceptance.md`, `UPDATE_HANDOFF.md`):** Documented Owner VPS acceptance of `v1.3.0-rc.2`, external SMTP verification limitations (Docker Postfix `:25` tests use synthetic domains and ephemeral certs whereas production secondary domains require real registrar `MX`/`SPF`/`DMARC` DNS propagation and host TLS), and the strict pre-expansion rollback boundary (`v1.3.0 -> v1.2.0` is safe only before secondary users, `owner_domain_permissions`, or active secondary domains exist; afterward full `v1.2.0` DR restore is required).
+- **Release Version & Cache Alignment:** Bumped `AppVersion::VERSION` to `'1.3.0'`, `public/sw.js` `SHELL_CACHE` to `'lunvex-shell-v1.3.0'`, and the fallback version label in `public/assets/js/admin.js` to `'1.3.0'`; kept private GitHub repository visibility and `LICENSE` copyright holder notice held pending explicit Owner approval.
+
+## [1.3.0-rc.2] - 2026-12-09
+
+### Changed & Fixed (`v1.3.0-rc.2` Polish)
+- **Long Multi-Domain Address Rail & Icon Sizing (`public/assets/js/ui.js`, `public/assets/css/app.css`):** Split `<span class="side-address-name">` at `@` (`localPart@<wbr>domain`) so long multi-domain email addresses break cleanly at `@` without orphan character wraps (`title` attribute preserved), and refined `.side-drag-handle` (`1.2rem`) and desktop `.side-copy` / `.side-addr-more-btn` (`min-width: 1.5rem; min-height: 1.9rem; padding: 0.15rem`) while preserving `2.5rem` mobile tap targets.
+- **Short HTML Reader Height Estimation (`public/assets/js/ui.js`):** Increased heading block allowance (`+24` for `H1`–`H3` vs `+12` for other blocks) and base frame padding (`+ 36`) in `estimateHtmlFrameHeight()` so short HTML emails containing headings render completely unclipped.
+- **Singular Addresses Summary Localization (`public/assets/i18n/en.js`, `public/assets/i18n/ru.js`, `public/assets/js/ui.js`):** Added `addresses.summaryTotalOne` (`'1 address'` / `'1 адрес'`) when `filtered.length === 1`, resolving the deferred `v1.2.0` pluralization backlog item.
+- **Mobile Admin Drawer Keyboard Close (`public/assets/js/app.js`):** Added `Escape` key handling in the global `keydown` listener to close `#adminShell` mobile navigation when `state.view === 'admin' && state.adminMobileDrawerOpen` and return focus cleanly to `#adminMobileNavBtn`.
+- **Release Version & Cache Alignment:** Bumped `AppVersion::VERSION` to `'1.3.0-rc.2'` and `public/sw.js` `SHELL_CACHE` to `'lunvex-shell-v1.3.0-rc.2'`.
+
+### Verified
+- Executed full post-edit verification: `composer validate --strict`, JS `node --check` + EN/RU dictionary parity (`873` keys each), PHP `8.5.13` lint + `--testsuite Unit` (`50 tests, 322 assertions`), PHP `8.3.6` full PHPUnit across **MariaDB `10.11.20`** and **MariaDB `11.8.10`** (`66 tests, 1928 assertions`, `0` skipped), `v1.2.0 -> v1.3.0-rc.2 -> v1.2.0 -> v1.3.0-rc.2` upgrade/rollback/re-upgrade drill under strict CRUD-only runtime grants, live Docker Postfix `:25` + Backup Manifest v5 isolated recovery, and **Playwright Firefox + Chromium headless** E2E (`0` console/page errors, `0` overflows, screenshots `v130_01`–`v130_08` visually inspected).
+
+## [1.3.0-rc.1] - 2026-12-08
+
+### Added (`Domains & Users`)
+- **Multi-Domain Receiving Pipeline & DNS Diagnostics (`migrations/006_v130_domains_and_users.sql`, `DomainService`, `DnsDiagnosticService`, `AddressValidator`):**
+  - Added full domain lifecycle (`pending_dns`, `active`, `paused`, `archived`, `display_name`, `is_default`, `dns_last_checked_at`, `dns_last_status`, `dns_last_summary_json`, `deactivated_at`, `archived_at`), IDN Punycode normalization (`ext-intl` + pure-PHP RFC 3492 Bootstring fallback), forbidden system host guards (`mailHost`, `APP_URL`, `localhost`, IP literals), and non-destructive dependency inspection + safe domain archiving (`/api/admin/domains/*`).
+  - Added live `MX`, `A`, and optional `AAAA` (`MAIL_HOST_IPV6_ENABLED`) DNS diagnostics modal with one-click copy DNS setup instructions (`MX`, `SPF`, `DMARC`) and `IPv4-only SMTP` posture notes.
+  - Added SQL view `v_active_postfix_domains` (`deploy/postfix/mysql-domains.cf.template`, updated `deploy/postfix/main.cf.snippet`) plus updated `v_active_postfix_recipients` joining `mail_addresses`, `mail_domains`, `owners`, and `owner_domain_permissions` so `pending_dns`, paused, archived, unpermitted, and suspended recipients reject cleanly at Postfix `RCPT TO`.
+- **Owner & Isolated User Accounts (RBAC, Quotas & Domain ACLs, `UserService`):**
+  - Extended `owners` with `role` (`owner` / `user`), `status` (`active` / `paused`), optional per-user `quota_bytes`, optional `max_active_addresses`, `last_login_at`, `paused_at`, `archived_at`, plus `owner_domain_permissions` and `owner_storage_usage_counters`.
+  - Added `/api/admin/users/*` endpoints and modal workflows for user creation, role/status updates (with self-pause & last-Owner protection), allowed-domain assignment, per-user limits (`defaultUserQuotaBytes` default in global storage policy), Owner-reauthenticated password resets, and immediate secondary `auth_epoch` session revocation.
+  - Enforced strict account isolation (`owner_id`) across addresses, collections, messages, `.eml` downloads, attachments (`404` cross-owner blocking), search, and `403 ADMIN_REQUIRED` on all `/api/admin/*` endpoints for `user` accounts, alongside dual quota checks (`owner_storage_usage_counters` + global `storage_usage_counters`) during SMTP `bin/ingest.php` via least-privilege `v_ingest_account_state` (excluding `password_hash`).
+- **Full-Width Administration Navigation & Multi-Domain Mail UX (`admin.js`, `admin-domains-users.js`, `ui.js`, `app.js`, `app.css`):**
+  - Replaced the mail rail in `#admin/*` with a full-width two-zone `.admin-shell` featuring dedicated 10-section `.admin-sidebar` navigation (*Overview*, *Users*, *Domains*, *Storage*, *Backups*, *Mail policy*, *Anti-spam*, *Retention*, *System*, *Logs & Security*), `< 960px` mobile slide-over drawer, responsive `@container (max-inline-size: 680px)` stacked table cards on `360px`/`390px` viewports, and deferred post-interaction form validation (`:user-invalid`, `aria-invalid`, `aria-describedby`).
+  - Added multi-domain UX in Mail/Addresses (`#quickDomainSelect`, `#inboxDomainFilter`, `#addressDomainSelect`, zero-domain disabled guard, per-user Limits & Domains summary in `#settingsSection`), plus Pointer Events sidebar Drag & Drop (`#sideTree` handle drag, `450ms` collapsed folder hover auto-expand, `rAF` edge scroll, `Escape` cancel, Toast **Undo** with rapid-move sequence safety, and accessible `…` menu fallback).
+- **Backup Manifest v5 & Compatibility (`BackupService`, `bin/preflight.php`, `bin/quota-reconcile.php`):**
+  - Upgraded `CURRENT_MANIFEST_VERSION = 5` adding `owner_domain_permissions`, extended `owners`/`mail_domains` columns, and per-owner `owner_storage_usage_counters` rebuild on restore; pre-`v5` (`v2`–`v4`) archives are classified as legacy/incomplete, blocked from default `--wipe`, and restored safely with `--allow-incomplete` (defaulting legacy owner permissions cleanly without losing collections/policies).
+  - Updated `OwnerAuthService` with pre-006 schema fallbacks (`hasV130OwnerColumns`), hardened logout session draining against in-flight settings/poll requests (`app.js`), escaped RegExp `/v` input pattern on usernames, and bumped `AppVersion::VERSION` to `'1.3.0-rc.1'` and `public/sw.js` `SHELL_CACHE` to `'lunvex-shell-v1.3.0-rc.1'`.
 
 ## [1.2.0] - 2026-12-07
 

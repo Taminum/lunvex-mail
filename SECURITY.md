@@ -14,7 +14,7 @@ Once the public repository is hosted on GitHub:
 
 ## Security Design Principles
 
-- **Receive-only & single-owner:** no public registration, no outbound mail sending, and strict isolation of `mail_addresses` and `messages` behind authenticated owner sessions.
+- **Receive-only & strict multi-user isolation:** no public registration, no outbound mail sending, no administrator impersonation or access to other users' addresses/messages/attachments, strict `owner_id` ownership checks (`404` cross-owner blocking, `403 ADMIN_REQUIRED` on `/api/admin/*` for regular users), and least-privilege Postfix ingest isolation (`v_ingest_account_state` excluding password hashes).
 - **Trusted routing boundary:** delivery routes strictly by the Postfix SMTP envelope recipient, never by untrusted `To`/`Cc`/`Delivered-To` headers.
 - **Defense in depth for HTML emails:** server-side allowlist sanitization plus opaque sandboxed `iframe` (`sandbox` without `allow-scripts` or `allow-same-origin`), strict CSP, disabled remote resource loading by default (with neutral blocked placeholders and suppressed `1x1` tracking pixels), per-request nonce-protected `importmap`, and `Content-Disposition: attachment` + `X-Content-Type-Options: nosniff` for downloads.
 - **Least-privilege operations & backup encryption:** PHP-FPM never invokes arbitrary shells, `systemctl`, `postconf`, or `rclone`, and never reads Google Drive OAuth tokens or `rclone crypt` passwords (isolated under `/etc/lunvex-mail/rclone/rclone.conf` owned `0700`/`0600` by dedicated `lunvex-backup` without shared group access for PHP-FPM). Destructive restores, manual cleanup runs, and secondary session revocation require fresh owner password reauthentication.

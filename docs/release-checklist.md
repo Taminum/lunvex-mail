@@ -1,6 +1,6 @@
 # Public Release Checklist
 
-Private stable baseline **`v1.2.0`** (**Design & Identity**, Relay Flow 11 + Carbon Industrial + Address Collections + Backup v4, superseding `v1.1.0`) has been promoted cleanly to `main` following owner acceptance of `v1.2.0-rc.1` and verification of external SMTP delivery plus isolated Backup v4 restore. Complete these remaining items before making the `lunvex-mail` GitHub repository public or publishing a public GitHub Release:
+Private stable baseline **`v1.3.0`** (**Domains & Users**, promoted to `main`) is ready for deployment while public repository visibility, `LICENSE` copyright holder notice, and public GitHub Releases remain held pending explicit owner sign-off. Complete these remaining items before making the `lunvex-mail` GitHub repository public or publishing a public GitHub Release:
 
 1. **Confirm License Copyright Holder:** Replace `[Copyright holder name to be finalized prior to public release]` in [LICENSE](../LICENSE) with the agreed copyright notice.
 2. **Secret & Provenance Audit:**

@@ -57,6 +57,7 @@ final readonly class AppConfig
         public ?string $phpFpmService = null,
         public string $postfixQueueProbePath = '/run/lunvex-mail/postfix-queue.json',
         public int $telemetryStaleSeconds = 300,
+        public bool $mailHostIpv6Enabled = false,
     ) {
     }
 
@@ -157,6 +158,7 @@ final readonly class AppConfig
             phpFpmService: self::normalizePhpFpmService($optionalStr('PHP_FPM_SERVICE')),
             postfixQueueProbePath: $optionalStr('POSTFIX_QUEUE_PROBE_PATH') ?? '/run/lunvex-mail/postfix-queue.json',
             telemetryStaleSeconds: $toPositiveInt('TELEMETRY_STALE_SECONDS', $get('TELEMETRY_STALE_SECONDS', '300')),
+            mailHostIpv6Enabled: $toBool($get('MAIL_HOST_IPV6_ENABLED', 'false')),
         );
     }
 

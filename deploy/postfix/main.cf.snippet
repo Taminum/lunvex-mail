@@ -13,8 +13,9 @@ mynetworks = 127.0.0.0/8
 smtpd_relay_restrictions = reject_unauth_destination
 smtpd_recipient_restrictions = permit_mynetworks, reject_unauth_destination
 
-# Accept ONLY active, non-expired addresses stored in MariaDB + local service aliases (e.g. postmaster)
-virtual_mailbox_domains = example.test
+# Accept ONLY active domains and active, non-expired, permitted addresses stored in MariaDB + local service aliases (e.g. postmaster)
+# Note: mydestination stays localhost so virtual mail domains never collide with Postfix local domains.
+virtual_mailbox_domains = mysql:/etc/postfix/lunvex-mysql-domains.cf
 virtual_mailbox_maps = mysql:/etc/postfix/lunvex-mysql-recipients.cf
 virtual_alias_maps = hash:/etc/postfix/lunvex-local-aliases
 virtual_transport = lunvex_pipe:

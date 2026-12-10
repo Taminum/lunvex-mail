@@ -280,7 +280,7 @@ final class CollectionsAndUiPrefsWorkflowTest extends TestCase
         $v4 = $backupSvc->createVerifiedArchive($this->config->backupsPath, 'v4-full', BackupService::MODE_FULL);
         $v4Inspect = $backupSvc->inspectArchive($v4['archivePath'], true);
         self::assertTrue($v4Inspect['completenessVerified']);
-        self::assertSame(4, $v4Inspect['manifestVersion']);
+        self::assertSame(BackupService::CURRENT_MANIFEST_VERSION, $v4Inspect['manifestVersion']);
         self::assertGreaterThanOrEqual(3, $v4Inspect['counts']['collections']);
 
         // Wipe and restore v4 -> deleted 'Personal' stays unseeded, 'Projects' + address link intact!

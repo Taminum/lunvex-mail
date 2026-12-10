@@ -50,15 +50,17 @@ final class CollectionValidationUnitTest extends TestCase
         }
     }
 
-    public function testBackupManifestV4IncludesAddressCollectionsBeforeAddresses(): void
+    public function testBackupManifestV5IncludesPermissionsAndCollectionsBeforeAddresses(): void
     {
-        self::assertSame(4, BackupService::CURRENT_MANIFEST_VERSION);
+        self::assertSame(5, BackupService::CURRENT_MANIFEST_VERSION);
         $tables = BackupService::REQUIRED_DURABLE_TABLES;
         $colPos = array_search('address_collections', $tables, true);
         $addrPos = array_search('mail_addresses', $tables, true);
+        $permPos = array_search('owner_domain_permissions', $tables, true);
 
         self::assertIsInt($colPos);
         self::assertIsInt($addrPos);
+        self::assertIsInt($permPos);
         self::assertLessThan($addrPos, $colPos);
     }
 }

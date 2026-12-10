@@ -243,7 +243,7 @@ export function renderWorkspaceShell(root, state) {
                 <nav class="nav" aria-label="Primary navigation">
                     <button type="button" id="navMail" class="active">${escapeHtml(t('nav.mail'))}</button>
                     <button type="button" id="navAddresses">${escapeHtml(t('nav.addresses'))}</button>
-                    <button type="button" id="navAdmin">${escapeHtml(t('nav.admin'))}</button>
+                    <button type="button" id="navAdmin" ${state.role !== 'owner' ? 'hidden' : ''}>${escapeHtml(t('nav.admin'))}</button>
                 </nav>
                 <div class="spacer"></div>
                 <span class="live ${state.offline || !state.backendReachable ? 'is-offline' : ''}" id="sync-status" role="status">
@@ -325,7 +325,10 @@ export function renderWorkspaceShell(root, state) {
                                 <label class="create-label" for="quickLocal">${escapeHtml(t('addressBar.newAddress'))}</label>
                                 <div class="name-field">
                                     <input type="text" id="quickLocal" value="${escapeHtml(state.uiRefs.quickLocal)}" aria-label="${escapeHtml(t('addressBar.newAddress'))}" placeholder="${escapeHtml(state.allowRandomAddressGeneration ? t('addressBar.namePlaceholder') : t('addressBar.randomDisabledHint'))}" maxlength="64" autocomplete="off" spellcheck="false">
-                                    <span class="domain-suffix" id="quickDomainSuffix">@${escapeHtml(state.primaryDomain)}</span>
+                                    <span class="domain-picker-wrap" id="quickDomainWrap">
+                                        <span class="domain-suffix" id="quickDomainSuffix">@${escapeHtml(state.primaryDomain)}</span>
+                                        <select id="quickDomainSelect" class="domain-select-inline" hidden aria-label="${escapeHtml(t('addressBar.domainLabel'))}"></select>
+                                    </span>
                                     <button type="button" class="icon-btn" id="randomizeBtn" title="${escapeHtml(t('addressBar.randomizeTitle'))}" aria-label="${escapeHtml(t('addressBar.randomizeTitle'))}" ${state.allowRandomAddressGeneration ? '' : 'disabled hidden'}>
                                         ${iconSvg('shuffle', 'icon-sm')}
                                     </button>
@@ -348,6 +351,7 @@ export function renderWorkspaceShell(root, state) {
                                     <h1 id="inboxHeading">${escapeHtml(t('list.allInboxTitle'))}</h1>
                                     <span class="count" id="countSummary"></span>
                                     <div class="spacer"></div>
+                                    <select id="inboxDomainFilter" class="select-input inbox-domain-select" hidden aria-label="${escapeHtml(t('list.filterDomainLabel'))}"></select>
                                     <button type="button" class="scope" id="scopeBtn" aria-expanded="false"></button>
                                 </div>
                                 <div class="toolbar">
@@ -404,8 +408,8 @@ export function renderWorkspaceShell(root, state) {
 
                     <section class="addresses" id="addressesSection" hidden aria-label="${escapeHtml(t('nav.addresses'))}"></section>
                     <section class="settings-view" id="settingsSection" hidden aria-label="${escapeHtml(t('nav.settings'))}"></section>
-                    <main class="admin-workspace" id="admin-workspace" hidden></main>
                 </div>
+                <main class="admin-workspace" id="admin-workspace" hidden></main>
             </div>
 
             <footer class="footer" id="appFooter">
@@ -531,6 +535,52 @@ export function renderWorkspaceShell(root, state) {
             <div id="backupRestoreModalBody"></div>
         </dialog>
 
+        <!-- Admin User Create/Edit Modal -->
+        <dialog id="userModalDialog" aria-labelledby="userModalTitle">
+            <div class="dialog-head">
+                <h2 id="userModalTitle">${escapeHtml(t('admin.users.createTitle'))}</h2>
+                <button type="button" class="icon-mini-btn" data-close-dialog="userModalDialog" aria-label="${escapeHtml(t('common.close'))}">${iconSvg('x', 'icon-sm')}</button>
+            </div>
+            <div id="userModalBody"></div>
+        </dialog>
+
+        <!-- Admin User Password Reset / Session Revoke Modal -->
+        <dialog id="userSecurityDialog" aria-labelledby="userSecurityTitle">
+            <div class="dialog-head">
+                <h2 id="userSecurityTitle">${escapeHtml(t('admin.users.resetPwBtn'))}</h2>
+                <button type="button" class="icon-mini-btn" data-close-dialog="userSecurityDialog" aria-label="${escapeHtml(t('common.close'))}">${iconSvg('x', 'icon-sm')}</button>
+            </div>
+            <div id="userSecurityBody"></div>
+        </dialog>
+
+        <!-- Admin Domain Create/Edit Modal -->
+        <dialog id="domainFormDialog" aria-labelledby="domainFormTitle">
+            <div class="dialog-head">
+                <h2 id="domainFormTitle">${escapeHtml(t('admin.domains.addTitle'))}</h2>
+                <button type="button" class="icon-mini-btn" data-close-dialog="domainFormDialog" aria-label="${escapeHtml(t('common.close'))}">${iconSvg('x', 'icon-sm')}</button>
+            </div>
+            <div id="domainFormBody"></div>
+        </dialog>
+
+        <!-- Admin Domain DNS Diagnostics & Instructions Modal -->
+        <dialog id="domainDnsDialog" class="dialog-wide" aria-labelledby="domainDnsTitle">
+            <div class="dialog-head">
+                <h2 id="domainDnsTitle">${escapeHtml(t('admin.domains.btnDnsSetup'))}</h2>
+                <button type="button" class="icon-mini-btn" data-close-dialog="domainDnsDialog" aria-label="${escapeHtml(t('common.close'))}">${iconSvg('x', 'icon-sm')}</button>
+            </div>
+            <div id="domainDnsBody"></div>
+        </dialog>
+
+        <!-- Admin Domain Dependencies / Safe Archive Modal -->
+        <dialog id="domainDepsDialog" aria-labelledby="domainDepsTitle">
+            <div class="dialog-head">
+                <h2 id="domainDepsTitle">${escapeHtml(t('admin.domains.btnArchiveDelete'))}</h2>
+                <button type="button" class="icon-mini-btn" data-close-dialog="domainDepsDialog" aria-label="${escapeHtml(t('common.close'))}">${iconSvg('x', 'icon-sm')}</button>
+            </div>
+            <div id="domainDepsBody"></div>
+        </dialog>
+
+        <div class="dnd-drag-preview" id="dndDragPreview" hidden aria-hidden="true"></div>
         <div class="toast" id="toast" hidden role="status"></div>
         <div class="sr-only" id="aria-live-region" aria-live="polite" aria-atomic="true"></div>
     `;
@@ -548,6 +598,7 @@ export function renderAddressBar(state) {
     const copyBtn = document.getElementById('copyAddressBtn');
     const switchBtn = document.getElementById('switchAddress');
     const quickDomainEl = document.getElementById('quickDomainSuffix');
+    const quickDomainSelect = document.getElementById('quickDomainSelect');
     const quickTtlEl = document.getElementById('quickTTL');
     const quickFolderEl = document.getElementById('quickFolder');
     const quickLocalEl = document.getElementById('quickLocal');
@@ -555,7 +606,48 @@ export function renderAddressBar(state) {
     const createBtn = document.getElementById('createAndCopyBtn');
     const feedbackEl = document.getElementById('addressInlineFeedback');
 
-    if (quickDomainEl) quickDomainEl.textContent = `@${state.primaryDomain}`;
+    const selectableDomains = Array.isArray(state.domains) ? state.domains : [];
+    const domainNames = selectableDomains.map((d) => d.domain);
+    const hasNoDomains = selectableDomains.length === 0;
+    const hasMultiDomains = selectableDomains.length > 1;
+    let activeDomain = state.uiRefs.quickDomain || state.defaultDomain || state.primaryDomain;
+    if (!domainNames.includes(activeDomain)) {
+        activeDomain = domainNames[0] || '';
+    }
+    state.uiRefs.quickDomain = activeDomain;
+
+    if (quickDomainEl && quickDomainSelect) {
+        if (hasNoDomains) {
+            quickDomainEl.hidden = false;
+            quickDomainEl.textContent = `@${t('addressBar.noAllowedDomains')}`;
+            quickDomainEl.classList.add('is-disabled');
+            quickDomainSelect.hidden = true;
+            quickDomainSelect.innerHTML = '';
+        } else if (!hasMultiDomains) {
+            quickDomainEl.hidden = false;
+            quickDomainEl.classList.remove('is-disabled');
+            const singleDom = selectableDomains[0];
+            quickDomainEl.textContent = `@${singleDom.unicodeDomain ? `${singleDom.domain} (${singleDom.unicodeDomain})` : singleDom.domain}`;
+            quickDomainSelect.hidden = true;
+            quickDomainSelect.innerHTML = `<option value="${escapeHtml(singleDom.domain)}" selected>${escapeHtml(singleDom.domain)}</option>`;
+        } else {
+            quickDomainEl.hidden = false;
+            quickDomainEl.classList.remove('is-disabled');
+            quickDomainEl.textContent = '@';
+            const domSig = selectableDomains.map((d) => `${d.id}:${d.domain}`).join('|');
+            if (quickDomainSelect.dataset.domSig !== domSig) {
+                quickDomainSelect.innerHTML = selectableDomains
+                    .map((d) => {
+                        const label = d.unicodeDomain ? `${d.domain} (${d.unicodeDomain})` : d.domain;
+                        return `<option value="${escapeHtml(d.domain)}">${escapeHtml(label)}</option>`;
+                    })
+                    .join('');
+                quickDomainSelect.dataset.domSig = domSig;
+            }
+            quickDomainSelect.hidden = false;
+            quickDomainSelect.value = activeDomain;
+        }
+    }
 
     if (labelEl) {
         if (!activeAddr) {
@@ -622,16 +714,21 @@ export function renderAddressBar(state) {
     }
 
     if (quickLocalEl) {
-        quickLocalEl.placeholder = state.allowRandomAddressGeneration
-            ? t('addressBar.namePlaceholder')
-            : t('addressBar.randomDisabledHint');
+        quickLocalEl.disabled = hasNoDomains;
+        quickLocalEl.placeholder = hasNoDomains
+            ? t('addressBar.noAllowedDomains')
+            : state.allowRandomAddressGeneration
+              ? t('addressBar.namePlaceholder')
+              : t('addressBar.randomDisabledHint');
     }
+    if (quickTtlEl) quickTtlEl.disabled = hasNoDomains;
+    if (quickFolderEl) quickFolderEl.disabled = hasNoDomains;
     if (randomBtn) {
-        randomBtn.hidden = !state.allowRandomAddressGeneration;
-        randomBtn.disabled = !state.allowRandomAddressGeneration;
+        randomBtn.hidden = !state.allowRandomAddressGeneration || hasNoDomains;
+        randomBtn.disabled = !state.allowRandomAddressGeneration || hasNoDomains;
     }
     if (createBtn) {
-        createBtn.disabled = Boolean(state.uiRefs.createBusy);
+        createBtn.disabled = Boolean(state.uiRefs.createBusy) || hasNoDomains;
     }
 
     if (feedbackEl) {
@@ -639,6 +736,10 @@ export function renderAddressBar(state) {
             feedbackEl.hidden = false;
             feedbackEl.className = 'address-inline-feedback is-error';
             feedbackEl.innerHTML = `<span>${escapeHtml(state.uiRefs.quickError)}</span>`;
+        } else if (hasNoDomains) {
+            feedbackEl.hidden = false;
+            feedbackEl.className = 'address-inline-feedback is-info';
+            feedbackEl.innerHTML = `<span>${escapeHtml(t('addressBar.noDomainsHint'))}</span>`;
         } else if (state.uiRefs.quickCreatedManualFallback) {
             const val = state.uiRefs.quickCreatedManualFallback;
             feedbackEl.hidden = false;
@@ -694,7 +795,8 @@ export function renderSidebar(state) {
     });
 
     const uncatAll = nonDeleted.filter((a) => a.collectionId === null || a.collectionId === undefined);
-    if (uncatAll.length > 0) {
+    const isDragging = Boolean(state.dndState?.draggingAddressId);
+    if (uncatAll.length > 0 || isDragging) {
         const uncatName = t('sidebar.uncategorized');
         const nameMatch = uncatName.toLowerCase().includes(q);
         const filteredUncat = q
@@ -706,7 +808,7 @@ export function renderSidebar(state) {
             isUncategorized: true,
             allItems: uncatAll,
             items: filteredUncat,
-            visible: !q || nameMatch || filteredUncat.length > 0,
+            visible: isDragging || !q || nameMatch || filteredUncat.length > 0,
         });
     }
 
@@ -723,10 +825,11 @@ export function renderSidebar(state) {
             const isActiveScope = g.isUncategorized
                 ? scopeIsUncategorized(state.selectedScope)
                 : scopeIsCollection(state.selectedScope, g.collection.id);
+            const dropAttr = g.isUncategorized ? 'uncategorized' : String(g.collection.id);
 
             return `
-                <div class="folder-group" data-group-key="${escapeHtml(g.key)}">
-                    <div class="folder-row ${isActiveScope && state.view === 'mail' ? 'active' : ''}">
+                <div class="folder-group" data-group-key="${escapeHtml(g.key)}" data-drop-collection="${escapeHtml(dropAttr)}">
+                    <div class="folder-row ${isActiveScope && state.view === 'mail' ? 'active' : ''}" data-drop-target="${escapeHtml(dropAttr)}">
                         <button type="button"
                                 class="folder-toggle"
                                 data-expand-folder="${escapeHtml(g.key)}"
@@ -756,6 +859,7 @@ export function renderSidebar(state) {
                                         ? g.items
                                               .map((a) => {
                                                   const isAddrSelected = scopeIsAddress(state.selectedScope, a.id) && state.view === 'mail';
+                                                  const isDraggedSource = Number(state.dndState?.draggingAddressId) === Number(a.id);
                                                   let metaClass = '';
                                                   if (a.effectiveState === 'paused') metaClass = 'is-paused';
                                                   else if (a.effectiveState === 'expired') metaClass = 'is-expired';
@@ -765,20 +869,30 @@ export function renderSidebar(state) {
                                                   }
                                                   const ttlStr = formatAddressTtlLabel(a);
                                                   const unreadSuffix = a.unreadCount > 0 ? ` · ${t('sidebar.newCount', { count: a.unreadCount })}` : '';
+                                                  const atIdx = String(a.fullAddress || '').indexOf('@');
+                                                  const addressHtml = atIdx > 0
+                                                      ? `${escapeHtml(a.fullAddress.slice(0, atIdx + 1))}<wbr>${escapeHtml(a.fullAddress.slice(atIdx + 1))}`
+                                                      : escapeHtml(a.fullAddress);
                                                   return `
-                                                      <div class="side-address ${isAddrSelected ? 'active' : ''}">
+                                                      <div class="side-address ${isAddrSelected ? 'active' : ''} ${isDraggedSource ? 'is-drag-source' : ''}" data-side-address-row="${a.id}" data-source-collection="${a.collectionId === null ? 'uncategorized' : String(a.collectionId)}">
+                                                          <button type="button" class="side-drag-handle" data-drag-address="${a.id}" title="${escapeHtml(t('collections.dragHint'))}" aria-label="${escapeHtml(t('collections.dragHint'))} ${escapeHtml(a.fullAddress)}">
+                                                              ${iconSvg('grip-vertical', 'icon-sm')}
+                                                          </button>
                                                           <button type="button" class="side-address-select" data-side-address="${a.id}" title="${escapeHtml(a.fullAddress)}">
-                                                              <span class="side-address-name">${escapeHtml(a.fullAddress)}</span>
+                                                              <span class="side-address-name">${addressHtml}</span>
                                                               <span class="side-address-meta ${metaClass}">${escapeHtml(ttlStr + unreadSuffix)}</span>
                                                           </button>
                                                           <button type="button" class="side-copy" data-copy="${escapeHtml(a.fullAddress)}" title="${escapeHtml(t('common.copy'))} ${escapeHtml(a.fullAddress)}" aria-label="${escapeHtml(t('common.copy'))} ${escapeHtml(a.fullAddress)}">
                                                               ${iconSvg('copy', 'icon-sm')}
                                                           </button>
+                                                          <button type="button" class="side-addr-more-btn" data-address-menu="${a.id}" title="${escapeHtml(t('collections.moveAction'))}" aria-label="${escapeHtml(t('collections.moveAction'))} ${escapeHtml(a.fullAddress)}" aria-expanded="false">
+                                                              ${iconSvg('ellipsis', 'icon-sm')}
+                                                          </button>
                                                       </div>
                                                   `;
                                               })
                                               .join('')
-                                        : `<div class="side-empty">${escapeHtml(t('sidebar.noAddressesInGroup'))}</div>`
+                                        : `<div class="side-empty">${escapeHtml(isDragging ? t('collections.dropHere') : t('sidebar.noAddressesInGroup'))}</div>`
                                 }
                             </div>`
                             : ''
@@ -841,6 +955,7 @@ export function renderInboxPane(state) {
     const headingEl = document.getElementById('inboxHeading');
     const countEl = document.getElementById('countSummary');
     const scopeBtn = document.getElementById('scopeBtn');
+    const inboxDomFilterEl = document.getElementById('inboxDomainFilter');
     const filtersBarEl = document.getElementById('filtersBar');
     const moreFiltersBtn = document.getElementById('moreFiltersBtn');
     const listEl = document.getElementById('messageList');
@@ -878,6 +993,27 @@ export function renderInboxPane(state) {
         scopeBtn.classList.toggle('active', !scopeIsAddress(state.selectedScope));
         scopeBtn.title = t('list.chooseScope');
         scopeBtn.innerHTML = `${iconSvg(isCol || isUncat ? 'folder' : 'inbox', 'icon-sm')}<span>${escapeHtml(scopeLabel)}</span>${iconSvg('chevron-down', 'icon-sm')}`;
+    }
+
+    if (inboxDomFilterEl) {
+        const fDoms = Array.isArray(state.filterDomains) ? state.filterDomains : [];
+        if (fDoms.length > 1) {
+            inboxDomFilterEl.hidden = false;
+            const sig = fDoms.map((d) => `${d.id}:${d.domain}`).join('|') + '|' + t('list.filterAllDomains');
+            if (inboxDomFilterEl.dataset.domSig !== sig) {
+                inboxDomFilterEl.innerHTML = [
+                    `<option value="all">${escapeHtml(t('list.filterAllDomains'))}</option>`,
+                    ...fDoms.map((d) => `<option value="${escapeHtml(d.domain)}">@${escapeHtml(d.unicodeDomain ? `${d.domain} (${d.unicodeDomain})` : d.domain)}</option>`),
+                ].join('');
+                inboxDomFilterEl.dataset.domSig = sig;
+            }
+            const cur = state.filters.domain || 'all';
+            inboxDomFilterEl.value = fDoms.some((d) => d.domain === cur) ? cur : 'all';
+            state.filters.domain = inboxDomFilterEl.value;
+        } else {
+            inboxDomFilterEl.hidden = true;
+            state.filters.domain = 'all';
+        }
     }
 
     if (filtersBarEl) {
@@ -1455,6 +1591,7 @@ export function estimateHtmlFrameHeight(htmlBody, fullWidth = false) {
         if (isBlock) {
             flushLine();
             if (tag === 'TABLE') blockSpacing += 44;
+            else if (tag === 'H1' || tag === 'H2' || tag === 'H3') blockSpacing += 24;
             else if (tag === 'P' || tag.startsWith('H') || tag === 'BLOCKQUOTE' || tag === 'PRE') blockSpacing += 12;
             else if (tag === 'TR') blockSpacing += 14;
             else if (tag === 'HR') blockSpacing += 8;
@@ -1466,7 +1603,7 @@ export function estimateHtmlFrameHeight(htmlBody, fullWidth = false) {
 
     if (totalLines === 0 && imgHeight === 0) totalLines = 1;
 
-    const rawEstimate = Math.round(totalLines * 24 + blockSpacing + imgHeight + 18);
+    const rawEstimate = Math.round(totalLines * 24 + blockSpacing + imgHeight + 36);
     const maxViewportCap = Math.max(280, Math.round((window.innerHeight || 900) * 0.65));
     return Math.min(maxViewportCap, Math.max(48, rawEstimate));
 }
@@ -1845,14 +1982,19 @@ export function renderAddressesView(container, state) {
     const prevScroll = container.scrollTop;
 
     const colFilter = state.addressViewCollectionFilter || 'all';
+    const domainFilter = state.addressViewDomainFilter || 'all';
     const statusFilter = state.addressViewStatusFilter || 'all';
     const search = (state.addressViewSearch || '').trim().toLowerCase();
+    const filterDoms = Array.isArray(state.filterDomains) ? state.filterDomains : [];
 
     const filtered = state.addresses.filter((addr) => {
         if (colFilter === 'uncategorized' && addr.collectionId !== null && addr.collectionId !== undefined) {
             return false;
         }
         if (colFilter !== 'all' && colFilter !== 'uncategorized' && Number(addr.collectionId) !== Number(colFilter)) {
+            return false;
+        }
+        if (domainFilter !== 'all' && String(addr.domain || '') !== String(domainFilter)) {
             return false;
         }
         if (statusFilter === 'active' && !['active', 'paused'].includes(addr.effectiveState)) {
@@ -1878,10 +2020,14 @@ export function renderAddressesView(container, state) {
     const activeInputFocused = document.activeElement?.id === 'addressSearchInput';
     const selStart = activeInputFocused ? document.activeElement.selectionStart : null;
 
+    const summaryLabel = filtered.length === 1
+        ? t('addresses.summaryTotalOne')
+        : t('addresses.summaryTotal', { count: filtered.length });
+
     container.innerHTML = `
         <div class="address-heading">
             <h1>${escapeHtml(t('nav.addresses'))}</h1>
-            <span class="muted">${escapeHtml(t('addresses.summaryTotal', { count: filtered.length }))}</span>
+            <span class="muted">${escapeHtml(summaryLabel)}</span>
             <div class="spacer"></div>
             <button type="button" class="outline btn-sm" id="addressesNewCollectionBtn">
                 ${iconSvg('plus', 'icon-sm')}
@@ -1916,6 +2062,14 @@ export function renderAddressesView(container, state) {
                 ${cols.map((c) => `<option value="${c.id}" ${colFilter === String(c.id) ? 'selected' : ''}>${escapeHtml(c.name)}</option>`).join('')}
                 <option value="uncategorized" ${colFilter === 'uncategorized' ? 'selected' : ''}>${escapeHtml(t('sidebar.uncategorized'))}</option>
             </select>
+            ${
+                filterDoms.length > 1
+                    ? `<select id="addressDomainSelect" class="select-input" aria-label="${escapeHtml(t('addresses.domainFilterLabel'))}">
+                        <option value="all" ${domainFilter === 'all' ? 'selected' : ''}>${escapeHtml(t('addresses.allDomainsFilter'))}</option>
+                        ${filterDoms.map((d) => `<option value="${escapeHtml(d.domain)}" ${domainFilter === d.domain ? 'selected' : ''}>@${escapeHtml(d.unicodeDomain ? `${d.domain} (${d.unicodeDomain})` : d.domain)}</option>`).join('')}
+                       </select>`
+                    : ''
+            }
             <select id="addressStatusSelect" class="select-input" aria-label="${escapeHtml(t('addresses.allStatusesFilter'))}">
                 <option value="all" ${statusFilter === 'all' ? 'selected' : ''}>${escapeHtml(t('addresses.allStatusesFilter'))}</option>
                 <option value="active" ${statusFilter === 'active' ? 'selected' : ''}>${escapeHtml(t('addresses.statusActive'))}</option>
@@ -2080,11 +2234,42 @@ export function renderSettingsView(container, state) {
                         <span>${escapeHtml(t('settings.signedInAs'))}</span>
                         <strong class="mono">${escapeHtml(state.username)}</strong>
                     </div>
-                    <div style="display:flex; flex-direction:column; gap:0.5rem;">
-                        <button type="button" class="outline" id="settingsOpenAdminBtn">
-                            ${iconSvg('sliders-horizontal', 'icon-sm')}
-                            <span>${escapeHtml(t('settings.openAdminConsole'))}</span>
-                        </button>
+                    <div class="admin-kv-row">
+                        <span>${escapeHtml(t('settings.accountRole'))}</span>
+                        <strong>${escapeHtml(state.role === 'owner' ? t('settings.roleOwner') : t('settings.roleUser'))}</strong>
+                    </div>
+                    ${(() => {
+                        const sys = state.systemStatus || {};
+                        const lim = state.limits || {};
+                        const usedB = Number(sys.storageUsedBytes || 0);
+                        const qB = Number(sys.storageLimitBytes || lim.quotaBytes || 0);
+                        const activeA = Number(sys.activeAddresses || state.addresses.filter((a) => a.effectiveState === 'active' || a.effectiveState === 'paused').length || 0);
+                        const maxA = Number(sys.maxActiveAddresses || lim.maxActiveAddresses || 0);
+                        const doms = Array.isArray(state.domains) ? state.domains : [];
+                        return `
+                            <div class="admin-kv-row">
+                                <span>${escapeHtml(t('settings.ownUsage'))}</span>
+                                <strong class="mono">${escapeHtml(formatBytes(usedB))} / ${escapeHtml(qB > 0 ? formatBytes(qB) : t('admin.storage.unlimited'))}</strong>
+                            </div>
+                            <div class="admin-kv-row">
+                                <span>${escapeHtml(t('settings.addressLimit'))}</span>
+                                <strong class="mono">${activeA} / ${escapeHtml(maxA > 0 ? String(maxA) : t('settings.unlimited'))}</strong>
+                            </div>
+                            <div class="admin-kv-row">
+                                <span>${escapeHtml(t('settings.allowedDomains'))}</span>
+                                <span class="mono small">${doms.length > 0 ? escapeHtml(doms.map((d) => d.domain).join(', ')) : escapeHtml(t('settings.noDomainsAssigned'))}</span>
+                            </div>
+                        `;
+                    })()}
+                    <div style="display:flex; flex-direction:column; gap:0.5rem; margin-top:0.5rem;">
+                        ${
+                            state.role === 'owner'
+                                ? `<button type="button" class="outline" id="settingsOpenAdminBtn">
+                                       ${iconSvg('sliders-horizontal', 'icon-sm')}
+                                       <span>${escapeHtml(t('settings.openAdminConsole'))}</span>
+                                   </button>`
+                                : ''
+                        }
                         <button type="button" class="outline" id="settingsChangePwBtn">
                             ${iconSvg('key-round', 'icon-sm')}
                             <span>${escapeHtml(t('auth.changePassword'))}</span>

@@ -151,6 +151,7 @@ if ($config !== null && ($checkDb || $checkIngest)) {
             'owners' => 'BASE TABLE',
             'auth_rate_limits' => 'BASE TABLE',
             'mail_domains' => 'BASE TABLE',
+            'owner_domain_permissions' => 'BASE TABLE',
             'address_collections' => 'BASE TABLE',
             'mail_addresses' => 'BASE TABLE',
             'address_tombstones' => 'BASE TABLE',
@@ -159,6 +160,7 @@ if ($config !== null && ($checkDb || $checkIngest)) {
             'app_settings' => 'BASE TABLE',
             'system_policies' => 'BASE TABLE',
             'storage_usage_counters' => 'BASE TABLE',
+            'owner_storage_usage_counters' => 'BASE TABLE',
             'storage_reservations' => 'BASE TABLE',
             'admin_audit_logs' => 'BASE TABLE',
             'system_events' => 'BASE TABLE',
@@ -167,7 +169,9 @@ if ($config !== null && ($checkDb || $checkIngest)) {
             'admin_jobs' => 'BASE TABLE',
             'spam_list_entries' => 'BASE TABLE',
             'spam_rules' => 'BASE TABLE',
+            'v_active_postfix_domains' => 'VIEW',
             'v_active_postfix_recipients' => 'VIEW',
+            'v_ingest_account_state' => 'VIEW',
         ];
         $missingObjects = [];
         foreach ($expectedObjects as $obj => $kind) {
@@ -219,6 +223,9 @@ if ($config !== null && $checkIngest) {
     try {
         $ingestPdo = Bootstrap::createIngestPdo($config);
         $ingestCount = (int) $ingestPdo->query('SELECT COUNT(*) FROM mail_domains')->fetchColumn();
+        $ingestPdo->query('SELECT COUNT(*) FROM owner_domain_permissions')->fetchColumn();
+        $ingestPdo->query('SELECT COUNT(*) FROM v_ingest_account_state')->fetchColumn();
+        $ingestPdo->query('SELECT COUNT(*) FROM owner_storage_usage_counters')->fetchColumn();
         $ingestPdo->query('SELECT COUNT(*) FROM system_policies')->fetchColumn();
         $ingestPdo->query('SELECT committed_bytes FROM storage_usage_counters WHERE id = 1')->fetchColumn();
         $ingestPdo->query('SELECT COUNT(*) FROM storage_reservations')->fetchColumn();

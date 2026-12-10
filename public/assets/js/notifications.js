@@ -4,11 +4,44 @@ import { t } from '/assets/js/i18n.js';
 
 let toastTimer = null;
 
-export function showToast(text) {
+export function hideToast() {
+    clearTimeout(toastTimer);
+    toastTimer = null;
+    const toast = document.getElementById('toast');
+    if (toast) {
+        toast.textContent = '';
+        toast.hidden = true;
+    }
+}
+
+export function showToast(text, options = null) {
     const toast = document.getElementById('toast');
     const live = document.getElementById('aria-live-region');
+    const actionLabel = options && typeof options === 'object' ? options.actionLabel : null;
+    const onAction = options && typeof options === 'object' && typeof options.onAction === 'function' ? options.onAction : null;
+    const durationMs = options && typeof options === 'object' && Number.isFinite(Number(options.durationMs))
+        ? Math.max(2000, Number(options.durationMs))
+        : (actionLabel ? 6000 : 2600);
+
     if (toast) {
-        toast.textContent = text;
+        toast.textContent = '';
+        const textSpan = document.createElement('span');
+        textSpan.className = 'toast-msg';
+        textSpan.textContent = text;
+        toast.appendChild(textSpan);
+
+        if (actionLabel && onAction) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'toast-action-btn';
+            btn.textContent = actionLabel;
+            btn.addEventListener('click', () => {
+                clearTimeout(toastTimer);
+                toast.hidden = true;
+                onAction();
+            });
+            toast.appendChild(btn);
+        }
         toast.hidden = false;
     }
     if (live) {
@@ -17,7 +50,7 @@ export function showToast(text) {
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {
         if (toast) toast.hidden = true;
-    }, 2600);
+    }, durationMs);
 }
 
 export async function copyToClipboard(text, successLabel, { silentOnFailure = false } = {}) {

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace LunvexMail\Mail;
 
+use LunvexMail\Address\AddressValidator;
 use LunvexMail\Admin\PolicyService;
 use LunvexMail\Storage\FileStorage;
 use LunvexMail\Storage\StorageMetricsService;
@@ -62,6 +63,14 @@ final class MessageRepository
         $addressId = $filters['addressId'] ?? null;
         $collectionId = $filters['collectionId'] ?? null;
         $uncategorizedOnly = !empty($filters['uncategorizedOnly']);
+        $domainFilter = null;
+        if (isset($filters['domain']) && is_string($filters['domain']) && trim($filters['domain']) !== '') {
+            try {
+                $domainFilter = AddressValidator::normalizeDomain($filters['domain']);
+            } catch (\Throwable) {
+                $domainFilter = '__invalid_domain__';
+            }
+        }
 
         if (is_int($addressId) && $addressId > 0) {
             $scopeWhere[] = 'm.address_id = :address_id';
@@ -71,6 +80,10 @@ final class MessageRepository
         } elseif (is_int($collectionId) && $collectionId > 0) {
             $scopeWhere[] = 'a.collection_id = :collection_id';
             $scopeParams['collection_id'] = $collectionId;
+        }
+        if ($domainFilter !== null) {
+            $scopeWhere[] = 'd.domain = :domain_filter';
+            $scopeParams['domain_filter'] = $domainFilter;
         }
 
         $where = $scopeWhere;
@@ -123,6 +136,7 @@ final class MessageRepository
             "SELECT COUNT(*)
              FROM messages m
              INNER JOIN mail_addresses a ON a.id = m.address_id
+             INNER JOIN mail_domains d ON d.id = a.domain_id
              WHERE {$whereSql}"
         );
         $countStmt->execute($params);
@@ -134,10 +148,12 @@ final class MessageRepository
                            m.is_read, m.is_pinned, m.is_spam, m.spam_score, m.spam_source, m.spam_reason, m.spam_manual_override,
                            m.has_attachments, m.received_at,
                            a.collection_id,
+                           d.domain AS address_domain,
                            ac.name AS collection_name,
                            (SELECT COUNT(*) FROM message_attachments ma WHERE ma.message_id = m.id) AS attachment_count
                     FROM messages m
                     INNER JOIN mail_addresses a ON a.id = m.address_id
+                    INNER JOIN mail_domains d ON d.id = a.domain_id
                     LEFT JOIN address_collections ac ON ac.id = a.collection_id AND ac.owner_id = a.owner_id
                     WHERE {$whereSql}
                     ORDER BY m.received_at {$sortDir}, m.id {$sortDir}
@@ -157,6 +173,7 @@ final class MessageRepository
                 SUM(CASE WHEN m.is_spam = 1 THEN 1 ELSE 0 END) AS spam_total
              FROM messages m
              INNER JOIN mail_addresses a ON a.id = m.address_id
+             INNER JOIN mail_domains d ON d.id = a.domain_id
              WHERE {$scopeSql}"
         );
         $statsStmt->execute($scopeParams);
@@ -168,7 +185,8 @@ final class MessageRepository
                 $ownerId,
                 is_int($addressId) && $addressId > 0 ? $addressId : null,
                 is_int($collectionId) && $collectionId > 0 ? $collectionId : null,
-                $uncategorizedOnly
+                $uncategorizedOnly,
+                $domainFilter
             );
 
         return [
@@ -195,9 +213,10 @@ final class MessageRepository
     {
         $stmt = $this->pdo->prepare(
             'SELECT m.*, a.status AS address_status, a.expires_at AS address_expires_at,
-                    a.collection_id, ac.name AS collection_name
+                    a.collection_id, ac.name AS collection_name, d.domain AS address_domain
              FROM messages m
              INNER JOIN mail_addresses a ON a.id = m.address_id
+             INNER JOIN mail_domains d ON d.id = a.domain_id
              LEFT JOIN address_collections ac ON ac.id = a.collection_id AND ac.owner_id = a.owner_id
              WHERE m.id = :id AND m.owner_id = :owner_id
              LIMIT 1'
@@ -242,6 +261,7 @@ final class MessageRepository
             'addressId' => (int) $row['address_id'],
             'collectionId' => isset($row['collection_id']) && $row['collection_id'] !== null ? (int) $row['collection_id'] : null,
             'collectionName' => isset($row['collection_name']) && $row['collection_name'] !== null ? (string) $row['collection_name'] : null,
+            'domain' => isset($row['address_domain']) ? (string) $row['address_domain'] : null,
             'envelopeRecipient' => (string) $row['envelope_recipient'],
             'envelopeSender' => (string) $row['envelope_sender'],
             'senderAddress' => (string) $row['sender_address'],
@@ -366,7 +386,7 @@ final class MessageRepository
             $del = $this->pdo->prepare('DELETE FROM messages WHERE id = :id AND owner_id = :owner_id');
             $del->execute(['id' => $messageId, 'owner_id' => $ownerId]);
 
-            (new StorageQuotaService($this->pdo, ''))->subtractCommittedBytes($freedBytes);
+            (new StorageQuotaService($this->pdo, ''))->subtractCommittedBytes($freedBytes, $ownerId);
 
             $this->pdo->commit();
             return $keys;
@@ -421,26 +441,63 @@ final class MessageRepository
         FileStorage $storage,
         ?PolicyService $policyService = null,
         ?StorageMetricsService $metricsService = null,
+        ?int $explicitOwnerQuotaBytes = null,
+        ?int $explicitOwnerMaxActiveAddresses = null,
     ): array {
         $usedBytes = $metricsService !== null
-            ? $metricsService->getFastUsedBytes($this->pdo, $storage)
-            : $storage->getUsedBytes();
+            ? $metricsService->getOwnerUsedBytes($this->pdo, $ownerId)
+            : $this->computeOwnerLogicalBytes($ownerId);
 
         $warningPct = 80;
         $criticalPct = 95;
         $maxBytes = $storage->getMaxStorageBytes();
+        $defaultUserQuota = 0;
+        $maxActiveLimit = 0;
+        $userRole = 'owner';
+        $userQuotaCol = null;
+        $userMaxAddrCol = null;
+        try {
+            $ownerStmt = $this->pdo->prepare('SELECT role, quota_bytes, max_active_addresses FROM owners WHERE id = :id LIMIT 1');
+            $ownerStmt->execute(['id' => $ownerId]);
+            $ownerRow = $ownerStmt->fetch();
+            if (is_array($ownerRow)) {
+                $userRole = (string) ($ownerRow['role'] ?? 'owner');
+                $userQuotaCol = $ownerRow['quota_bytes'] !== null ? (int) $ownerRow['quota_bytes'] : null;
+                $userMaxAddrCol = $ownerRow['max_active_addresses'] !== null ? (int) $ownerRow['max_active_addresses'] : null;
+            }
+        } catch (\Throwable) {
+            // Tolerate pre-006
+        }
+
         if ($policyService !== null) {
             $policy = $policyService->getEffectivePolicy();
             $storagePol = is_array($policy['storage'] ?? null) ? $policy['storage'] : [];
+            $retPol = is_array($policy['retention'] ?? null) ? $policy['retention'] : [];
             if (isset($storagePol['quotaBytes']) && is_int($storagePol['quotaBytes']) && $storagePol['quotaBytes'] > 0) {
                 $maxBytes = $storagePol['quotaBytes'];
             }
+            $defaultUserQuota = max(0, (int) ($storagePol['defaultUserQuotaBytes'] ?? 0));
+            $maxActiveLimit = max(0, (int) ($retPol['maxActiveAddresses'] ?? 0));
             if (isset($storagePol['warningThresholdPercent']) && is_int($storagePol['warningThresholdPercent'])) {
                 $warningPct = $storagePol['warningThresholdPercent'];
             }
             if (isset($storagePol['criticalThresholdPercent']) && is_int($storagePol['criticalThresholdPercent'])) {
                 $criticalPct = $storagePol['criticalThresholdPercent'];
             }
+        }
+
+        if ($explicitOwnerQuotaBytes !== null && $explicitOwnerQuotaBytes > 0) {
+            $maxBytes = $maxBytes > 0 ? min($maxBytes, $explicitOwnerQuotaBytes) : $explicitOwnerQuotaBytes;
+        } elseif ($userQuotaCol !== null && $userQuotaCol > 0) {
+            $maxBytes = $maxBytes > 0 ? min($maxBytes, $userQuotaCol) : $userQuotaCol;
+        } elseif ($userRole === 'user' && $defaultUserQuota > 0) {
+            $maxBytes = $maxBytes > 0 ? min($maxBytes, $defaultUserQuota) : $defaultUserQuota;
+        }
+
+        if ($explicitOwnerMaxActiveAddresses !== null && $explicitOwnerMaxActiveAddresses > 0) {
+            $maxActiveLimit = $explicitOwnerMaxActiveAddresses;
+        } elseif ($userMaxAddrCol !== null && $userMaxAddrCol > 0) {
+            $maxActiveLimit = $userMaxAddrCol;
         }
 
         $usagePct = $maxBytes > 0 ? round(($usedBytes / $maxBytes) * 100, 2) : 0.0;
@@ -481,6 +538,7 @@ final class MessageRepository
             'storageQuotaStatus' => $quotaStatus,
             'storageQuotaNearLimit' => $usagePct >= $warningPct,
             'storageQuotaExceeded' => $maxBytes > 0 ? $usedBytes >= $maxBytes : false,
+            'maxActiveAddresses' => $maxActiveLimit,
             'totalAddresses' => (int) ($a['total_addresses'] ?? 0),
             'activeAddresses' => (int) ($a['active_addresses'] ?? 0),
             'totalMessages' => (int) ($m['total_messages'] ?? 0),
@@ -488,6 +546,17 @@ final class MessageRepository
             'spamMessages' => (int) ($m['spam_messages'] ?? 0),
             'lastReceivedAtUtc' => $m['last_received_at'] !== null ? $this->formatUtcMicro((string) $m['last_received_at']) : null,
         ];
+    }
+
+    private function computeOwnerLogicalBytes(int $ownerId): int
+    {
+        $stmt = $this->pdo->prepare(
+            'SELECT
+                COALESCE((SELECT SUM(CASE WHEN raw_eml_key IS NOT NULL THEN raw_eml_size ELSE 0 END) FROM messages WHERE owner_id = :oid1), 0)
+                + COALESCE((SELECT SUM(ma.size_bytes) FROM message_attachments ma INNER JOIN messages m ON m.id = ma.message_id WHERE m.owner_id = :oid2), 0)'
+        );
+        $stmt->execute(['oid1' => $ownerId, 'oid2' => $ownerId]);
+        return max(0, (int) $stmt->fetchColumn());
     }
 
     /**
@@ -498,10 +567,12 @@ final class MessageRepository
         ?int $addressId,
         ?int $collectionId = null,
         bool $uncategorizedOnly = false,
+        ?string $domain = null,
     ): ?array {
         $sql = 'SELECT m.id, m.address_id, m.envelope_recipient, m.sender_name, m.subject, m.otp_code, m.otp_context, m.received_at
                 FROM messages m
                 INNER JOIN mail_addresses a ON a.id = m.address_id
+                INNER JOIN mail_domains d ON d.id = a.domain_id
                 WHERE m.owner_id = :owner_id
                   AND m.is_read = 0
                   AND m.is_spam = 0
@@ -515,6 +586,10 @@ final class MessageRepository
         } elseif ($collectionId !== null) {
             $sql .= ' AND a.collection_id = :collection_id';
             $params['collection_id'] = $collectionId;
+        }
+        if ($domain !== null) {
+            $sql .= ' AND d.domain = :domain_filter';
+            $params['domain_filter'] = $domain;
         }
         $sql .= ' ORDER BY m.received_at DESC, m.id DESC LIMIT 1';
 
@@ -548,6 +623,7 @@ final class MessageRepository
             'addressId' => (int) $row['address_id'],
             'collectionId' => isset($row['collection_id']) && $row['collection_id'] !== null ? (int) $row['collection_id'] : null,
             'collectionName' => isset($row['collection_name']) && $row['collection_name'] !== null ? (string) $row['collection_name'] : null,
+            'domain' => isset($row['address_domain']) ? (string) $row['address_domain'] : null,
             'envelopeRecipient' => (string) $row['envelope_recipient'],
             'senderAddress' => (string) $row['sender_address'],
             'senderName' => (string) $row['sender_name'],

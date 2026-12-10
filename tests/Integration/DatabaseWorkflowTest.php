@@ -959,6 +959,7 @@ final class DatabaseWorkflowTest extends TestCase
                 '003_v110_backups_and_jobs',
                 '004_v110_antispam_and_telemetry',
                 '005_v120_collections_and_ui_prefs',
+                '006_v130_domains_and_users',
             ],
             $fullMigrator->migrate()
         );
@@ -1166,7 +1167,7 @@ final class DatabaseWorkflowTest extends TestCase
         self::assertFalse($essInspect['legacyFormat']);
         self::assertSame([], $essInspect['missingTables']);
         self::assertSame([], $essInspect['warnings']);
-        self::assertSame(4, $essInspect['manifestVersion']);
+        self::assertSame(BackupService::CURRENT_MANIFEST_VERSION, $essInspect['manifestVersion']);
         self::assertGreaterThanOrEqual(2, $essInspect['counts']['policies']);
         self::assertSame(1, $essInspect['counts']['spamRules']);
         self::assertSame(1, $essInspect['counts']['spamListEntries']);

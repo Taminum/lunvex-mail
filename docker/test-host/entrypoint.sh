@@ -71,15 +71,19 @@ mariadb -h"${DB_HOST:-db}" -uroot -p"${DB_ROOT_PASSWORD:-test-root-password}" <<
 CREATE USER IF NOT EXISTS '${INGEST_DB_USER:-lunvex_ingest}'@'%' IDENTIFIED BY '${INGEST_DB_PASSWORD:-test-ingest-password}';
 GRANT SELECT ON ${DB_NAME:-lunvex_mail}.mail_domains TO '${INGEST_DB_USER:-lunvex_ingest}'@'%';
 GRANT SELECT ON ${DB_NAME:-lunvex_mail}.mail_addresses TO '${INGEST_DB_USER:-lunvex_ingest}'@'%';
+GRANT SELECT ON ${DB_NAME:-lunvex_mail}.owner_domain_permissions TO '${INGEST_DB_USER:-lunvex_ingest}'@'%';
+GRANT SELECT ON ${DB_NAME:-lunvex_mail}.v_ingest_account_state TO '${INGEST_DB_USER:-lunvex_ingest}'@'%';
 GRANT SELECT, INSERT ON ${DB_NAME:-lunvex_mail}.messages TO '${INGEST_DB_USER:-lunvex_ingest}'@'%';
 GRANT INSERT ON ${DB_NAME:-lunvex_mail}.message_attachments TO '${INGEST_DB_USER:-lunvex_ingest}'@'%';
 GRANT SELECT ON ${DB_NAME:-lunvex_mail}.system_policies TO '${INGEST_DB_USER:-lunvex_ingest}'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON ${DB_NAME:-lunvex_mail}.storage_usage_counters TO '${INGEST_DB_USER:-lunvex_ingest}'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON ${DB_NAME:-lunvex_mail}.owner_storage_usage_counters TO '${INGEST_DB_USER:-lunvex_ingest}'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON ${DB_NAME:-lunvex_mail}.storage_reservations TO '${INGEST_DB_USER:-lunvex_ingest}'@'%';
 GRANT INSERT ON ${DB_NAME:-lunvex_mail}.system_events TO '${INGEST_DB_USER:-lunvex_ingest}'@'%';
 GRANT SELECT ON ${DB_NAME:-lunvex_mail}.spam_list_entries TO '${INGEST_DB_USER:-lunvex_ingest}'@'%';
 GRANT SELECT, UPDATE ON ${DB_NAME:-lunvex_mail}.spam_rules TO '${INGEST_DB_USER:-lunvex_ingest}'@'%';
 CREATE USER IF NOT EXISTS '${POSTFIX_DB_USER:-lunvex_postfix}'@'%' IDENTIFIED BY '${POSTFIX_DB_PASSWORD:-test-postfix-password}';
+GRANT SELECT ON ${DB_NAME:-lunvex_mail}.v_active_postfix_domains TO '${POSTFIX_DB_USER:-lunvex_postfix}'@'%';
 GRANT SELECT ON ${DB_NAME:-lunvex_mail}.v_active_postfix_recipients TO '${POSTFIX_DB_USER:-lunvex_postfix}'@'%';
 FLUSH PRIVILEGES;
 SQL
@@ -204,7 +208,17 @@ server {
 }
 EOF
 
-# Configure Postfix with MariaDB recipient lookup and lunvex_pipe delivery
+# Configure Postfix with MariaDB multi-domain & recipient lookups and lunvex_pipe delivery
+cat >/etc/postfix/lunvex-mysql-domains.cf <<EOF
+user = ${POSTFIX_DB_USER:-lunvex_postfix}
+password = ${POSTFIX_DB_PASSWORD:-test-postfix-password}
+hosts = ${DB_HOST:-db}
+dbname = ${DB_NAME:-lunvex_mail}
+query = SELECT domain FROM v_active_postfix_domains WHERE domain = '%s' LIMIT 1
+EOF
+chown root:postfix /etc/postfix/lunvex-mysql-domains.cf
+chmod 0640 /etc/postfix/lunvex-mysql-domains.cf
+
 cat >/etc/postfix/lunvex-mysql-recipients.cf <<EOF
 user = ${POSTFIX_DB_USER:-lunvex_postfix}
 password = ${POSTFIX_DB_PASSWORD:-test-postfix-password}
@@ -229,7 +243,7 @@ postconf -e 'inet_protocols = ipv4'
 postconf -e 'mynetworks = 127.0.0.0/8 [::1]/128 172.16.0.0/12 192.168.0.0/16 10.0.0.0/8'
 postconf -e 'smtpd_relay_restrictions = reject_unauth_destination'
 postconf -e 'smtpd_recipient_restrictions = reject_unauth_destination'
-postconf -e "virtual_mailbox_domains = ${MAIL_PRIMARY_DOMAIN:-example.test}"
+postconf -e 'virtual_mailbox_domains = mysql:/etc/postfix/lunvex-mysql-domains.cf'
 postconf -e 'virtual_mailbox_maps = mysql:/etc/postfix/lunvex-mysql-recipients.cf'
 postconf -e 'virtual_alias_maps = hash:/etc/postfix/lunvex-local-aliases'
 postconf -e 'virtual_transport = lunvex_pipe:'

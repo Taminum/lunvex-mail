@@ -51,15 +51,15 @@ final class DeliveryService
      */
     public function deliver(string $envelopeRecipient, string $envelopeSender, string $rawEml): array
     {
-        $recipient = strtolower(trim($envelopeRecipient));
-        if (!$this->isValidRecipientSyntax($recipient)) {
+        $recipient = $this->normalizeEnvelopeRecipient($envelopeRecipient);
+        if ($recipient === null || !$this->isValidRecipientSyntax($recipient)) {
             return ['status' => self::STATUS_REJECTED_INVALID, 'messageId' => null, 'reason' => 'Invalid envelope recipient'];
         }
 
-        // Fast pre-check before heavy MIME parsing
+        // Fast pre-check before heavy MIME parsing (verifies address + active domain + active user + domain permission)
         $preCheck = $this->findActiveRecipient($recipient, false);
         if ($preCheck === null) {
-            return ['status' => self::STATUS_REJECTED_RECIPIENT, 'messageId' => null, 'reason' => 'Unknown, paused, or expired recipient'];
+            return ['status' => self::STATUS_REJECTED_RECIPIENT, 'messageId' => null, 'reason' => 'Unknown, paused, expired, or unauthorized recipient'];
         }
 
         $policy = $this->policyService?->getEffectivePolicy();
@@ -72,6 +72,19 @@ final class DeliveryService
         $effectiveQuotaBytes = isset($storagePolicy['quotaBytes']) && is_int($storagePolicy['quotaBytes'])
             ? $storagePolicy['quotaBytes']
             : $this->config->maxStorageBytes;
+        $defaultUserQuota = isset($storagePolicy['defaultUserQuotaBytes']) && is_int($storagePolicy['defaultUserQuotaBytes'])
+            ? max(0, $storagePolicy['defaultUserQuotaBytes'])
+            : 0;
+        $ownerRole = $preCheck['owner_role'];
+        $individualQuota = $preCheck['owner_quota_bytes'];
+        if ($individualQuota !== null && $individualQuota > 0) {
+            $effectiveOwnerQuotaBytes = $effectiveQuotaBytes > 0 ? min($individualQuota, $effectiveQuotaBytes) : $individualQuota;
+        } elseif ($ownerRole === 'user' && $defaultUserQuota > 0) {
+            $effectiveOwnerQuotaBytes = $effectiveQuotaBytes > 0 ? min($defaultUserQuota, $effectiveQuotaBytes) : $defaultUserQuota;
+        } else {
+            $effectiveOwnerQuotaBytes = $effectiveQuotaBytes;
+        }
+
         $effectiveReserveBytes = isset($storagePolicy['diskReserveBytes']) && is_int($storagePolicy['diskReserveBytes'])
             ? $storagePolicy['diskReserveBytes']
             : $this->config->diskReserveBytes;
@@ -175,7 +188,13 @@ final class DeliveryService
 
         $reservationToken = null;
         if ($this->quotaService !== null) {
-            $res = $this->quotaService->reserveForIngest($neededBytes, $effectiveQuotaBytes, $effectiveReserveBytes);
+            $res = $this->quotaService->reserveForIngest(
+                $neededBytes,
+                $effectiveQuotaBytes,
+                $effectiveReserveBytes,
+                $preCheck['owner_id'],
+                $effectiveOwnerQuotaBytes
+            );
             if (!$res['ok']) {
                 $reason = (string) ($res['reason'] ?? 'Storage quota exceeded');
                 $this->eventLogger?->log(
@@ -183,7 +202,7 @@ final class DeliveryService
                     EventLogger::SEVERITY_WARNING,
                     'INGEST_QUOTA_TEMPFAIL',
                     $reason,
-                    ['recipient' => $recipient, 'neededBytes' => $neededBytes, 'quotaBytes' => $effectiveQuotaBytes]
+                    ['recipient' => $recipient, 'ownerId' => $preCheck['owner_id'], 'neededBytes' => $neededBytes, 'quotaBytes' => $effectiveQuotaBytes, 'ownerQuotaBytes' => $effectiveOwnerQuotaBytes]
                 );
                 return ['status' => self::STATUS_QUOTA_EXCEEDED, 'messageId' => null, 'reason' => $reason];
             }
@@ -243,16 +262,23 @@ final class DeliveryService
                 $this->pdo->beginTransaction();
                 try {
                     // Canonical lock order first: serialize quota counter updates before reading/inserting
-                    $this->quotaService?->lockCounterForCommit();
+                    $this->quotaService?->lockCounterForCommit($preCheck['owner_id']);
 
-                    // Re-verify active status and expiration under shared lock to avoid races with pause/delete/TTL
+                    // Re-verify active status, expiration, domain state, owner status, and permission under lock to prevent races
                     $lockedTarget = $this->findActiveRecipient($recipient, true);
-                    if ($lockedTarget === null) {
+                    if ($lockedTarget === null || $lockedTarget['owner_id'] !== $preCheck['owner_id']) {
                         $this->pdo->rollBack();
                         foreach ($promotedKeys as $key) {
                             $this->storage->deleteByKey($key);
                         }
                         $this->quotaService?->releaseReservation($reservationToken);
+                        $this->eventLogger?->log(
+                            EventLogger::CHANNEL_INGEST,
+                            EventLogger::SEVERITY_WARNING,
+                            'INGEST_RACE_REJECTED',
+                            'Recipient, domain, permission, or account became inactive before commit.',
+                            ['recipient' => $recipient, 'precheckOwnerId' => $preCheck['owner_id']]
+                        );
                         return ['status' => self::STATUS_REJECTED_RECIPIENT, 'messageId' => null, 'reason' => 'Recipient became inactive before commit'];
                     }
 
@@ -354,7 +380,7 @@ final class DeliveryService
                         }
                     }
 
-                    $this->quotaService?->commitReservation($reservationToken, $neededBytes);
+                    $this->quotaService?->commitReservation($reservationToken, $neededBytes, $lockedTarget['owner_id']);
                     $this->pdo->commit();
                     break;
                 } catch (Throwable $txEx) {
@@ -425,16 +451,38 @@ final class DeliveryService
         return null;
     }
 
+    private function normalizeEnvelopeRecipient(string $rawRecipient): ?string
+    {
+        $trimmed = trim($rawRecipient);
+        $atPos = strrpos($trimmed, '@');
+        if ($atPos === false || $atPos < 1) {
+            return null;
+        }
+        $local = strtolower(substr($trimmed, 0, $atPos));
+        $rawDomain = substr($trimmed, $atPos + 1);
+        try {
+            $canonicalDomain = AddressValidator::normalizeDomain($rawDomain);
+        } catch (Throwable) {
+            return null;
+        }
+        return $local . '@' . $canonicalDomain;
+    }
+
     /**
-     * @return array{address_id: int, owner_id: int}|null
+     * @return array{address_id: int, owner_id: int, owner_role: string, owner_quota_bytes: int|null}|null
      */
     private function findActiveRecipient(string $fullAddress, bool $forShare): ?array
     {
-        $sql = 'SELECT a.id AS address_id, a.owner_id
+        $sql = 'SELECT a.id AS address_id, a.owner_id, o.role AS owner_role, o.quota_bytes AS owner_quota_bytes
                 FROM mail_addresses a
                 INNER JOIN mail_domains d ON d.id = a.domain_id
+                INNER JOIN v_ingest_account_state o ON o.id = a.owner_id
+                LEFT JOIN owner_domain_permissions p ON p.owner_id = o.id AND p.domain_id = d.id
                 WHERE a.full_address = :addr
+                  AND d.status = \'active\'
                   AND d.is_active = 1
+                  AND o.status = \'active\'
+                  AND (o.role = \'owner\' OR p.id IS NOT NULL)
                   AND a.status = \'active\'
                   AND (a.expires_at IS NULL OR a.expires_at > UTC_TIMESTAMP())
                 LIMIT 1';
@@ -454,6 +502,8 @@ final class DeliveryService
         return [
             'address_id' => (int) $row['address_id'],
             'owner_id' => (int) $row['owner_id'],
+            'owner_role' => isset($row['owner_role']) ? (string) $row['owner_role'] : 'owner',
+            'owner_quota_bytes' => isset($row['owner_quota_bytes']) && $row['owner_quota_bytes'] !== null ? (int) $row['owner_quota_bytes'] : null,
         ];
     }
 

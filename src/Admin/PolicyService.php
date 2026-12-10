@@ -203,9 +203,13 @@ final class PolicyService
         $crit = isset($saved['criticalThresholdPercent']) && is_int($saved['criticalThresholdPercent'])
             ? max($warn + 1, min(99, $saved['criticalThresholdPercent']))
             : max($warn + 1, 95);
+        $defaultUserQuota = isset($saved['defaultUserQuotaBytes']) && is_int($saved['defaultUserQuotaBytes']) && $saved['defaultUserQuotaBytes'] > 0
+            ? min($quota, $saved['defaultUserQuotaBytes'])
+            : 0;
 
         return [
             'quotaBytes' => $quota,
+            'defaultUserQuotaBytes' => $defaultUserQuota,
             'warningThresholdPercent' => $warn,
             'criticalThresholdPercent' => $crit,
             'diskReserveBytes' => $reserve,
@@ -426,6 +430,13 @@ final class PolicyService
             ? $this->requireInt($input['diskReserveBytes'], 'diskReserveBytes', $this->config->diskReserveMinBytes, 1_099_511_627_776)
             : (int) $before['diskReserveBytes'];
 
+        $defaultUserQuota = array_key_exists('defaultUserQuotaBytes', $input)
+            ? $this->requireInt($input['defaultUserQuotaBytes'], 'defaultUserQuotaBytes', 0, $quotaBytes)
+            : min($quotaBytes, (int) ($before['defaultUserQuotaBytes'] ?? 0));
+        if ($defaultUserQuota > 0 && $defaultUserQuota < 1_048_576) {
+            throw new InvalidArgumentException('defaultUserQuotaBytes must be 0 (inherit global) or at least 1048576 bytes (1 MiB).');
+        }
+
         if ($this->config->storageQuotaCeilingBytes > 0 && $quotaBytes > $this->config->storageQuotaCeilingBytes) {
             throw new RuntimeException('QUOTA_ABOVE_CEILING');
         }
@@ -443,6 +454,7 @@ final class PolicyService
 
         return [
             'quotaBytes' => $quotaBytes,
+            'defaultUserQuotaBytes' => $defaultUserQuota,
             'warningThresholdPercent' => $warn,
             'criticalThresholdPercent' => $crit,
             'diskReserveBytes' => $reserve,

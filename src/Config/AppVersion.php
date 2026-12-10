@@ -9,7 +9,7 @@ namespace LunvexMail\Config;
  */
 final class AppVersion
 {
-    public const VERSION = '1.2.0';
+    public const VERSION = '1.3.0';
 
     public static function assetVersion(string $projectRoot): string
     {
@@ -17,6 +17,7 @@ final class AppVersion
             $projectRoot . '/public/assets/css/app.css',
             $projectRoot . '/public/assets/js/app.js',
             $projectRoot . '/public/assets/js/admin.js',
+            $projectRoot . '/public/assets/js/admin-domains-users.js',
             $projectRoot . '/public/assets/js/ui.js',
             $projectRoot . '/public/assets/js/state.js',
             $projectRoot . '/public/assets/js/api.js',
