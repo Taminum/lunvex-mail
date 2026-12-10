@@ -960,6 +960,7 @@ final class DatabaseWorkflowTest extends TestCase
                 '004_v110_antispam_and_telemetry',
                 '005_v120_collections_and_ui_prefs',
                 '006_v130_domains_and_users',
+                '007_v140_browser_integration',
             ],
             $fullMigrator->migrate()
         );

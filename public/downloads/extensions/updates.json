@@ -1,0 +1,18 @@
+{
+    "addons":  {
+                   "companion@lunvex.uk":  {
+                                               "updates":  [
+                                                               {
+                                                                   "version":  "1.0.0",
+                                                                   "update_link":  "https://temp.lunvex.uk/downloads/extensions/lunvex-mail-companion-firefox.xpi",
+                                                                   "update_hash":  "sha256:a6d7695f604c46f34ac68a7b4cc2d65f48bcb9767997ff2bfff3b593556943a7",
+                                                                   "applications":  {
+                                                                                        "gecko":  {
+                                                                                                      "strict_min_version":  "128.0"
+                                                                                                  }
+                                                                                    }
+                                                               }
+                                                           ]
+                                           }
+               }
+}

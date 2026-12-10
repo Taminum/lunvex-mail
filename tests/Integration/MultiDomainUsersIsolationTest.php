@@ -617,7 +617,7 @@ final class MultiDomainUsersIsolationTest extends TestCase
         // Run 006 upgrade + verify idempotency, statement re-execution, and backfill
         $preUpgradeMigrator = new Migrator($pdo, $migrationsDir);
         $applied = $preUpgradeMigrator->migrate();
-        self::assertSame(['006_v130_domains_and_users'], $applied);
+        self::assertSame(['006_v130_domains_and_users', '007_v140_browser_integration'], $applied);
         self::assertSame([], $preUpgradeMigrator->migrate());
 
         $sql006 = file_get_contents($migrationsDir . '/006_v130_domains_and_users.sql');

@@ -1,0 +1,24 @@
+{
+    "companionVersion":  "1.0.0",
+    "minServerVersion":  "1.4.0",
+    "apiVersion":  "v1",
+    "releasedAtUtc":  "2026-12-10T09:42:43Z",
+    "firefox":  {
+                    "id":  "companion@lunvex.uk",
+                    "minBrowserVersion":  "128.0",
+                    "signingStatus":  "signed",
+                    "downloadUrl":  "/downloads/extensions/lunvex-mail-companion-firefox.xpi",
+                    "updateManifestUrl":  "/downloads/extensions/updates.json",
+                    "sha256":  "a6d7695f604c46f34ac68a7b4cc2d65f48bcb9767997ff2bfff3b593556943a7"
+                },
+    "chromium":  {
+                     "minBrowserVersion":  "116",
+                     "cwsPublished":  false,
+                     "cwsUrl":  null,
+                     "zipUrl":  "/downloads/extensions/lunvex-mail-companion-chromium.zip",
+                     "sha256":  "bf2dc79025073ad289341ca961a1054d4bde2e87d5cb4386ee23ba3be78abd2d"
+                 },
+    "changelog":  [
+                      "Initial Lunvex Mail Companion v1.0.0 release with PKCE browser pairing, quick address generation, verification codes, and contextual email filling."
+                  ]
+}

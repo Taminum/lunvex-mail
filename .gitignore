@@ -36,6 +36,13 @@ composer.phar
 /playwright-report/
 /test-results/
 
+# Browser extension build & signing artifacts (source/tests stay tracked)
+/extension/node_modules/
+/extension/artifacts/
+/extension/dist/
+/public/downloads/extensions/*.zip
+*.xpi
+
 # OS and IDE files
 .DS_Store
 Thumbs.db

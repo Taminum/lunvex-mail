@@ -19,6 +19,8 @@ use LunvexMail\Domain\DnsDiagnosticService;
 use LunvexMail\Domain\DomainService;
 use LunvexMail\Http\ApiRouter;
 use LunvexMail\Http\JsonResponse;
+use LunvexMail\Integration\ApiTokenService;
+use LunvexMail\Integration\IntegrationApiRouter;
 use LunvexMail\Mail\MessageRepository;
 use LunvexMail\Mail\RetentionService;
 use LunvexMail\Mail\RspamdAdapter;
@@ -43,11 +45,64 @@ try {
     $dnsDiagnostics = new DnsDiagnosticService($pdo, $config);
     $domainService = new DomainService($pdo, $config, $audit, $events, $dnsDiagnostics);
     $userService = new UserService($pdo, $config, $auth, $policyService, $audit, $events);
+    $addressRepo = new AddressRepository($pdo);
+    $messageRepo = new MessageRepository($pdo);
+    $collectionRepo = new CollectionRepository($pdo);
+
+    $method = (string) ($_SERVER['REQUEST_METHOD'] ?? 'GET');
+    $requestUriPath = (string) parse_url((string) ($_SERVER['REQUEST_URI'] ?? '/api'), PHP_URL_PATH);
+    if (isset($_GET['route']) && is_string($_GET['route'])) {
+        $requestUriPath = '/api/' . ltrim($_GET['route'], '/');
+    }
+
+    $normalizedPath = '/' . trim($requestUriPath, '/');
+    if ($normalizedPath === '/api/v1' || str_starts_with($normalizedPath, '/api/v1/')) {
+        $body = [];
+        if (in_array(strtoupper($method), ['POST', 'PATCH', 'PUT', 'DELETE'], true)) {
+            $rawBody = file_get_contents('php://input');
+            if (is_string($rawBody) && trim($rawBody) !== '') {
+                $decoded = json_decode($rawBody, true);
+                if (!is_array($decoded)) {
+                    JsonResponse::error('INVALID_JSON', 'Malformed JSON request body.', 400)->emit();
+                    exit;
+                }
+                $body = $decoded;
+            }
+        }
+
+        $authHeader = $_SERVER['HTTP_AUTHORIZATION'] ?? ($_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? null);
+        if (!is_string($authHeader) && function_exists('getallheaders')) {
+            foreach (getallheaders() as $hName => $hVal) {
+                if (strcasecmp((string) $hName, 'Authorization') === 0 && is_string($hVal)) {
+                    $authHeader = $hVal;
+                    break;
+                }
+            }
+        }
+        $idempotencyKey = isset($_SERVER['HTTP_IDEMPOTENCY_KEY']) ? (string) $_SERVER['HTTP_IDEMPOTENCY_KEY'] : null;
+        $clientIp = (string) ($_SERVER['REMOTE_ADDR'] ?? '0.0.0.0');
+
+        $v1Router = new IntegrationApiRouter(
+            $config,
+            $pdo,
+            $auth,
+            new ApiTokenService($pdo, $auth, $audit, $events),
+            $addressRepo,
+            $messageRepo,
+            $collectionRepo,
+            $domainService,
+            $userService,
+            $policyService,
+        );
+        $v1Router->handle($method, $normalizedPath, $_GET, $body, is_string($authHeader) ? $authHeader : null, $clientIp, $idempotencyKey)->emit();
+        exit;
+    }
+
     $router = new ApiRouter(
         $config,
         $auth,
-        new AddressRepository($pdo),
-        new MessageRepository($pdo),
+        $addressRepo,
+        $messageRepo,
         $storage,
         $policyService,
         $metricsService,
@@ -60,16 +115,10 @@ try {
         $rspamd,
         $retentionService,
         $collector,
-        new CollectionRepository($pdo),
+        $collectionRepo,
         $domainService,
         $userService,
     );
-
-    $method = (string) ($_SERVER['REQUEST_METHOD'] ?? 'GET');
-    $requestUriPath = (string) parse_url((string) ($_SERVER['REQUEST_URI'] ?? '/api'), PHP_URL_PATH);
-    if (isset($_GET['route']) && is_string($_GET['route'])) {
-        $requestUriPath = '/api/' . ltrim($_GET['route'], '/');
-    }
 
     if ($router->streamBinaryIfMatched($method, $requestUriPath, $_GET)) {
         exit;

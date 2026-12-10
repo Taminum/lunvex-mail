@@ -7,7 +7,26 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ## [Unreleased]
 
-- **`v1.3.0` (`Domains & Users`)** promoted to stable on `main`; next planned stage is **`v1.4.0` (`Browser Integration`)**, held until stable `v1.3.0` is deployed on production VPS.
+- **`v1.4.0-rc.1` (`Browser Integration`)** ready on `feat/v1.4.0-browser-integration` pending production VPS and release-browser acceptance prior to merging `main` as `v1.4.0`.
+
+## [1.4.0-rc.1] - 2026-12-10
+
+### Added (`Browser Integration`)
+- **Versioned Integration REST API (`/api/v1/*`, `migrations/007_v140_browser_integration.sql`, `ApiScopes`, `ApiTokenService`, `IntegrationApiRouter`, [docs/openapi-v1.yaml](docs/openapi-v1.yaml)):**
+  - Added migration `007_v140_browser_integration.sql` (`api_pairing_flows`, `api_devices`, `api_tokens`, `api_idempotency_keys`, `api_rate_limits`) without mutating any existing `v1.3.0` tables or Postfix/ingest views.
+  - Added PKCE-style browser pairing (`/api/v1/auth/pair/{start,poll}` + session/CSRF `/api/integrations/pair/{code,approve,deny}`), short-lived `15m` bearer access tokens, `30d` inactivity / `90d` max refresh tokens with atomic single-use `FOR UPDATE` rotation and `refresh_prev_hash` replay auto-revocation, and explicit password-reauthenticated Personal API Tokens (`/api/integrations/tokens`, `lvx_pat_*`, 1–90d, 6 least-privilege scopes: `profile:read`, `addresses:read`, `addresses:create`, `messages:read`, `codes:read`, `events:read`).
+  - Added Bearer-header enforcement (`401 TOKEN_IN_QUERY_FORBIDDEN` for URL query tokens), atomic MariaDB `ON DUPLICATE KEY UPDATE` fixed-window rate limits with transient lock retries and `Retry-After` `429` headers, 24h owner-scoped `Idempotency-Key` support on `POST /api/v1/addresses`, HMAC-signed owner-bound cursors, unread-preserving `GET /api/v1/{messages,codes,events}`, `Cache-Control: no-store`, and `POST /api/v1/devices/revoke-self`.
+  - Updated `AddressRepository::create()` transactionally for domain/ACL verification, `BackupService` to exclude `api_*` tables from archives and wipe them + increment `owner_auth_epoch_*` on restore, `preflight.php` for 7 migrations / `api_*` tables, and `ApiRouter` with `/api/integrations/*` and `/api/admin/users/{id}/{integrations,revoke-integrations}`.
+- **Web UI Integration Workflows & Downloads (`public/assets/js/*`, `public/assets/i18n/{en,ru}.js`, `app.css`):**
+  - Added **Browser extensions** and **API & connected devices** cards in Settings (`GET /api/integrations/extensions`, Firefox AMO unlisted `.xpi` direct install button + SHA-256 copy, Chromium manual ZIP download + 4-step Developer Mode instructions, paired device list/revoke, manual pairing confirmation & reauth-gated PAT creation/one-time reveal/revoke).
+  - Added `#pair?code=XXXX-YYYY` confirmation modal preserved across login redirect, `#mail?msg=<id>` deep-link message opening, Owner **Revoke devices & tokens** button in Administration -> Users security modal, and universal `REAUTH_REQUIRED` messaging.
+- **Lunvex Mail Companion Extension (`extension/`, `docs/extension-signing.md`):**
+  - Built MV3 companion for Firefox (primary, >= `128.0`) and Chromium (>= `116`) with reproducible target builds (`firefox-prod`, `firefox-dev`, `chromium-prod`, `chromium-dev`, `chromium-cws`), Carbon Industrial PNG icons, Dark/Light/System themes, EN/RU parity, `90%`–`150%` scales, background-coordinated single-flight token refresh, alias creation/selection, non-mutating OTP copy, recent messages popup, closed-popup `/api/v1/events` alarm polling + badge/optional notifications, and ephemeral `activeTab` + `scripting` email input insertion (`captureEditableTarget` / `applyCapturedFill` compatible with plain and React/Vue inputs, confirming non-empty fields and aborting cleanly on focus shifts).
+  - Signed Firefox unlisted build via Mozilla AMO (`companion@lunvex.uk` v`1.0.0`, `40015` B, SHA-256 `a6d7695f604c46f34ac68a7b4cc2d65f48bcb9767997ff2bfff3b593556943a7`), generated Chromium manual ZIP & Chrome Web Store Unlisted archive (`29443` B, SHA-256 `bf2dc79025073ad289341ca961a1054d4bde2e87d5cb4386ee23ba3be78abd2d`), and exposed read-only `/downloads/extensions/` delivery in [deploy/nginx/lunvex-mail.conf.template](deploy/nginx/lunvex-mail.conf.template) (`autoindex off`, explicit `xpi`/`zip`/`json` MIME types, `nosniff`, zero PHP execution) + [deploy/scripts/package-rc.sh](deploy/scripts/package-rc.sh).
+  - Bumped `AppVersion::VERSION` to `'1.4.0-rc.1'` and `public/sw.js` `SHELL_CACHE` to `'lunvex-shell-v1.4.0-rc.1'`.
+
+### Verified
+- Executed full post-edit verification: `composer validate --strict`, JS `node --check` + EN/RU dictionary parity (`958` keys each), `cd extension && npm test` (`6/6` passed), `web-ext lint --self-hosted` (`10.9.0`, `0` errors), PHP `8.5.13` lint + `--testsuite Unit` (`53 tests, 331 assertions`), PHP `8.3.6` full PHPUnit (`Unit` + `Integration`) across **MariaDB `10.11.20`** and **MariaDB `11.8.10`** (`71 tests, 2000 assertions`, `0` skipped), `v1.3.0 -> v1.4.0-rc.1 -> v1.3.0 -> v1.4.0-rc.1` upgrade/rollback + Backup v5 restore safety drill, live Docker Nginx `/downloads/extensions/` MIME/404 security probes, **Playwright Firefox** Web UI E2E (`0` console/page errors, `0` overflows across desktop & mobile `390`/`360`, Dark/Light, EN/RU), and **Chromium `--load-extension`** E2E (`v140_01`–`v140_08` visually inspected).
 
 ## [1.3.0] - 2026-12-10
 

@@ -154,6 +154,17 @@ export const api = {
     adminUpdateUser: (id, payload) => request('PATCH', `/api/admin/users/${id}`, payload),
     adminResetUserPassword: (id, payload) => request('POST', `/api/admin/users/${id}/reset-password`, payload),
     adminRevokeUserSessions: (id, password) => request('POST', `/api/admin/users/${id}/revoke-sessions`, { password }),
+    adminGetUserIntegrations: (id) => request('GET', `/api/admin/users/${id}/integrations`),
+    adminRevokeUserIntegrations: (id, password) => request('POST', `/api/admin/users/${id}/revoke-integrations`, password ? { password } : {}),
+    getExtensionCatalog: () => request('GET', '/api/integrations/extensions'),
+    getPairingInfo: (code) => request('GET', `/api/integrations/pair/${encodeURIComponent(code)}`),
+    approvePairing: (userCode) => request('POST', '/api/integrations/pair/approve', { userCode }),
+    denyPairing: (userCode) => request('POST', '/api/integrations/pair/deny', { userCode }),
+    listDevices: () => request('GET', '/api/integrations/devices'),
+    revokeDevice: (id) => request('DELETE', `/api/integrations/devices/${id}`),
+    listApiTokens: () => request('GET', '/api/integrations/tokens'),
+    createApiToken: (payload) => request('POST', '/api/integrations/tokens', payload),
+    revokeApiToken: (id) => request('DELETE', `/api/integrations/tokens/${id}`),
     fetchInlineCidAsDataUrl: async (attachmentId, mimeType) => {
         const res = await fetch(`/api/attachments/${attachmentId}?inline=1`, {
             credentials: 'same-origin',

@@ -580,6 +580,33 @@ export function renderWorkspaceShell(root, state) {
             <div id="domainDepsBody"></div>
         </dialog>
 
+        <!-- Browser Extension Pairing Consent Modal -->
+        <dialog id="pairConsentDialog" aria-labelledby="pairConsentTitle">
+            <div class="dialog-head">
+                <h2 id="pairConsentTitle">${escapeHtml(t('settings.pairTitle'))}</h2>
+                <button type="button" class="icon-mini-btn" data-close-dialog="pairConsentDialog" aria-label="${escapeHtml(t('common.close'))}">${iconSvg('x', 'icon-sm')}</button>
+            </div>
+            <div id="pairConsentBody"></div>
+        </dialog>
+
+        <!-- Create Personal API Token Modal -->
+        <dialog id="patCreateDialog" aria-labelledby="patCreateTitle">
+            <div class="dialog-head">
+                <h2 id="patCreateTitle">${escapeHtml(t('settings.apiPatModalTitle'))}</h2>
+                <button type="button" class="icon-mini-btn" data-close-dialog="patCreateDialog" aria-label="${escapeHtml(t('common.close'))}">${iconSvg('x', 'icon-sm')}</button>
+            </div>
+            <div id="patCreateBody"></div>
+        </dialog>
+
+        <!-- One-time Personal API Token Reveal Modal -->
+        <dialog id="patRevealDialog" aria-labelledby="patRevealTitle">
+            <div class="dialog-head">
+                <h2 id="patRevealTitle">${escapeHtml(t('settings.apiPatRevealTitle'))}</h2>
+                <button type="button" class="icon-mini-btn" data-close-dialog="patRevealDialog" aria-label="${escapeHtml(t('common.close'))}">${iconSvg('x', 'icon-sm')}</button>
+            </div>
+            <div id="patRevealBody"></div>
+        </dialog>
+
         <div class="dnd-drag-preview" id="dndDragPreview" hidden aria-hidden="true"></div>
         <div class="toast" id="toast" hidden role="status"></div>
         <div class="sr-only" id="aria-live-region" aria-live="polite" aria-atomic="true"></div>
@@ -2280,6 +2307,352 @@ export function renderSettingsView(container, state) {
                         </button>
                     </div>
                 </section>
+
+                <section class="settings-card settings-card-span" id="settingsExtensionsCard">
+                    ${renderSettingsExtensionsSection(state)}
+                </section>
+
+                <section class="settings-card settings-card-span" id="settingsIntegrationsCard">
+                    ${renderSettingsIntegrationsSection(state)}
+                </section>
+            </div>
+        </div>
+    `;
+}
+
+function renderSettingsExtensionsSection(state) {
+    const cat = state.integrations?.catalog;
+    const ff = cat?.firefox || {};
+    const chr = cat?.chromium || {};
+    const ffSigned = ff.signingStatus === 'signed' && typeof ff.downloadUrl === 'string' && ff.downloadUrl !== '';
+    const ffStatusBadge = ffSigned
+        ? `<span class="admin-badge is-ok">${escapeHtml(t('settings.extStatusSigned'))}</span>`
+        : `<span class="admin-badge is-muted">${escapeHtml(ff.signingStatus === 'pending' ? t('settings.extStatusPending') : t('settings.extStatusUnsigned'))}</span>`;
+    const cwsAvailable = Boolean(chr.cwsPublished && typeof chr.cwsUrl === 'string' && chr.cwsUrl !== '');
+    const chrZipAvailable = typeof chr.zipUrl === 'string' && chr.zipUrl !== '';
+    const changelogItems = Array.isArray(cat?.changelog) ? cat.changelog : [];
+    const ver = cat?.companionVersion || '1.0.0';
+    const minSrv = cat?.minServerVersion || '1.4.0';
+    const relUtc = cat?.releasedAtUtc ? formatLocalDateTime(cat.releasedAtUtc) : '—';
+
+    return `
+        <div class="settings-section-head">
+            <div>
+                <h2>${escapeHtml(t('settings.extGroup'))}</h2>
+                <p class="field-hint">${escapeHtml(t('settings.extSubtitle'))}</p>
+            </div>
+            <div class="ext-meta-pills">
+                <span class="admin-badge is-muted mono">${escapeHtml(t('settings.extVersion'))}: v${escapeHtml(ver)}</span>
+                <span class="admin-badge is-muted mono">${escapeHtml(t('settings.extMinServer'))}: ${escapeHtml(minSrv)}+</span>
+                <span class="admin-badge is-muted">${escapeHtml(t('settings.extReleased'))}: ${escapeHtml(relUtc)}</span>
+            </div>
+        </div>
+
+        <div class="reader-notice is-info ext-mobile-note">${iconSvg('globe', 'icon-sm')}<span>${escapeHtml(t('settings.extMobileNotice'))}</span></div>
+
+        <div class="ext-platform-grid">
+            <div class="ext-platform-box">
+                <div class="ext-platform-head">
+                    <strong>${escapeHtml(t('settings.extFirefoxTitle'))}</strong>
+                    ${ffStatusBadge}
+                </div>
+                <p class="small muted">${escapeHtml(t('settings.extFirefoxDesc'))}</p>
+                <div class="ext-actions-row">
+                    ${
+                        ffSigned
+                            ? `<a class="primary btn" id="extFirefoxInstallBtn" href="${escapeHtml(ff.downloadUrl)}" download>
+                                   ${iconSvg('download', 'icon-sm')}
+                                   <span>${escapeHtml(t('settings.extFirefoxInstallBtn'))}</span>
+                               </a>`
+                            : `<span class="small muted">${escapeHtml(t('settings.extFirefoxPendingNote'))}</span>`
+                    }
+                </div>
+                <p class="small muted">${escapeHtml(t('settings.extFirefoxHowTo'))}</p>
+                ${
+                    ff.sha256
+                        ? `<div class="ext-sha-row">
+                               <span class="small muted">${escapeHtml(t('settings.extSha256'))}:</span>
+                               <code class="meta-mono small ext-sha-val">${escapeHtml(ff.sha256)}</code>
+                               <button type="button" class="outline btn-sm" data-copy-sha="${escapeHtml(ff.sha256)}">${escapeHtml(t('common.copy'))}</button>
+                           </div>`
+                        : ''
+                }
+            </div>
+
+            <div class="ext-platform-box">
+                <div class="ext-platform-head">
+                    <strong>${escapeHtml(t('settings.extChromeTitle'))}</strong>
+                    <span class="admin-badge ${cwsAvailable ? 'is-ok' : 'is-muted'}">${escapeHtml(cwsAvailable ? t('settings.extCwsPublished') : t('settings.extCwsManualOnly'))}</span>
+                </div>
+                <div class="ext-actions-row">
+                    ${
+                        cwsAvailable
+                            ? `<a class="primary btn" id="extChromeCwsBtn" href="${escapeHtml(chr.cwsUrl)}" target="_blank" rel="noopener noreferrer">
+                                   ${iconSvg('external-link', 'icon-sm')}
+                                   <span>${escapeHtml(t('settings.extChromeStoreBtn'))}</span>
+                               </a>`
+                            : ''
+                    }
+                    ${
+                        chrZipAvailable
+                            ? `<a class="${cwsAvailable ? 'outline' : 'primary'} btn" id="extChromiumZipBtn" href="${escapeHtml(chr.zipUrl)}" download>
+                                   ${iconSvg('download', 'icon-sm')}
+                                   <span>${escapeHtml(t('settings.extChromeZipBtn'))}</span>
+                               </a>`
+                            : `<span class="small muted">${escapeHtml(t('settings.extNotAvailable'))}</span>`
+                    }
+                </div>
+                ${
+                    !cwsAvailable
+                        ? `<div class="ext-manual-steps small">
+                               <strong>${escapeHtml(t('settings.extChromeManualTitle'))}</strong>
+                               <div>${escapeHtml(t('settings.extChromeStep1'))}</div>
+                               <div>${escapeHtml(t('settings.extChromeStep2'))}</div>
+                               <div>${escapeHtml(t('settings.extChromeStep3'))}</div>
+                               <div>${escapeHtml(t('settings.extChromeStep4'))}</div>
+                           </div>`
+                        : ''
+                }
+                ${
+                    chr.sha256
+                        ? `<div class="ext-sha-row">
+                               <span class="small muted">${escapeHtml(t('settings.extSha256'))}:</span>
+                               <code class="meta-mono small ext-sha-val">${escapeHtml(chr.sha256)}</code>
+                               <button type="button" class="outline btn-sm" data-copy-sha="${escapeHtml(chr.sha256)}">${escapeHtml(t('common.copy'))}</button>
+                           </div>`
+                        : ''
+                }
+            </div>
+        </div>
+
+        ${
+            changelogItems.length > 0
+                ? `<div class="ext-changelog">
+                       <span class="small muted">${escapeHtml(t('settings.extChangelog'))}:</span>
+                       <ul class="small">${changelogItems.map((line) => `<li>${escapeHtml(String(line))}</li>`).join('')}</ul>
+                   </div>`
+                : ''
+        }
+    `;
+}
+
+function renderSettingsIntegrationsSection(state) {
+    const integ = state.integrations || {};
+    const devices = Array.isArray(integ.devices) ? integ.devices : [];
+    const tokens = Array.isArray(integ.tokens) ? integ.tokens : [];
+    const statusBadge = (st) => {
+        if (st === 'active') return `<span class="admin-badge is-ok">${escapeHtml(t('settings.apiStatusActive'))}</span>`;
+        if (st === 'expired') return `<span class="admin-badge is-muted">${escapeHtml(t('settings.apiStatusExpired'))}</span>`;
+        return `<span class="admin-badge is-danger">${escapeHtml(t('settings.apiStatusRevoked'))}</span>`;
+    };
+
+    return `
+        <div class="settings-section-head">
+            <div>
+                <h2>${escapeHtml(t('settings.apiGroup'))}</h2>
+                <p class="field-hint">${escapeHtml(t('settings.apiSubtitle'))}</p>
+            </div>
+            <div class="ext-actions-row">
+                <button type="button" class="outline btn-sm" id="settingsOpenPairCodeBtn">
+                    ${iconSvg('shield-check', 'icon-sm')}
+                    <span>${escapeHtml(t('settings.apiEnterCodeBtn'))}</span>
+                </button>
+                <button type="button" class="primary btn-sm" id="settingsCreatePatBtn">
+                    ${iconSvg('plus', 'icon-sm')}
+                    <span>${escapeHtml(t('settings.apiCreateTokenBtn'))}</span>
+                </button>
+            </div>
+        </div>
+
+        <p class="small muted" style="margin:0;">${escapeHtml(t('settings.apiConnectHint'))}</p>
+
+        <div class="ext-platform-grid">
+            <div class="ext-platform-box">
+                <div class="ext-platform-head">
+                    <strong>${escapeHtml(t('settings.apiDevicesTitle'))}</strong>
+                </div>
+                ${
+                    devices.length === 0
+                        ? `<p class="small muted">${escapeHtml(t('settings.apiDevicesEmpty'))}</p>`
+                        : `<div class="integ-list">
+                               ${devices
+                                   .map(
+                                       (d) => `
+                                   <div class="integ-row">
+                                       <div class="integ-row-main">
+                                           <div class="integ-row-title">
+                                               <strong>${escapeHtml(d.deviceName)}</strong>
+                                               ${statusBadge(d.status)}
+                                           </div>
+                                           <div class="small muted">${escapeHtml(t('settings.apiDeviceMeta', {
+                                               browser: d.browserFamily || 'browser',
+                                               version: d.clientVersion || '1.0.0',
+                                               lastSeen: d.lastSeenAtUtc ? formatLocalDateTime(d.lastSeenAtUtc) : t('settings.apiNeverSeen'),
+                                           }))}</div>
+                                           <div class="small muted">${escapeHtml(t('settings.apiCreatedMeta', { created: formatLocalDateTime(d.createdAtUtc) }))}</div>
+                                           <div class="scope-chips">${(d.scopes || []).map((s) => `<span class="scope-chip mono">${escapeHtml(s)}</span>`).join('')}</div>
+                                       </div>
+                                       ${
+                                           d.status === 'active'
+                                               ? `<button type="button" class="outline btn-sm" data-revoke-device-id="${Number(d.id)}">${escapeHtml(t('settings.apiDeviceRevoke'))}</button>`
+                                               : ''
+                                       }
+                                   </div>`
+                                   )
+                                   .join('')}
+                           </div>`
+                }
+            </div>
+
+            <div class="ext-platform-box">
+                <div class="ext-platform-head">
+                    <strong>${escapeHtml(t('settings.apiTokensTitle'))}</strong>
+                </div>
+                <p class="small muted">${escapeHtml(t('settings.apiTokensNote'))}</p>
+                ${
+                    tokens.length === 0
+                        ? `<p class="small muted">${escapeHtml(t('settings.apiTokensEmpty'))}</p>`
+                        : `<div class="integ-list">
+                               ${tokens
+                                   .map(
+                                       (tk) => `
+                                   <div class="integ-row">
+                                       <div class="integ-row-main">
+                                           <div class="integ-row-title">
+                                               <strong>${escapeHtml(tk.name)}</strong>
+                                               ${statusBadge(tk.status)}
+                                           </div>
+                                           <div class="small muted mono">${escapeHtml(t('settings.apiTokenMeta', {
+                                               prefix: tk.prefix || 'lvx_pat_',
+                                               expires: formatLocalDateTime(tk.expiresAtUtc),
+                                               lastUsed: tk.lastUsedAtUtc ? formatLocalDateTime(tk.lastUsedAtUtc) : t('settings.apiNeverSeen'),
+                                           }))}</div>
+                                           <div class="scope-chips">${(tk.scopes || []).map((s) => `<span class="scope-chip mono">${escapeHtml(s)}</span>`).join('')}</div>
+                                       </div>
+                                       ${
+                                           tk.status === 'active'
+                                               ? `<button type="button" class="outline btn-sm" data-revoke-pat-id="${Number(tk.id)}">${escapeHtml(t('settings.apiTokenRevoke'))}</button>`
+                                               : ''
+                                       }
+                                   </div>`
+                                   )
+                                   .join('')}
+                           </div>`
+                }
+            </div>
+        </div>
+    `;
+}
+
+export function renderPairConsentHtml(state) {
+    const integ = state.integrations || {};
+    const data = integ.pendingPairData;
+    const err = integ.pendingPairError || '';
+    const codeVal = integ.pendingPairCode || '';
+
+    if (!data) {
+        return `
+            <form id="pairLookupForm" class="admin-form">
+                <p class="small muted" style="margin:0;">${escapeHtml(t('settings.pairSubtitle'))}</p>
+                <div class="form-field">
+                    <label class="form-label" for="pairCodeInput">${escapeHtml(t('settings.pairEnterCodeLabel'))}</label>
+                    <input type="text" id="pairCodeInput" class="text-input mono" value="${escapeHtml(codeVal)}" placeholder="ABCD-EFGH" maxlength="16" required autocomplete="off">
+                </div>
+                ${err ? `<div class="auth-error" role="alert">${escapeHtml(err)}</div>` : ''}
+                <div class="dialog-actions">
+                    <button type="button" class="outline" data-close-dialog="pairConsentDialog">${escapeHtml(t('common.cancel'))}</button>
+                    <button type="submit" class="primary">${escapeHtml(t('settings.pairLookupBtn'))}</button>
+                </div>
+            </form>
+        `;
+    }
+
+    const p = data.pairing || {};
+    const acc = data.account || {};
+    const scopeDescs = t('settings.pairScopeDescs') || {};
+
+    return `
+        <div class="admin-form">
+            <p class="small muted" style="margin:0;">${escapeHtml(t('settings.pairSubtitle'))}</p>
+            <div class="admin-kv-list">
+                <div class="admin-kv-row"><span>${escapeHtml(t('settings.pairClientLabel'))}</span><strong>${escapeHtml(p.clientName || 'Lunvex Mail Companion')}</strong></div>
+                <div class="admin-kv-row"><span>${escapeHtml(t('settings.pairBrowserLabel'))}</span><span class="mono">${escapeHtml((p.browserFamily || 'other') + ' ' + (p.clientVersion || ''))}</span></div>
+                <div class="admin-kv-row"><span>${escapeHtml(t('settings.pairCodeLabel'))}</span><strong class="pair-code-pill mono">${escapeHtml(p.userCode || '')}</strong></div>
+                <div class="admin-kv-row"><span>${escapeHtml(t('settings.pairAccountLabel'))}</span><strong class="mono">${escapeHtml(acc.username || state.username)} (${escapeHtml(acc.role || state.role)})</strong></div>
+                <div class="admin-kv-row"><span>${escapeHtml(t('settings.pairExpiresLabel'))}</span><span>${escapeHtml(p.expiresAtUtc ? formatLocalDateTime(p.expiresAtUtc) : '—')}</span></div>
+            </div>
+            <div class="form-field">
+                <span class="form-label">${escapeHtml(t('settings.pairScopesLabel'))}</span>
+                <ul class="pair-scope-list">
+                    ${(p.scopes || []).map((s) => `<li><code class="mono">${escapeHtml(s)}</code> — <span class="small">${escapeHtml(scopeDescs[s] || s)}</span></li>`).join('')}
+                </ul>
+            </div>
+            ${err ? `<div class="auth-error" role="alert">${escapeHtml(err)}</div>` : ''}
+            <div class="dialog-actions">
+                <button type="button" class="outline" id="pairDenyBtn" data-pair-code="${escapeHtml(p.userCode || '')}">${escapeHtml(t('settings.pairDenyBtn'))}</button>
+                <button type="button" class="primary" id="pairApproveBtn" data-pair-code="${escapeHtml(p.userCode || '')}">${escapeHtml(t('settings.pairApproveBtn'))}</button>
+            </div>
+        </div>
+    `;
+}
+
+export function renderPatCreateHtml(state) {
+    const scopes = state.integrations?.availableScopes || ['profile:read', 'addresses:read', 'addresses:create', 'messages:read', 'codes:read', 'events:read'];
+    const defDays = Number(state.integrations?.defaultExpiryDays || 30);
+    const maxDays = Number(state.integrations?.maxExpiryDays || 90);
+    const scopeDescs = t('settings.pairScopeDescs') || {};
+
+    return `
+        <form id="patCreateForm" class="admin-form" novalidate>
+            <div class="form-field">
+                <label class="form-label" for="patNameInput">${escapeHtml(t('settings.apiPatNameLabel'))}</label>
+                <input type="text" id="patNameInput" class="text-input" maxlength="80" required placeholder="${escapeHtml(t('settings.apiPatNamePlaceholder'))}" autocomplete="off">
+            </div>
+            <div class="form-field">
+                <span class="form-label">${escapeHtml(t('settings.apiPatScopesLabel'))}</span>
+                <div class="pat-scopes-list">
+                    ${scopes
+                        .map(
+                            (s) => `
+                        <label class="admin-checkbox-row">
+                            <input type="checkbox" name="patScope" value="${escapeHtml(s)}">
+                            <span><code class="mono">${escapeHtml(s)}</code> <span class="small muted">— ${escapeHtml(scopeDescs[s] || s)}</span></span>
+                        </label>`
+                        )
+                        .join('')}
+                </div>
+            </div>
+            <div class="form-field">
+                <label class="form-label" for="patExpiryInput">${escapeHtml(t('settings.apiPatExpiryLabel', { max: maxDays }))}</label>
+                <input type="number" id="patExpiryInput" class="text-input mono" min="1" max="${maxDays}" value="${defDays}" required>
+            </div>
+            <div class="form-field">
+                <label class="form-label" for="patPasswordInput">${escapeHtml(t('settings.apiPatPasswordLabel'))}</label>
+                <input type="password" id="patPasswordInput" class="text-input" required autocomplete="current-password" placeholder="••••••••">
+            </div>
+            <div class="auth-error" id="patCreateError" hidden role="alert"></div>
+            <div class="dialog-actions">
+                <button type="button" class="outline" data-close-dialog="patCreateDialog">${escapeHtml(t('common.cancel'))}</button>
+                <button type="submit" class="primary">${escapeHtml(t('settings.apiPatSubmitBtn'))}</button>
+            </div>
+        </form>
+    `;
+}
+
+export function renderPatRevealHtml(tokenMeta, plaintextToken) {
+    return `
+        <div class="admin-form">
+            <div class="reader-notice is-warning">${iconSvg('shield-alert', 'icon-sm')}<span>${escapeHtml(t('settings.apiPatRevealWarn'))}</span></div>
+            <div class="admin-kv-row"><span>${escapeHtml(t('settings.apiPatNameLabel'))}</span><strong>${escapeHtml(tokenMeta?.name || '')}</strong></div>
+            <div class="pat-reveal-box">
+                <code class="mono" id="patRevealCode">${escapeHtml(plaintextToken || '')}</code>
+                <button type="button" class="primary btn-sm" id="patRevealCopyBtn" data-pat-secret="${escapeHtml(plaintextToken || '')}">
+                    ${iconSvg('copy', 'icon-sm')}
+                    <span>${escapeHtml(t('common.copy'))}</span>
+                </button>
+            </div>
+            <div class="dialog-actions">
+                <button type="button" class="primary" data-close-dialog="patRevealDialog">${escapeHtml(t('common.close'))}</button>
             </div>
         </div>
     `;

@@ -432,12 +432,19 @@ export function renderUserModalHtml(user, domainsPayload, systemPolicy) {
     `;
 }
 
-export function renderUserSecurityModalHtml(user) {
+export function renderUserSecurityModalHtml(user, integrations = null) {
+    const devCount = Number(integrations?.activeDevicesCount ?? 0);
+    const patCount = Number(integrations?.activeTokensCount ?? 0);
     return `
         <div class="admin-stack">
             <div class="admin-kv-row">
                 <span>${escapeHtml(t('admin.users.colUser'))}</span>
                 <strong class="mono">${escapeHtml(user.username)}</strong>
+            </div>
+
+            <div class="admin-kv-row">
+                <span>${escapeHtml(t('admin.users.integrationsTitle'))}</span>
+                <span class="small muted">${escapeHtml(t('admin.users.integrationsSummary', { devices: devCount, tokens: patCount }))}</span>
             </div>
 
             <form id="userResetPwForm" class="admin-form" novalidate data-user-id="${Number(user.id)}">
@@ -463,10 +470,15 @@ export function renderUserSecurityModalHtml(user) {
                            placeholder="••••••••">
                 </div>
                 <div class="auth-error" id="userSecurityError" hidden role="alert"></div>
-                <div class="admin-form-actions" style="justify-content:space-between;">
-                    <button type="button" class="btn btn-secondary" id="userSecurityRevokeBtn" data-user-id="${Number(user.id)}">
-                        ${escapeHtml(t('admin.users.revokeSessionsNow'))}
-                    </button>
+                <div class="admin-form-actions" style="justify-content:space-between; flex-wrap:wrap; gap:0.5rem;">
+                    <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
+                        <button type="button" class="btn btn-secondary" id="userSecurityRevokeBtn" data-user-id="${Number(user.id)}">
+                            ${escapeHtml(t('admin.users.revokeSessionsNow'))}
+                        </button>
+                        <button type="button" class="btn btn-secondary" id="userSecurityRevokeIntegrationsBtn" data-user-id="${Number(user.id)}">
+                            ${escapeHtml(t('admin.users.revokeIntegrationsBtn'))}
+                        </button>
+                    </div>
                     <div style="display:flex; gap:0.5rem;">
                         <button type="button" class="outline" data-close-dialog="userSecurityDialog">${escapeHtml(t('common.cancel'))}</button>
                         <button type="submit" class="primary">${escapeHtml(t('admin.users.resetPwSubmit'))}</button>

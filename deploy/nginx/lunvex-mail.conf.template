@@ -72,6 +72,22 @@ server {
         try_files /nonexistent /api.php$is_args$args;
     }
 
+    location ^~ /downloads/extensions/ {
+        autoindex off;
+        types {
+            application/x-xpinstall xpi;
+            application/zip zip;
+            application/json json;
+        }
+        default_type application/octet-stream;
+        add_header Cache-Control "no-cache";
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "DENY" always;
+        add_header Referrer-Policy "no-referrer" always;
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+        try_files $uri =404;
+    }
+
     # Serve application shell only at /; return 404 for unknown paths so internal names never fall back to PHP
     location = / {
         try_files /nonexistent /index.php$is_args$args;

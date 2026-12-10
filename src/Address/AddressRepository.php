@@ -98,41 +98,43 @@ final class AddressRepository
         int|string|null $collectionSelection = null,
         bool $enforceDomainPermission = true,
     ): array {
-        $domainRow = $this->getDomainForCreate($ownerId, $primaryDomain, $enforceDomainPermission);
-        $siteDomain = AddressValidator::normalizeSiteDomain($siteDomainInput);
-
-        $collectionsRepo = new CollectionRepository($this->pdo);
-        $resolvedCollectionId = null;
-        if ($collectionSelection === 'auto') {
-            $resolvedCollectionId = $collectionsRepo->resolveAutoCollectionId($ownerId, $preset);
-        } elseif (is_int($collectionSelection) && $collectionSelection > 0) {
-            if ($collectionsRepo->findOwned($ownerId, $collectionSelection) === null) {
-                throw new RuntimeException('COLLECTION_NOT_FOUND');
-            }
-            $resolvedCollectionId = $collectionSelection;
-        } elseif (is_string($collectionSelection) && ctype_digit($collectionSelection) && (int) $collectionSelection > 0) {
-            $cid = (int) $collectionSelection;
-            if ($collectionsRepo->findOwned($ownerId, $cid) === null) {
-                throw new RuntimeException('COLLECTION_NOT_FOUND');
-            }
-            $resolvedCollectionId = $cid;
-        }
-
         $now = new DateTimeImmutable('now', new DateTimeZone('UTC'));
         $nowSql = $now->format('Y-m-d H:i:s');
         $expiresSql = $preset->computeExpiresAtSql($now);
 
         $this->pdo->beginTransaction();
         try {
-            // Lock owner row to enforce individual/policy active-address limits without race conditions
+            // Lock owner row first, then verify domain & domain ACL atomically to prevent pause/revoke races
             $ownerStmt = $this->pdo->prepare(
-                'SELECT status, max_active_addresses FROM owners WHERE id = :id LIMIT 1 FOR UPDATE'
+                'SELECT role, status, max_active_addresses FROM owners WHERE id = :id LIMIT 1 FOR UPDATE'
             );
             $ownerStmt->execute(['id' => $ownerId]);
             $ownerRow = $ownerStmt->fetch();
             if (!is_array($ownerRow) || (string) ($ownerRow['status'] ?? 'active') !== 'active') {
                 throw new RuntimeException('ACCOUNT_PAUSED');
             }
+            $ownerRole = (string) ($ownerRow['role'] ?? 'owner');
+
+            $domainRow = $this->getDomainForCreate($ownerId, $ownerRole, $primaryDomain, $enforceDomainPermission, true);
+            $siteDomain = AddressValidator::normalizeSiteDomain($siteDomainInput);
+
+            $collectionsRepo = new CollectionRepository($this->pdo);
+            $resolvedCollectionId = null;
+            if ($collectionSelection === 'auto') {
+                $resolvedCollectionId = $collectionsRepo->resolveAutoCollectionId($ownerId, $preset);
+            } elseif (is_int($collectionSelection) && $collectionSelection > 0) {
+                if ($collectionsRepo->findOwned($ownerId, $collectionSelection) === null) {
+                    throw new RuntimeException('COLLECTION_NOT_FOUND');
+                }
+                $resolvedCollectionId = $collectionSelection;
+            } elseif (is_string($collectionSelection) && ctype_digit($collectionSelection) && (int) $collectionSelection > 0) {
+                $cid = (int) $collectionSelection;
+                if ($collectionsRepo->findOwned($ownerId, $cid) === null) {
+                    throw new RuntimeException('COLLECTION_NOT_FOUND');
+                }
+                $resolvedCollectionId = $cid;
+            }
+
             $ownerMax = $ownerRow['max_active_addresses'] !== null ? (int) $ownerRow['max_active_addresses'] : 0;
             $effectiveMaxActive = $ownerMax > 0 ? $ownerMax : $maxActiveAddresses;
 
@@ -434,12 +436,19 @@ final class AddressRepository
      *
      * @return array{id: int, domain: string}
      */
-    private function getDomainForCreate(int $ownerId, string $domain, bool $enforcePermission): array
-    {
+    private function getDomainForCreate(
+        int $ownerId,
+        string $ownerRole,
+        string $domain,
+        bool $enforcePermission,
+        bool $lockRow = false,
+    ): array {
         $normalized = AddressValidator::normalizeDomain($domain);
-        $stmt = $this->pdo->prepare(
-            'SELECT id, domain, status, is_active FROM mail_domains WHERE domain = :domain LIMIT 1'
-        );
+        $sql = 'SELECT id, domain, status, is_active FROM mail_domains WHERE domain = :domain LIMIT 1';
+        if ($lockRow) {
+            $sql .= ' FOR UPDATE';
+        }
+        $stmt = $this->pdo->prepare($sql);
         $stmt->execute(['domain' => $normalized]);
         $row = $stmt->fetch();
 
@@ -447,22 +456,115 @@ final class AddressRepository
             throw new RuntimeException('DOMAIN_NOT_ACTIVE');
         }
 
-        if ($enforcePermission) {
-            $ownerStmt = $this->pdo->prepare('SELECT role FROM owners WHERE id = :id LIMIT 1');
-            $ownerStmt->execute(['id' => $ownerId]);
-            $role = (string) ($ownerStmt->fetchColumn() ?: 'owner');
-            if ($role !== 'owner') {
-                $permStmt = $this->pdo->prepare(
-                    'SELECT 1 FROM owner_domain_permissions WHERE owner_id = :owner_id AND domain_id = :domain_id LIMIT 1'
-                );
-                $permStmt->execute(['owner_id' => $ownerId, 'domain_id' => (int) $row['id']]);
-                if ($permStmt->fetchColumn() === false) {
-                    throw new RuntimeException('DOMAIN_FORBIDDEN');
-                }
+        if ($enforcePermission && $ownerRole !== 'owner') {
+            $permSql = 'SELECT 1 FROM owner_domain_permissions WHERE owner_id = :owner_id AND domain_id = :domain_id LIMIT 1';
+            if ($lockRow) {
+                $permSql .= ' FOR UPDATE';
+            }
+            $permStmt = $this->pdo->prepare($permSql);
+            $permStmt->execute(['owner_id' => $ownerId, 'domain_id' => (int) $row['id']]);
+            if ($permStmt->fetchColumn() === false) {
+                throw new RuntimeException('DOMAIN_FORBIDDEN');
             }
         }
 
         return ['id' => (int) $row['id'], 'domain' => (string) $row['domain']];
+    }
+
+    /**
+     * Cursor-paginated owner-scoped address list for the versioned v1 integration API.
+     *
+     * @param array{
+     *   q?: string|null,
+     *   domain?: string|null,
+     *   collectionId?: int|string|null,
+     *   status?: string|null,
+     *   afterId?: int|null,
+     *   limit?: int
+     * } $filters
+     * @return array{items: list<array<string, mixed>>, nextAfterId: int|null, hasMore: bool}
+     */
+    public function listPaginatedForOwner(int $ownerId, array $filters = []): array
+    {
+        $limit = min(50, max(1, (int) ($filters['limit'] ?? 30)));
+        $where = [
+            'a.owner_id = :owner_id',
+            '(a.status <> \'deleted\' OR EXISTS (SELECT 1 FROM messages mp WHERE mp.address_id = a.id AND mp.is_pinned = 1))',
+        ];
+        $params = ['owner_id' => $ownerId];
+
+        $q = trim((string) ($filters['q'] ?? ''));
+        if ($q !== '') {
+            $like = '%' . str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $q) . '%';
+            $where[] = '(a.full_address LIKE :q1 ESCAPE \'\\\\\' OR COALESCE(a.site_domain, \'\') LIKE :q2 ESCAPE \'\\\\\')';
+            $params['q1'] = $like;
+            $params['q2'] = $like;
+        }
+
+        $domain = trim((string) ($filters['domain'] ?? ''));
+        if ($domain !== '' && $domain !== 'all') {
+            try {
+                $params['dom'] = AddressValidator::normalizeDomain($domain);
+            } catch (\Throwable) {
+                $params['dom'] = '__invalid_domain__';
+            }
+            $where[] = 'd.domain = :dom';
+        }
+
+        $colFilter = $filters['collectionId'] ?? null;
+        if ($colFilter === 'uncategorized') {
+            $where[] = 'a.collection_id IS NULL';
+        } elseif (is_int($colFilter) && $colFilter > 0) {
+            $where[] = 'a.collection_id = :cid';
+            $params['cid'] = $colFilter;
+        }
+
+        $statusFilter = strtolower(trim((string) ($filters['status'] ?? 'all')));
+        if ($statusFilter === 'active') {
+            $where[] = 'a.status = \'active\' AND (a.expires_at IS NULL OR a.expires_at > UTC_TIMESTAMP())';
+        } elseif ($statusFilter === 'paused') {
+            $where[] = 'a.status = \'paused\'';
+        } elseif ($statusFilter === 'expired') {
+            $where[] = 'a.status = \'active\' AND a.expires_at IS NOT NULL AND a.expires_at <= UTC_TIMESTAMP()';
+        }
+
+        if (isset($filters['afterId']) && is_int($filters['afterId']) && $filters['afterId'] > 0) {
+            $where[] = 'a.id < :after_id';
+            $params['after_id'] = $filters['afterId'];
+        }
+
+        $fetchLimit = $limit + 1;
+        $whereSql = implode(' AND ', $where);
+        $sql = "SELECT a.id, a.local_part, a.full_address, a.site_domain, a.collection_id, a.ttl_preset, a.status,
+                       a.created_at, a.expires_at, a.paused_at, a.deleted_at,
+                       d.domain, d.status AS domain_status,
+                       c.name AS collection_name, c.slug_key AS collection_slug,
+                       (SELECT COUNT(*) FROM messages m WHERE m.address_id = a.id AND m.is_read = 0 AND m.is_spam = 0) AS unread_count,
+                       (SELECT COUNT(*) FROM messages m WHERE m.address_id = a.id AND m.is_spam = 0) AS total_count,
+                       (SELECT COUNT(*) FROM messages m WHERE m.address_id = a.id AND m.is_pinned = 1) AS pinned_count
+                FROM mail_addresses a
+                INNER JOIN mail_domains d ON d.id = a.domain_id
+                LEFT JOIN address_collections c ON c.id = a.collection_id AND c.owner_id = a.owner_id
+                WHERE {$whereSql}
+                ORDER BY a.id DESC
+                LIMIT {$fetchLimit}";
+
+        $stmt = $this->pdo->prepare($sql);
+        $stmt->execute($params);
+        $rows = $stmt->fetchAll();
+
+        $hasMore = count($rows) > $limit;
+        if ($hasMore) {
+            $rows = array_slice($rows, 0, $limit);
+        }
+        $items = array_map([$this, 'formatAddressRow'], $rows);
+        $last = $items !== [] ? $items[count($items) - 1]['id'] : null;
+
+        return [
+            'items' => $items,
+            'nextAfterId' => $hasMore && is_int($last) ? $last : null,
+            'hasMore' => $hasMore,
+        ];
     }
 
     /**

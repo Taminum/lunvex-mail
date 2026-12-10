@@ -21,6 +21,8 @@ use LunvexMail\Config\AppConfig;
 use LunvexMail\Config\AppVersion;
 use LunvexMail\Domain\DnsDiagnosticService;
 use LunvexMail\Domain\DomainService;
+use LunvexMail\Integration\ApiScopes;
+use LunvexMail\Integration\ApiTokenService;
 use LunvexMail\Mail\MessageRepository;
 use LunvexMail\Mail\RetentionService;
 use LunvexMail\Mail\RspamdAdapter;
@@ -83,6 +85,16 @@ final class ApiRouter
             $this->config,
             $this->auth,
             $this->policyService,
+            $this->auditService,
+            $this->eventLogger,
+        );
+    }
+
+    private function tokensRepo(): ApiTokenService
+    {
+        return new ApiTokenService(
+            $this->pdo ?? $this->addresses->getPdo(),
+            $this->auth,
             $this->auditService,
             $this->eventLogger,
         );
@@ -154,6 +166,7 @@ final class ApiRouter
             try {
                 $this->auth->changePassword($ownerId, $current, $next);
                 $newCsrf = $this->auth->loginSession($ownerId, $session['username'], $role);
+                $this->tokensRepo()->revokeAllForOwner($ownerId, $ownerId, 'password_changed', $clientIp);
                 $this->eventLogger?->log(EventLogger::CHANNEL_AUTH, EventLogger::SEVERITY_INFO, 'AUTH_PASSWORD_CHANGED', 'User updated account password.', ['ownerId' => $ownerId, 'clientIp' => $clientIp]);
                 $this->auditService?->record($ownerId, 'auth.change_password', 'owner', (string) $ownerId, null, ['status' => 'updated'], $clientIp);
                 return JsonResponse::ok(['ok' => true, 'csrfToken' => $newCsrf]);
@@ -166,6 +179,10 @@ final class ApiRouter
                 }
                 throw $e;
             }
+        }
+
+        if (str_starts_with($path, '/api/integrations')) {
+            return $this->handleIntegrationsRoute($method, $path, $session, $body, $clientIp);
         }
 
         if ($method === 'GET' && $path === '/api/system/status') {
@@ -1097,6 +1114,7 @@ final class ApiRouter
                 return JsonResponse::error('REAUTH_REQUIRED', 'Owner password confirmation is required to revoke other sessions.', 403);
             }
             $newEpoch = $this->auth->revokeOtherSessions($ownerId);
+            $this->tokensRepo()->revokeAllForOwner($ownerId, $ownerId, 'sessions_revoked', $clientIp);
             $this->auditService?->record($ownerId, 'security.revoke_sessions', 'owner', (string) $ownerId, null, ['newEpoch' => $newEpoch], $clientIp);
             $this->eventLogger?->log(EventLogger::CHANNEL_AUTH, EventLogger::SEVERITY_WARNING, 'SESSIONS_REVOKED', 'Owner invalidated all other active sessions.', ['clientIp' => $clientIp, 'newEpoch' => $newEpoch]);
             return JsonResponse::ok([
@@ -1329,7 +1347,9 @@ final class ApiRouter
                 return JsonResponse::error('REAUTH_REQUIRED', 'Owner password confirmation is required to revoke user sessions.', 403);
             }
             try {
-                $epoch = $users->revokeSessions($ownerId, (int) $m[1], $clientIp);
+                $targetId = (int) $m[1];
+                $epoch = $users->revokeSessions($ownerId, $targetId, $clientIp);
+                $this->tokensRepo()->revokeAllForOwner($targetId, $ownerId, 'admin_sessions_revoked', $clientIp);
                 return JsonResponse::ok(['ok' => true, 'authEpoch' => $epoch, 'users' => $users->listUsers()]);
             } catch (RuntimeException $e) {
                 if ($e->getMessage() === 'USER_NOT_FOUND') {
@@ -1337,6 +1357,37 @@ final class ApiRouter
                 }
                 throw $e;
             }
+        }
+
+        if ($method === 'GET' && preg_match('#^/api/admin/users/(\d+)/integrations$#', $path, $m) === 1) {
+            $targetId = (int) $m[1];
+            $target = $users->findById($targetId);
+            if ($target === null) {
+                return JsonResponse::error('NOT_FOUND', 'User account not found.', 404);
+            }
+            $tokens = $this->tokensRepo();
+            $devices = $tokens->listDevicesForOwner($targetId);
+            $pats = $tokens->listPatsForOwner($targetId);
+            return JsonResponse::ok([
+                'userId' => $targetId,
+                'devices' => $devices,
+                'tokens' => $pats,
+                'activeDevicesCount' => count(array_filter($devices, static fn (array $d): bool => ($d['status'] ?? '') === 'active')),
+                'activeTokensCount' => count(array_filter($pats, static fn (array $t): bool => ($t['status'] ?? '') === 'active')),
+            ]);
+        }
+
+        if ($method === 'POST' && preg_match('#^/api/admin/users/(\d+)/revoke-integrations$#', $path, $m) === 1) {
+            if (!$this->hasRecentReauthOrPassword($ownerId, $body)) {
+                return JsonResponse::error('REAUTH_REQUIRED', 'Owner password confirmation is required to revoke user integrations.', 403);
+            }
+            $targetId = (int) $m[1];
+            $target = $users->findById($targetId);
+            if ($target === null) {
+                return JsonResponse::error('NOT_FOUND', 'User account not found.', 404);
+            }
+            $res = $this->tokensRepo()->revokeAllForOwner($targetId, $ownerId, 'admin_revoked', $clientIp);
+            return JsonResponse::ok(['ok' => true, 'revoked' => $res, 'users' => $users->listUsers()]);
         }
 
         return JsonResponse::error('ROUTE_NOT_FOUND', 'Endpoint not found.', 404);
@@ -1700,6 +1751,180 @@ final class ApiRouter
         }
 
         return JsonResponse::error('ROUTE_NOT_FOUND', 'Endpoint not found.', 404);
+    }
+
+    /**
+     * Web session + CSRF handlers for browser pairing consent, device management, PATs, and extension downloads.
+     *
+     * @param array<string, mixed> $session
+     * @param array<string, mixed> $body
+     */
+    private function handleIntegrationsRoute(
+        string $method,
+        string $path,
+        array $session,
+        array $body,
+        string $clientIp,
+    ): JsonResponse {
+        $ownerId = (int) $session['ownerId'];
+        $tokens = $this->tokensRepo();
+
+        if ($method === 'GET' && $path === '/api/integrations/extensions') {
+            return JsonResponse::ok($this->loadExtensionCatalog());
+        }
+
+        if ($method === 'GET' && preg_match('#^/api/integrations/pair/([A-Za-z0-9-]+)$#', $path, $m) === 1) {
+            $pairing = $tokens->getPairingForWebApproval($m[1]);
+            if ($pairing === null) {
+                return JsonResponse::error('PAIRING_NOT_FOUND', 'Pairing verification code was not found.', 404);
+            }
+            if ($pairing['status'] === 'expired') {
+                return JsonResponse::error('PAIRING_EXPIRED', 'This pairing request has expired. Start a new connection in your browser extension.', 410);
+            }
+            if ($pairing['status'] !== 'pending') {
+                return JsonResponse::error('PAIRING_NOT_PENDING', 'This pairing request has already been processed.', 409);
+            }
+            return JsonResponse::ok([
+                'pairing' => $pairing,
+                'account' => [
+                    'username' => (string) $session['username'],
+                    'role' => (string) ($session['role'] ?? OwnerAuthService::ROLE_OWNER),
+                ],
+            ]);
+        }
+
+        if ($method === 'POST' && $path === '/api/integrations/pair/approve') {
+            $code = (string) ($body['userCode'] ?? '');
+            try {
+                return JsonResponse::ok($tokens->approvePairing($ownerId, $code, $clientIp));
+            } catch (InvalidArgumentException $e) {
+                return JsonResponse::error('INVALID_INPUT', $e->getMessage(), 422);
+            } catch (RuntimeException $e) {
+                return match ($e->getMessage()) {
+                    'PAIRING_NOT_FOUND' => JsonResponse::error('PAIRING_NOT_FOUND', 'Pairing verification code was not found.', 404),
+                    'PAIRING_EXPIRED' => JsonResponse::error('PAIRING_EXPIRED', 'This pairing code has expired.', 410),
+                    'PAIRING_NOT_PENDING' => JsonResponse::error('PAIRING_NOT_PENDING', 'This pairing request was already approved or denied.', 409),
+                    'AUTH_ACCOUNT_PAUSED' => JsonResponse::error('AUTH_ACCOUNT_PAUSED', 'This account is suspended.', 403),
+                    default => throw $e,
+                };
+            }
+        }
+
+        if ($method === 'POST' && $path === '/api/integrations/pair/deny') {
+            $code = (string) ($body['userCode'] ?? '');
+            try {
+                $tokens->denyPairing($ownerId, $code, $clientIp);
+                return JsonResponse::ok(['denied' => true]);
+            } catch (InvalidArgumentException $e) {
+                return JsonResponse::error('INVALID_INPUT', $e->getMessage(), 422);
+            } catch (RuntimeException $e) {
+                return match ($e->getMessage()) {
+                    'PAIRING_NOT_FOUND' => JsonResponse::error('PAIRING_NOT_FOUND', 'Pairing verification code was not found.', 404),
+                    'PAIRING_NOT_PENDING' => JsonResponse::error('PAIRING_NOT_PENDING', 'This pairing request was already processed.', 409),
+                    default => throw $e,
+                };
+            }
+        }
+
+        if ($method === 'GET' && $path === '/api/integrations/devices') {
+            return JsonResponse::ok([
+                'devices' => $tokens->listDevicesForOwner($ownerId),
+            ]);
+        }
+
+        if ($method === 'DELETE' && preg_match('#^/api/integrations/devices/(\d+)$#', $path, $m) === 1) {
+            $ok = $tokens->revokeDevice($ownerId, (int) $m[1], 'user_revoked', $ownerId, $clientIp);
+            if (!$ok) {
+                return JsonResponse::error('NOT_FOUND', 'Connected device not found.', 404);
+            }
+            return JsonResponse::ok([
+                'revoked' => true,
+                'devices' => $tokens->listDevicesForOwner($ownerId),
+            ]);
+        }
+
+        if ($method === 'GET' && $path === '/api/integrations/tokens') {
+            return JsonResponse::ok([
+                'tokens' => $tokens->listPatsForOwner($ownerId),
+                'availableScopes' => ApiScopes::ALL,
+                'defaultExpiryDays' => ApiTokenService::PAT_DEFAULT_DAYS,
+                'maxExpiryDays' => ApiTokenService::PAT_MAX_DAYS,
+            ]);
+        }
+
+        if ($method === 'POST' && $path === '/api/integrations/tokens') {
+            if (!$this->hasRecentReauthOrPassword($ownerId, $body)) {
+                return JsonResponse::error('REAUTH_REQUIRED', 'Account password confirmation is required before issuing a personal API token.', 403);
+            }
+            $name = (string) ($body['name'] ?? '');
+            $scopes = is_array($body['scopes'] ?? null) ? $body['scopes'] : [];
+            $expiresDays = isset($body['expiresDays']) ? (int) $body['expiresDays'] : ApiTokenService::PAT_DEFAULT_DAYS;
+            try {
+                $issued = $tokens->createPat($ownerId, $name, $scopes, $expiresDays, $clientIp);
+                return JsonResponse::ok([
+                    'token' => $issued['token'],
+                    'plaintextToken' => $issued['plaintextToken'],
+                    'tokens' => $tokens->listPatsForOwner($ownerId),
+                ], 201);
+            } catch (InvalidArgumentException $e) {
+                return JsonResponse::error('INVALID_INPUT', $e->getMessage(), 422);
+            }
+        }
+
+        if ($method === 'DELETE' && preg_match('#^/api/integrations/tokens/(\d+)$#', $path, $m) === 1) {
+            $ok = $tokens->revokePat($ownerId, (int) $m[1], $ownerId, $clientIp);
+            if (!$ok) {
+                return JsonResponse::error('NOT_FOUND', 'API token not found.', 404);
+            }
+            return JsonResponse::ok([
+                'revoked' => true,
+                'tokens' => $tokens->listPatsForOwner($ownerId),
+            ]);
+        }
+
+        return JsonResponse::error('ROUTE_NOT_FOUND', 'Integration endpoint not found.', 404);
+    }
+
+    /**
+     * Reads published browser extension metadata from public/downloads/extensions/catalog.json without leaking server paths.
+     *
+     * @return array<string, mixed>
+     */
+    private function loadExtensionCatalog(): array
+    {
+        $catalogPath = dirname(__DIR__, 2) . '/public/downloads/extensions/catalog.json';
+        if (is_file($catalogPath)) {
+            $raw = file_get_contents($catalogPath);
+            if (is_string($raw) && $raw !== '') {
+                $decoded = json_decode($raw, true);
+                if (is_array($decoded)) {
+                    return $decoded;
+                }
+            }
+        }
+
+        return [
+            'companionVersion' => '1.0.0',
+            'minServerVersion' => '1.4.0',
+            'apiVersion' => 'v1',
+            'releasedAtUtc' => null,
+            'firefox' => [
+                'id' => 'companion@lunvex.uk',
+                'minBrowserVersion' => '128.0',
+                'signingStatus' => 'not_built',
+                'downloadUrl' => null,
+                'updateManifestUrl' => null,
+                'sha256' => null,
+            ],
+            'chromium' => [
+                'minBrowserVersion' => '116',
+                'cwsPublished' => false,
+                'cwsUrl' => null,
+                'zipUrl' => null,
+                'sha256' => null,
+            ],
+            'changelog' => [],
+        ];
     }
 
     /**

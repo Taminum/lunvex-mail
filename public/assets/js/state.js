@@ -241,6 +241,23 @@ export function createInitialState() {
         },
         systemStatus: null,
         backendReachable: true,
+        integrations: {
+            loaded: false,
+            loading: false,
+            error: null,
+            catalog: null,
+            devices: [],
+            tokens: [],
+            availableScopes: ['profile:read', 'addresses:read', 'addresses:create', 'messages:read', 'codes:read', 'events:read'],
+            defaultExpiryDays: 30,
+            maxExpiryDays: 90,
+            newPatPlaintext: null,
+            newPatMeta: null,
+            pendingPairCode: null,
+            pendingPairData: null,
+            pendingPairError: null,
+            userSecurityIntegrations: null,
+        },
         filters: {
             tab: 'all', // 'all' | 'codes' | 'unread' | 'pinned' | 'spam'
             domain: 'all',
@@ -376,6 +393,23 @@ export function resetPrivateSessionState(state) {
         latestOtp: null,
     };
     state.systemStatus = null;
+    state.integrations = {
+        loaded: false,
+        loading: false,
+        error: null,
+        catalog: null,
+        devices: [],
+        tokens: [],
+        availableScopes: ['profile:read', 'addresses:read', 'addresses:create', 'messages:read', 'codes:read', 'events:read'],
+        defaultExpiryDays: 30,
+        maxExpiryDays: 90,
+        newPatPlaintext: null,
+        newPatMeta: null,
+        pendingPairCode: null,
+        pendingPairData: null,
+        pendingPairError: null,
+        userSecurityIntegrations: null,
+    };
     state.knownMessageIds = null;
     state.dndState = { draggingAddressId: null, moveSeqByAddress: {} };
     state.uiRefs.quickLocal = '';

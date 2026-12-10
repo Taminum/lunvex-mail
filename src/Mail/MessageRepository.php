@@ -651,6 +651,263 @@ final class MessageRepository
         return str_replace(' ', 'T', $base) . 'Z';
     }
 
+    /**
+     * Returns bounded metadata-only non-spam messages with DESC id cursor pagination (zero read-state mutation).
+     *
+     * @param array{addressId?: int|null, unreadOnly?: bool, afterId?: int|null, limit?: int} $filters
+     * @return array{items: list<array<string, mixed>>, nextAfterId: int|null, hasMore: bool, unreadTotal: int}
+     */
+    public function listMetadataCursorForOwner(int $ownerId, array $filters = []): array
+    {
+        $limit = min(50, max(1, (int) ($filters['limit'] ?? 20)));
+        $where = ['m.owner_id = :owner_id', 'm.is_spam = 0'];
+        $params = ['owner_id' => $ownerId];
+
+        if (isset($filters['addressId']) && is_int($filters['addressId']) && $filters['addressId'] > 0) {
+            $where[] = 'm.address_id = :address_id';
+            $params['address_id'] = $filters['addressId'];
+        }
+        if (!empty($filters['unreadOnly'])) {
+            $where[] = 'm.is_read = 0';
+        }
+        if (isset($filters['afterId']) && is_int($filters['afterId']) && $filters['afterId'] > 0) {
+            $where[] = 'm.id < :after_id';
+            $params['after_id'] = $filters['afterId'];
+        }
+
+        $fetchLimit = $limit + 1;
+        $whereSql = implode(' AND ', $where);
+        $sql = "SELECT m.id, m.address_id, m.envelope_recipient, m.sender_address, m.sender_name,
+                       m.subject, m.snippet, m.otp_code, m.otp_context, m.category,
+                       m.is_read, m.is_pinned, m.has_attachments, m.received_at,
+                       a.collection_id, d.domain AS address_domain, ac.name AS collection_name,
+                       (SELECT COUNT(*) FROM message_attachments ma WHERE ma.message_id = m.id) AS attachment_count
+                FROM messages m
+                INNER JOIN mail_addresses a ON a.id = m.address_id
+                INNER JOIN mail_domains d ON d.id = a.domain_id
+                LEFT JOIN address_collections ac ON ac.id = a.collection_id AND ac.owner_id = a.owner_id
+                WHERE {$whereSql}
+                ORDER BY m.id DESC
+                LIMIT {$fetchLimit}";
+
+        $stmt = $this->pdo->prepare($sql);
+        $stmt->execute($params);
+        $rows = $stmt->fetchAll();
+
+        $hasMore = count($rows) > $limit;
+        if ($hasMore) {
+            $rows = array_slice($rows, 0, $limit);
+        }
+
+        $items = [];
+        foreach ($rows as $row) {
+            $id = (int) $row['id'];
+            $items[] = [
+                'id' => $id,
+                'addressId' => (int) $row['address_id'],
+                'collectionId' => isset($row['collection_id']) && $row['collection_id'] !== null ? (int) $row['collection_id'] : null,
+                'collectionName' => isset($row['collection_name']) && $row['collection_name'] !== null ? (string) $row['collection_name'] : null,
+                'domain' => isset($row['address_domain']) ? (string) $row['address_domain'] : null,
+                'envelopeRecipient' => (string) $row['envelope_recipient'],
+                'senderAddress' => (string) $row['sender_address'],
+                'senderName' => (string) $row['sender_name'],
+                'subject' => (string) $row['subject'],
+                'snippet' => (string) $row['snippet'],
+                'otpCode' => $row['otp_code'] !== null ? (string) $row['otp_code'] : null,
+                'category' => (string) $row['category'],
+                'isRead' => (int) $row['is_read'] === 1,
+                'isPinned' => (int) $row['is_pinned'] === 1,
+                'hasAttachments' => (int) $row['has_attachments'] === 1,
+                'attachmentCount' => (int) $row['attachment_count'],
+                'receivedAtUtc' => $this->formatUtcMicro((string) $row['received_at']),
+                'webPath' => '/#mail?msg=' . $id,
+            ];
+        }
+
+        $unreadStmt = $this->pdo->prepare('SELECT COUNT(*) FROM messages WHERE owner_id = :owner_id AND is_spam = 0 AND is_read = 0');
+        $unreadStmt->execute(['owner_id' => $ownerId]);
+        $unreadTotal = (int) $unreadStmt->fetchColumn();
+
+        $lastId = $items !== [] ? $items[count($items) - 1]['id'] : null;
+
+        return [
+            'items' => $items,
+            'nextAfterId' => $hasMore && is_int($lastId) ? $lastId : null,
+            'hasMore' => $hasMore,
+            'unreadTotal' => $unreadTotal,
+        ];
+    }
+
+    /**
+     * Returns recent OTP verification codes for $ownerId strictly excluding spam/quarantine without marking read.
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function listCodesForOwner(int $ownerId, ?int $addressId = null, bool $unreadOnly = false, int $limit = 10): array
+    {
+        $limit = min(30, max(1, $limit));
+        $where = ['m.owner_id = :owner_id', 'm.is_spam = 0', 'm.otp_code IS NOT NULL'];
+        $params = ['owner_id' => $ownerId];
+        if ($addressId !== null) {
+            $where[] = 'm.address_id = :address_id';
+            $params['address_id'] = $addressId;
+        }
+        if ($unreadOnly) {
+            $where[] = 'm.is_read = 0';
+        }
+
+        $whereSql = implode(' AND ', $where);
+        $sql = "SELECT m.id, m.address_id, m.envelope_recipient, m.sender_address, m.sender_name,
+                       m.subject, m.otp_code, m.otp_context, m.is_read, m.received_at,
+                       a.collection_id, d.domain AS address_domain, ac.name AS collection_name
+                FROM messages m
+                INNER JOIN mail_addresses a ON a.id = m.address_id
+                INNER JOIN mail_domains d ON d.id = a.domain_id
+                LEFT JOIN address_collections ac ON ac.id = a.collection_id AND ac.owner_id = a.owner_id
+                WHERE {$whereSql}
+                ORDER BY m.received_at DESC, m.id DESC
+                LIMIT {$limit}";
+
+        $stmt = $this->pdo->prepare($sql);
+        $stmt->execute($params);
+
+        $out = [];
+        foreach ($stmt->fetchAll() as $row) {
+            $id = (int) $row['id'];
+            $out[] = [
+                'messageId' => $id,
+                'addressId' => (int) $row['address_id'],
+                'collectionId' => isset($row['collection_id']) && $row['collection_id'] !== null ? (int) $row['collection_id'] : null,
+                'collectionName' => isset($row['collection_name']) && $row['collection_name'] !== null ? (string) $row['collection_name'] : null,
+                'domain' => isset($row['address_domain']) ? (string) $row['address_domain'] : null,
+                'envelopeRecipient' => (string) $row['envelope_recipient'],
+                'senderAddress' => (string) $row['sender_address'],
+                'senderName' => (string) $row['sender_name'],
+                'subject' => (string) $row['subject'],
+                'otpCode' => (string) $row['otp_code'],
+                'otpContext' => $row['otp_context'] !== null ? (string) $row['otp_context'] : null,
+                'isRead' => (int) $row['is_read'] === 1,
+                'receivedAtUtc' => $this->formatUtcMicro((string) $row['received_at']),
+                'webPath' => '/#mail?msg=' . $id,
+            ];
+        }
+
+        return $out;
+    }
+
+    /**
+     * Incremental non-spam metadata stream for extension polling.
+     * Baseline ($sinceMsgId === null) returns current maxId without replaying historical events.
+     *
+     * @return array{
+     *   baseline: bool,
+     *   resyncRequired: bool,
+     *   cursorId: int,
+     *   hasMore: bool,
+     *   unreadCount: int,
+     *   latestOtp: array<string, mixed>|null,
+     *   events: list<array<string, mixed>>
+     * }
+     */
+    public function listEventsForOwner(int $ownerId, ?int $sinceMsgId, int $limit = 25): array
+    {
+        $limit = min(50, max(1, $limit));
+
+        $boundsStmt = $this->pdo->prepare(
+            'SELECT COALESCE(MAX(id), 0) AS max_id,
+                    COALESCE(MIN(id), 0) AS min_id,
+                    COALESCE(SUM(CASE WHEN is_read = 0 AND is_spam = 0 THEN 1 ELSE 0 END), 0) AS unread_count
+             FROM messages
+             WHERE owner_id = :owner_id AND is_spam = 0'
+        );
+        $boundsStmt->execute(['owner_id' => $ownerId]);
+        $bounds = $boundsStmt->fetch() ?: [];
+        $maxId = (int) ($bounds['max_id'] ?? 0);
+        $unreadCount = (int) ($bounds['unread_count'] ?? 0);
+        $latestOtp = $this->findLatestUnreadOtp($ownerId, null);
+
+        if ($sinceMsgId === null) {
+            return [
+                'baseline' => true,
+                'resyncRequired' => false,
+                'cursorId' => $maxId,
+                'hasMore' => false,
+                'unreadCount' => $unreadCount,
+                'latestOtp' => $latestOtp,
+                'events' => [],
+            ];
+        }
+
+        // If DB was restored/rolled back or truncated past caller's last cursor, request explicit resync
+        if ($sinceMsgId > $maxId) {
+            return [
+                'baseline' => true,
+                'resyncRequired' => true,
+                'cursorId' => $maxId,
+                'hasMore' => false,
+                'unreadCount' => $unreadCount,
+                'latestOtp' => $latestOtp,
+                'events' => [],
+            ];
+        }
+
+        $fetchLimit = $limit + 1;
+        $stmt = $this->pdo->prepare(
+            "SELECT m.id, m.address_id, m.envelope_recipient, m.sender_address, m.sender_name,
+                    m.subject, m.otp_code, m.category, m.is_read, m.received_at,
+                    d.domain AS address_domain
+             FROM messages m
+             INNER JOIN mail_addresses a ON a.id = m.address_id
+             INNER JOIN mail_domains d ON d.id = a.domain_id
+             WHERE m.owner_id = :owner_id
+               AND m.is_spam = 0
+               AND m.id > :since_id
+             ORDER BY m.id ASC
+             LIMIT {$fetchLimit}"
+        );
+        $stmt->execute(['owner_id' => $ownerId, 'since_id' => $sinceMsgId]);
+        $rows = $stmt->fetchAll();
+
+        $hasMore = count($rows) > $limit;
+        if ($hasMore) {
+            $rows = array_slice($rows, 0, $limit);
+        }
+
+        $events = [];
+        $lastId = $sinceMsgId;
+        foreach ($rows as $row) {
+            $id = (int) $row['id'];
+            $lastId = $id;
+            $events[] = [
+                'eventId' => 'msg_' . $id,
+                'type' => 'message.received',
+                'messageId' => $id,
+                'addressId' => (int) $row['address_id'],
+                'domain' => (string) $row['address_domain'],
+                'envelopeRecipient' => (string) $row['envelope_recipient'],
+                'senderAddress' => (string) $row['sender_address'],
+                'senderName' => (string) $row['sender_name'],
+                'subject' => (string) $row['subject'],
+                'category' => (string) $row['category'],
+                'hasOtp' => $row['otp_code'] !== null,
+                'otpCode' => $row['otp_code'] !== null ? (string) $row['otp_code'] : null,
+                'isRead' => (int) $row['is_read'] === 1,
+                'receivedAtUtc' => $this->formatUtcMicro((string) $row['received_at']),
+                'webPath' => '/#mail?msg=' . $id,
+            ];
+        }
+
+        return [
+            'baseline' => false,
+            'resyncRequired' => false,
+            'cursorId' => $lastId,
+            'hasMore' => $hasMore,
+            'unreadCount' => $unreadCount,
+            'latestOtp' => $latestOtp,
+            'events' => $events,
+        ];
+    }
+
     private function escapeLike(string $value): string
     {
         return str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $value);
