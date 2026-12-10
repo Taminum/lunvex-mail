@@ -158,6 +158,8 @@ export function createInitialState() {
         allowRandomAddressGeneration: true,
         enabledTtlPresets: ['10m', '1h', '24h', '7d', 'never'],
         view: 'mail', // 'mail' | 'addresses' | 'settings' | 'admin'
+        settingsTab: 'appearance',
+        settingsMobileDrawerOpen: false,
         adminTab: 'overview',
         adminMobileDrawerOpen: false,
         adminData: {
@@ -321,6 +323,8 @@ export function resetPrivateSessionState(state) {
     state.filterDomains = [];
     state.limits = { globalQuotaBytes: 0, quotaBytes: 0, maxActiveAddresses: 0 };
     state.view = 'mail';
+    state.settingsTab = 'appearance';
+    state.settingsMobileDrawerOpen = false;
     state.adminTab = 'overview';
     state.adminMobileDrawerOpen = false;
     state.adminData = {

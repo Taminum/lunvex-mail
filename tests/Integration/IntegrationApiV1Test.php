@@ -385,6 +385,120 @@ final class IntegrationApiV1Test extends TestCase
         self::assertSame(401, $bobAfterRestore->statusCode);
     }
 
+    public function testRepeatedRevokeAndReconnectImmediateSyncAndAccountIsolation(): void
+    {
+        $ctx = $this->buildContext();
+        $ownerId = $ctx['auth']->createOrResetOwner('owner', 'OwnerPass#2026');
+        $corpDom = $ctx['domains']->createDomain($ownerId, ['domain' => 'corp.example.test', 'displayName' => 'Corp Domain'], '127.0.0.1');
+        $corpDomId = (int) $corpDom['id'];
+        $ctx['domains']->updateDomain($ownerId, $corpDomId, ['status' => 'active'], '127.0.0.1');
+
+        $alice = $ctx['users']->createUser($ownerId, [
+            'username' => 'alice_sync',
+            'password' => 'AliceSyncPass#26',
+            'role' => 'user',
+            'quotaBytes' => 10 * 1024 * 1024,
+            'domainIds' => [$this->primaryDomainId],
+        ], '127.0.0.1');
+        $aliceId = (int) $alice['id'];
+
+        $ownerCsrf = $ctx['auth']->loginSession($ownerId, 'owner', 'owner');
+        $aliceCsrf = $ctx['auth']->loginSession($aliceId, 'alice_sync', 'user');
+
+        // 5 consecutive revoke -> reconnect cycles must return valid domains, quota, and addresses on first request
+        $prevRefreshTokens = [];
+        for ($cycle = 1; $cycle <= 5; $cycle++) {
+            $verifier = bin2hex(random_bytes(32));
+            $challenge = hash('sha256', $verifier);
+            $start = $ctx['v1']->handle('POST', '/api/v1/auth/pair/start', [], [
+                'clientName' => 'Lunvex Mail Companion',
+                'browserFamily' => 'firefox',
+                'clientVersion' => '1.0.1',
+                'codeChallenge' => $challenge,
+                'scopes' => ApiScopes::COMPANION_SCOPES,
+            ], null, '10.0.0.20');
+            self::assertSame(201, $start->statusCode);
+            $flowToken = (string) $start->data['flowToken'];
+            $userCode = (string) $start->data['userCode'];
+
+            $approve = $ctx['web']->handle('POST', '/api/integrations/pair/approve', [], ['userCode' => $userCode], $aliceCsrf, '127.0.0.1');
+            self::assertSame(200, $approve->statusCode);
+
+            $poll = $ctx['v1']->handle('POST', '/api/v1/auth/pair/poll', [], [
+                'flowToken' => $flowToken,
+                'codeVerifier' => $verifier,
+            ], null, '10.0.0.20');
+            self::assertSame(200, $poll->statusCode);
+            $access = (string) $poll->data['accessToken'];
+            $refresh = (string) $poll->data['refreshToken'];
+            $deviceId = (int) $poll->data['device']['id'];
+
+            // Immediate workspace sync must match Alice's ACL & quota cleanly
+            $me = $ctx['v1']->handle('GET', '/api/v1/me', [], [], 'Bearer ' . $access, '10.0.0.20');
+            self::assertSame(200, $me->statusCode);
+            self::assertSame('alice_sync', $me->data['account']['username']);
+            self::assertSame(10 * 1024 * 1024, (int) $me->data['quotas']['storageQuotaBytes']);
+
+            $doms = $ctx['v1']->handle('GET', '/api/v1/domains', [], [], 'Bearer ' . $access, '10.0.0.20');
+            self::assertSame(200, $doms->statusCode);
+            $domNames = array_map(static fn (array $d): string => (string) $d['domain'], $doms->data['domains']);
+            self::assertSame(['example.test'], $domNames);
+            self::assertTrue($doms->data['canCreate']);
+
+            // Revoke device via website
+            $rev = $ctx['web']->handle('DELETE', '/api/integrations/devices/' . $deviceId, [], [], $aliceCsrf, '127.0.0.1');
+            self::assertSame(200, $rev->statusCode);
+
+            // Old access and refresh remain strictly rejected
+            $afterRev = $ctx['v1']->handle('GET', '/api/v1/me', [], [], 'Bearer ' . $access, '10.0.0.20');
+            self::assertSame(401, $afterRev->statusCode);
+            $oldRef = $ctx['v1']->handle('POST', '/api/v1/auth/refresh', [], ['refreshToken' => $refresh], null, '10.0.0.20');
+            self::assertSame(401, $oldRef->statusCode);
+            $prevRefreshTokens[] = $refresh;
+        }
+
+        foreach ($prevRefreshTokens as $staleRefresh) {
+            $res = $ctx['v1']->handle('POST', '/api/v1/auth/refresh', [], ['refreshToken' => $staleRefresh], null, '10.0.0.20');
+            self::assertSame(401, $res->statusCode);
+        }
+
+        // Switching to Owner grants access to both domains without leaking Alice's restrictions
+        $ownerCsrf = $ctx['auth']->loginSession($ownerId, 'owner', 'owner');
+        $vOwner = bin2hex(random_bytes(32));
+        $sOwner = $ctx['v1']->handle('POST', '/api/v1/auth/pair/start', [], [
+            'clientName' => 'Lunvex Mail Companion',
+            'browserFamily' => 'firefox',
+            'clientVersion' => '1.0.1',
+            'codeChallenge' => hash('sha256', $vOwner),
+            'scopes' => ApiScopes::COMPANION_SCOPES,
+        ], null, '10.0.0.21');
+        $approveOwner = $ctx['web']->handle('POST', '/api/integrations/pair/approve', [], ['userCode' => $sOwner->data['userCode']], $ownerCsrf, '127.0.0.1');
+        self::assertSame(200, $approveOwner->statusCode);
+        $pOwner = $ctx['v1']->handle('POST', '/api/v1/auth/pair/poll', [], [
+            'flowToken' => $sOwner->data['flowToken'],
+            'codeVerifier' => $vOwner,
+        ], null, '10.0.0.21');
+        self::assertSame(200, $pOwner->statusCode);
+        $ownerAccess = (string) $pOwner->data['accessToken'];
+
+        $ownerDoms = $ctx['v1']->handle('GET', '/api/v1/domains', [], [], 'Bearer ' . $ownerAccess, '10.0.0.21');
+        self::assertSame(200, $ownerDoms->statusCode);
+        $ownerDomNames = array_map(static fn (array $d): string => (string) $d['domain'], $ownerDoms->data['domains']);
+        sort($ownerDomNames);
+        self::assertSame(['corp.example.test', 'example.test'], $ownerDomNames);
+
+        // User security separation check: non-owner cannot hit admin revoke endpoints, and owner session revoke advances authEpoch
+        $aliceCsrf2 = $ctx['auth']->loginSession($aliceId, 'alice_sync', 'user');
+        $forbiddenUser = $ctx['web']->handle('POST', '/api/admin/users/' . $aliceId . '/revoke-sessions', [], ['password' => 'AliceSyncPass#26'], $aliceCsrf2, '127.0.0.1');
+        self::assertSame(403, $forbiddenUser->statusCode);
+
+        $ownerCsrf2 = $ctx['auth']->loginSession($ownerId, 'owner', 'owner');
+        $beforeEpoch = $ctx['auth']->getOwnerAuthEpoch($aliceId);
+        $revokeAliceSess = $ctx['web']->handle('POST', '/api/admin/users/' . $aliceId . '/revoke-sessions', [], ['password' => 'OwnerPass#2026'], $ownerCsrf2, '127.0.0.1');
+        self::assertSame(200, $revokeAliceSess->statusCode);
+        self::assertGreaterThan($beforeEpoch, $ctx['auth']->getOwnerAuthEpoch($aliceId));
+    }
+
     /**
      * @return array<string, mixed>
      */

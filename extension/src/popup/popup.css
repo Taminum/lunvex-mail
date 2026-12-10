@@ -48,14 +48,16 @@ html,
 body {
     margin: 0;
     padding: 0;
-    width: 384px;
-    min-height: 420px;
+    width: clamp(384px, 28.5rem, 460px);
+    max-width: 100vw;
+    height: auto;
+    min-height: 0;
     max-height: 600px;
     background: var(--bg);
     color: var(--text);
     font-family: var(--font-sans);
-    font-size: 13px;
-    line-height: 1.4;
+    font-size: 1rem;
+    line-height: 1.45;
     overflow-x: hidden;
 }
 
@@ -79,7 +81,8 @@ a:focus-visible {
 }
 
 .small {
-    font-size: 0.85em;
+    font-size: 0.88rem;
+    line-height: 1.4;
 }
 
 .muted {
@@ -89,7 +92,7 @@ a:focus-visible {
 .popup-shell {
     display: flex;
     flex-direction: column;
-    min-height: 420px;
+    min-height: 0;
 }
 
 .top-bar {
@@ -125,12 +128,13 @@ a:focus-visible {
     background: var(--raised);
     color: var(--text);
     border-radius: 6px;
-    padding: 5px 8px;
+    padding: 0.36rem 0.58rem;
     cursor: pointer;
     display: inline-flex;
     align-items: center;
-    gap: 4px;
-    font-size: 12px;
+    gap: 0.3rem;
+    font-size: 0.88rem;
+    flex-shrink: 0;
     text-decoration: none;
 }
 
@@ -145,12 +149,13 @@ a:focus-visible {
     color: var(--accent-ink);
     font-weight: 650;
     border-radius: 7px;
-    padding: 8px 12px;
+    padding: 0.56rem 0.85rem;
     cursor: pointer;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 6px;
+    gap: 0.4rem;
+    flex-shrink: 0;
 }
 
 .primary-btn:hover:not(:disabled) {
@@ -167,12 +172,13 @@ a:focus-visible {
     background: var(--surface);
     color: var(--text);
     border-radius: 7px;
-    padding: 7px 11px;
+    padding: 0.5rem 0.78rem;
     cursor: pointer;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 5px;
+    gap: 0.35rem;
+    flex-shrink: 0;
     text-decoration: none;
 }
 
@@ -186,36 +192,45 @@ a:focus-visible {
     background: rgba(237, 146, 146, 0.1);
     color: var(--danger);
     border-radius: 7px;
-    padding: 7px 11px;
+    padding: 0.5rem 0.78rem;
     cursor: pointer;
+    flex-shrink: 0;
 }
 
 .btn-sm {
-    padding: 4px 9px;
-    font-size: 12px;
+    padding: 0.32rem 0.65rem;
+    font-size: 0.88rem;
 }
 
 .section {
-    padding: 11px 12px;
+    padding: 0.78rem 0.88rem;
     border-bottom: 1px solid var(--edge);
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 0.58rem;
 }
 
 .section-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
+    gap: 0.55rem;
+    flex-wrap: wrap;
 }
 
 .section-title {
-    font-size: 11px;
+    font-size: 0.78rem;
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.05em;
     color: var(--muted);
+}
+
+.ext-actions-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.55rem;
+    align-items: center;
 }
 
 .notice {
@@ -254,12 +269,13 @@ a:focus-visible {
 .chip {
     display: inline-flex;
     align-items: center;
-    padding: 1px 6px;
+    padding: 0.12rem 0.42rem;
     border-radius: 5px;
-    font-size: 11px;
+    font-size: 0.8rem;
     border: 1px solid var(--edge);
     background: var(--surface);
     color: var(--text-soft);
+    flex-shrink: 0;
 }
 
 .chip.is-accent {
@@ -272,8 +288,9 @@ a:focus-visible {
 .input,
 .select {
     width: 100%;
-    min-height: 32px;
-    padding: 5px 8px;
+    min-width: 0;
+    min-height: 2.3rem;
+    padding: 0.35rem 0.58rem;
     border: 1px solid var(--edge);
     border-radius: 6px;
     background: var(--surface);
@@ -345,7 +362,7 @@ a:focus-visible {
 }
 
 .otp-code-text {
-    font-size: 16px;
+    font-size: 1.2rem;
     font-weight: 700;
     letter-spacing: 0.08em;
     color: var(--accent);
@@ -413,10 +430,10 @@ a:focus-visible {
 .seg-btn {
     border: 1px solid var(--edge);
     background: var(--surface);
-    padding: 5px 6px;
+    padding: 0.36rem 0.45rem;
     border-radius: 6px;
     cursor: pointer;
-    font-size: 12px;
+    font-size: 0.88rem;
 }
 
 .seg-btn.is-active {
@@ -435,22 +452,24 @@ a:focus-visible {
 
 .footer-bar {
     margin-top: auto;
-    padding: 8px 12px;
+    padding: 0.58rem 0.88rem;
     background: var(--surface);
     border-top: 1px solid var(--edge);
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
-    font-size: 11px;
+    gap: 0.55rem;
+    flex-wrap: wrap;
+    font-size: 0.84rem;
     color: var(--muted);
 }
 
 .toast-inline {
-    padding: 6px 10px;
-    margin: 6px 12px 0;
+    padding: 0.45rem 0.72rem;
+    margin: 0.42rem 0.88rem 0;
     border-radius: 6px;
     background: var(--raised);
     border: 1px solid var(--accent);
-    font-size: 12px;
+    font-size: 0.88rem;
+    overflow-wrap: anywhere;
 }

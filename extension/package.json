@@ -1,6 +1,6 @@
 {
   "name": "lunvex-mail-companion",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "Lunvex Mail Companion WebExtension for Firefox and Chromium",
   "type": "module",

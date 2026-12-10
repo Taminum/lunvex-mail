@@ -144,9 +144,19 @@ try {
 
     $NamedXpi = "lunvex-mail-companion-firefox-v$Version.xpi"
     $ReleaseXpiPath = Join-Path $ReleaseExtDir $NamedXpi
+    $PublicVersionedXpiPath = Join-Path $PublicExtDir $NamedXpi
     $PublicXpiPath = Join-Path $PublicExtDir "lunvex-mail-companion-firefox.xpi"
 
+    # Preserve signed v1.0.0 XPI for incremental Firefox update testing before writing v1.0.1 metadata
+    $V100ReleaseXpi = Join-Path $ReleaseExtDir "lunvex-mail-companion-firefox-v1.0.0.xpi"
+    $V100PublicXpi = Join-Path $PublicExtDir "lunvex-mail-companion-firefox-v1.0.0.xpi"
+    if (Test-Path -LiteralPath $V100ReleaseXpi) {
+        Copy-Item -Force -LiteralPath $V100ReleaseXpi -Destination $V100PublicXpi
+    }
+
+    # Publish signed XPI files BEFORE updating catalog.json and updates.json
     Copy-Item -Force -LiteralPath $SignedXpi.FullName -Destination $ReleaseXpiPath
+    Copy-Item -Force -LiteralPath $SignedXpi.FullName -Destination $PublicVersionedXpiPath
     Copy-Item -Force -LiteralPath $SignedXpi.FullName -Destination $PublicXpiPath
 
     $XpiSha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $ReleaseXpiPath).Hash.ToLowerInvariant()
@@ -155,28 +165,44 @@ try {
     Write-Host "[5/5] Updating public/downloads/extensions/catalog.json and updates.json..."
     $CatalogPath = Join-Path $PublicExtDir "catalog.json"
     $CatalogObj = Get-Content -Raw -Path $CatalogPath | ConvertFrom-Json
+    $CatalogObj.companionVersion = $Version
     $CatalogObj.releasedAtUtc = ([DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ"))
+    $CatalogObj.firefox.minBrowserVersion = "140.0"
     $CatalogObj.firefox.signingStatus = "signed"
-    $CatalogObj.firefox.downloadUrl = "/downloads/extensions/lunvex-mail-companion-firefox.xpi"
+    $CatalogObj.firefox.downloadUrl = "/downloads/extensions/$NamedXpi"
     $CatalogObj.firefox.updateManifestUrl = "/downloads/extensions/updates.json"
     $CatalogObj.firefox.sha256 = $XpiSha256
     [System.IO.File]::WriteAllText($CatalogPath, ($CatalogObj | ConvertTo-Json -Depth 10) + "`n", [System.Text.UTF8Encoding]::new($false))
 
+    $UpdatesEntries = @()
+    if (Test-Path -LiteralPath $V100PublicXpi) {
+        $V100Sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $V100PublicXpi).Hash.ToLowerInvariant()
+        $UpdatesEntries += [ordered]@{
+            version = "1.0.0"
+            update_link = "https://temp.lunvex.uk/downloads/extensions/lunvex-mail-companion-firefox-v1.0.0.xpi"
+            update_hash = "sha256:$V100Sha256"
+            applications = [ordered]@{
+                gecko = [ordered]@{
+                    strict_min_version = "128.0"
+                }
+            }
+        }
+    }
+    $UpdatesEntries += [ordered]@{
+        version = $Version
+        update_link = "https://temp.lunvex.uk/downloads/extensions/$NamedXpi"
+        update_hash = "sha256:$XpiSha256"
+        applications = [ordered]@{
+            gecko = [ordered]@{
+                strict_min_version = "140.0"
+            }
+        }
+    }
+
     $UpdatesObj = [ordered]@{
         addons = [ordered]@{
             "companion@lunvex.uk" = [ordered]@{
-                updates = @(
-                    [ordered]@{
-                        version = $Version
-                        update_link = "https://temp.lunvex.uk/downloads/extensions/lunvex-mail-companion-firefox.xpi"
-                        update_hash = "sha256:$XpiSha256"
-                        applications = [ordered]@{
-                            gecko = [ordered]@{
-                                strict_min_version = "128.0"
-                            }
-                        }
-                    }
-                )
+                updates = $UpdatesEntries
             }
         }
     }
@@ -185,7 +211,7 @@ try {
 
     Write-Host "FIREFOX_SIGNED_OK"
     Write-Host "Artifact: dist/extensions/$NamedXpi"
-    Write-Host "Public:   public/downloads/extensions/lunvex-mail-companion-firefox.xpi"
+    Write-Host "Public:   public/downloads/extensions/$NamedXpi"
     Write-Host "SHA-256:  $XpiSha256"
 } finally {
     [Environment]::SetEnvironmentVariable("WEB_EXT_API_KEY", $null, "Process")

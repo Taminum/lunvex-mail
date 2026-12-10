@@ -22,8 +22,27 @@ const MENU_IDS = Object.freeze({
 });
 
 let activeRefreshPromise = null;
+let activeRefreshEpoch = null;
 let activeEventPollPromise = null;
 let activePairPollPromise = null;
+
+const FATAL_AUTH_CODES = new Set([
+    'TOKEN_REVOKED',
+    'TOKEN_INVALID',
+    'REFRESH_REPLAY_DETECTED',
+    'AUTH_ACCOUNT_PAUSED',
+    'AUTH_REQUIRED',
+]);
+
+function classifyApiErrorCode(err) {
+    if (err instanceof ApiClientError) {
+        if (err.status === 403 || err.code === 'INSUFFICIENT_SCOPE') return 'INSUFFICIENT_SCOPE';
+        if (err.status === 429 || err.code === 'RATE_LIMITED') return 'RATE_LIMITED';
+        if (err.status >= 500) return 'SERVER_ERROR';
+        return err.code || 'GENERIC';
+    }
+    return 'NETWORK_ERROR';
+}
 
 async function ensureMenus() {
     if (!api?.contextMenus) return;
@@ -114,69 +133,147 @@ async function resolveSelectedActiveAddress() {
     return active[0] || null;
 }
 
-export async function refreshFullWorkspaceData({ forcePoll = false } = {}) {
-    if (activeRefreshPromise) return activeRefreshPromise;
-
-    activeRefreshPromise = (async () => {
-        const creds = await storage.getCredentials();
-        if (!creds?.accessToken) {
+export async function refreshFullWorkspaceData({ forcePoll = false, expectedEpoch = null } = {}) {
+    const creds = await storage.getCredentials();
+    if (!creds?.accessToken) {
+        if (expectedEpoch === null) {
             await clearBadge();
-            return { authenticated: false };
         }
+        return { authenticated: false };
+    }
 
-        const prefs = await storage.getPrefs();
-        const [me, domainsRes, collectionsRes, addressesRes] = await Promise.all([
-            client.getMe(),
-            client.getDomains(),
-            client.getCollections(),
-            client.getAddresses(''),
-        ]);
+    const runEpoch = Number(creds.sessionEpoch || 0);
+    if (expectedEpoch !== null && runEpoch !== Number(expectedEpoch)) {
+        return { authenticated: false, superseded: true };
+    }
 
-        const addresses = Array.isArray(addressesRes?.addresses) ? addressesRes.addresses : [];
-        let selectedAddrId = prefs.currentAddressId;
-        const activeAddrs = addresses.filter((a) => a.effectiveState === 'active');
-        if (selectedAddrId && !addresses.some((a) => Number(a.id) === Number(selectedAddrId))) {
-            selectedAddrId = activeAddrs[0]?.id ?? null;
-            await storage.updatePrefs({ currentAddressId: selectedAddrId });
-        } else if (!selectedAddrId && activeAddrs[0]) {
-            selectedAddrId = activeAddrs[0].id;
-            await storage.updatePrefs({ currentAddressId: selectedAddrId });
+    if (activeRefreshPromise && activeRefreshEpoch === runEpoch) {
+        return activeRefreshPromise;
+    }
+
+    const refreshTask = (async () => {
+        try {
+            const existingCache = await storage.getCache();
+            if (!existingCache) {
+                await storage.updateSync({ syncStatus: 'syncing', lastErrorCode: null }, runEpoch);
+            }
+
+            const prefs = await storage.getPrefs();
+            const [me, domainsRes, collectionsRes, addressesRes] = await Promise.all([
+                client.getMe(),
+                client.getDomains(),
+                client.getCollections(),
+                client.getAddresses(''),
+            ]);
+
+            if ((await storage.getSessionEpoch()) !== runEpoch) {
+                return { authenticated: false, superseded: true };
+            }
+
+            const addresses = Array.isArray(addressesRes?.addresses) ? addressesRes.addresses : [];
+            let selectedAddrId = prefs.currentAddressId;
+            const activeAddrs = addresses.filter((a) => a.effectiveState === 'active');
+            if (selectedAddrId && !addresses.some((a) => Number(a.id) === Number(selectedAddrId))) {
+                selectedAddrId = activeAddrs[0]?.id ?? null;
+                await storage.updatePrefs({ currentAddressId: selectedAddrId });
+            } else if (!selectedAddrId && activeAddrs[0]) {
+                selectedAddrId = activeAddrs[0].id;
+                await storage.updatePrefs({ currentAddressId: selectedAddrId });
+            }
+
+            const filterAddrId = prefs.filterCurrentOnly && selectedAddrId ? Number(selectedAddrId) : null;
+            const [msgRes, codesRes] = await Promise.all([
+                client.getMessages({ addressId: filterAddrId, limit: 15 }),
+                client.getCodes({ addressId: filterAddrId, limit: 8 }),
+            ]);
+
+            const nextCache = {
+                updatedAtMs: Date.now(),
+                me,
+                domains: Array.isArray(domainsRes?.domains) ? domainsRes.domains : [],
+                canCreate: Boolean(domainsRes?.canCreate),
+                collections: Array.isArray(collectionsRes?.collections) ? collectionsRes.collections : [],
+                virtualUncategorized: collectionsRes?.virtualUncategorized || null,
+                addresses,
+                messages: Array.isArray(msgRes?.messages) ? msgRes.messages : [],
+                unreadTotal: Number(msgRes?.unreadTotal || 0),
+                codes: Array.isArray(codesRes?.codes) ? codesRes.codes : [],
+            };
+
+            const cacheWritten = await storage.setCache(nextCache, runEpoch);
+            if (!cacheWritten) {
+                return { authenticated: false, superseded: true };
+            }
+
+            await storage.updateSync(
+                {
+                    syncStatus: 'ready',
+                    lastErrorCode: null,
+                    backoffStep: 0,
+                    nextAllowedPollAtMs: 0,
+                    unreadCount: nextCache.unreadTotal,
+                },
+                runEpoch
+            );
+            await updateBadge(nextCache.unreadTotal);
+
+            if (forcePoll) {
+                await pollIncrementalEvents({ suppressNotifications: true }).catch(() => {});
+            }
+
+            await ensurePollAlarm();
+            await notifyUiUpdated('state:updated');
+            return { authenticated: true, cache: nextCache };
+        } catch (err) {
+            const code = classifyApiErrorCode(err);
+            const curEpoch = await storage.getSessionEpoch();
+            if (curEpoch !== runEpoch || code === 'SESSION_SUPERSEDED') {
+                return { authenticated: false, superseded: true };
+            }
+            if (FATAL_AUTH_CODES.has(code)) {
+                await clearBadge();
+                if (api?.alarms) await api.alarms.clear(ALARM_POLL);
+            } else {
+                await storage.updateSync({ syncStatus: 'error', lastErrorCode: code }, runEpoch);
+            }
+            await notifyUiUpdated('state:updated');
+            throw err;
         }
-
-        const filterAddrId = prefs.filterCurrentOnly && selectedAddrId ? Number(selectedAddrId) : null;
-        const [msgRes, codesRes] = await Promise.all([
-            client.getMessages({ addressId: filterAddrId, limit: 15 }),
-            client.getCodes({ addressId: filterAddrId, limit: 8 }),
-        ]);
-
-        const nextCache = {
-            updatedAtMs: Date.now(),
-            me,
-            domains: Array.isArray(domainsRes?.domains) ? domainsRes.domains : [],
-            canCreate: Boolean(domainsRes?.canCreate),
-            collections: Array.isArray(collectionsRes?.collections) ? collectionsRes.collections : [],
-            virtualUncategorized: collectionsRes?.virtualUncategorized || null,
-            addresses,
-            messages: Array.isArray(msgRes?.messages) ? msgRes.messages : [],
-            unreadTotal: Number(msgRes?.unreadTotal || 0),
-            codes: Array.isArray(codesRes?.codes) ? codesRes.codes : [],
-        };
-        await storage.setCache(nextCache);
-        await updateBadge(nextCache.unreadTotal);
-
-        if (forcePoll) {
-            await pollIncrementalEvents({ suppressNotifications: true });
-        }
-
-        await ensurePollAlarm();
-        return { authenticated: true, cache: nextCache };
     })();
 
+    activeRefreshEpoch = runEpoch;
+    activeRefreshPromise = refreshTask;
+
     try {
-        return await activeRefreshPromise;
+        return await refreshTask;
     } finally {
-        activeRefreshPromise = null;
+        if (activeRefreshPromise === refreshTask) {
+            activeRefreshPromise = null;
+            activeRefreshEpoch = null;
+        }
     }
+}
+
+async function syncWorkspaceWithBoundedRetry(expectedEpoch) {
+    const transientCodes = new Set(['NETWORK_ERROR', 'SERVER_ERROR', 'RATE_LIMITED']);
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+        if ((await storage.getSessionEpoch()) !== Number(expectedEpoch)) {
+            return { authenticated: false, superseded: true };
+        }
+        try {
+            return await refreshFullWorkspaceData({ forcePoll: true, expectedEpoch });
+        } catch (err) {
+            const code = classifyApiErrorCode(err);
+            if (!transientCodes.has(code) || attempt >= 3) {
+                return { authenticated: true, ok: false, errorCode: code };
+            }
+            const waitMs = err instanceof ApiClientError && err.retryAfterSeconds > 0
+                ? Math.min(3000, err.retryAfterSeconds * 1000)
+                : 350 * attempt;
+            await new Promise((r) => setTimeout(r, waitMs));
+        }
+    }
+    return { authenticated: true, ok: false, errorCode: 'NETWORK_ERROR' };
 }
 
 export async function pollIncrementalEvents({ suppressNotifications = false } = {}) {
@@ -188,6 +285,7 @@ export async function pollIncrementalEvents({ suppressNotifications = false } = 
             await clearBadge();
             return;
         }
+        const runEpoch = Number(creds.sessionEpoch || 0);
 
         const sync = await storage.getSync();
         if (sync.nextAllowedPollAtMs && Date.now() < sync.nextAllowedPollAtMs && !suppressNotifications) {
@@ -196,6 +294,9 @@ export async function pollIncrementalEvents({ suppressNotifications = false } = 
 
         try {
             const res = await client.getEvents(sync.eventCursor || null);
+            if ((await storage.getSessionEpoch()) !== runEpoch) {
+                return;
+            }
             const seen = new Set(Array.isArray(sync.seenEventIds) ? sync.seenEventIds : []);
             const incomingEvents = Array.isArray(res?.events) ? res.events : [];
             const newEvents = [];
@@ -206,15 +307,18 @@ export async function pollIncrementalEvents({ suppressNotifications = false } = 
                 newEvents.push(evt);
             }
 
-            await storage.updateSync({
-                eventCursor: res.cursor || sync.eventCursor,
-                seenEventIds: [...seen],
-                backoffStep: 0,
-                nextAllowedPollAtMs: 0,
-                lastErrorCode: null,
-                lastPollAtMs: Date.now(),
-                unreadCount: Number(res.unreadCount || 0),
-            });
+            await storage.updateSync(
+                {
+                    eventCursor: res.cursor || sync.eventCursor,
+                    seenEventIds: [...seen],
+                    backoffStep: 0,
+                    nextAllowedPollAtMs: 0,
+                    lastErrorCode: null,
+                    lastPollAtMs: Date.now(),
+                    unreadCount: Number(res.unreadCount || 0),
+                },
+                runEpoch
+            );
             await updateBadge(res.unreadCount || 0);
 
             if (newEvents.length > 0 || res.resyncRequired) {
@@ -228,15 +332,16 @@ export async function pollIncrementalEvents({ suppressNotifications = false } = 
                     await safeNotify({ title, message, messageId: latest.messageId });
                 }
                 // Refresh popup cache in background if unread/messages changed
-                await refreshFullWorkspaceData({ forcePoll: false }).catch(() => {});
-                await notifyUiUpdated('state:updated');
+                await refreshFullWorkspaceData({ forcePoll: false, expectedEpoch: runEpoch }).catch(() => {});
             }
         } catch (err) {
-            const code = err instanceof ApiClientError ? err.code : 'NETWORK_ERROR';
-            if (['TOKEN_REVOKED', 'TOKEN_INVALID', 'REFRESH_REPLAY_DETECTED', 'AUTH_ACCOUNT_PAUSED'].includes(code)) {
+            const code = classifyApiErrorCode(err);
+            if ((await storage.getSessionEpoch()) !== runEpoch || code === 'SESSION_SUPERSEDED') {
+                return;
+            }
+            if (FATAL_AUTH_CODES.has(code)) {
                 await clearBadge();
                 if (api?.alarms) await api.alarms.clear(ALARM_POLL);
-                await storage.updateSync({ lastErrorCode: code });
                 await notifyUiUpdated('state:updated');
                 return;
             }
@@ -244,12 +349,15 @@ export async function pollIncrementalEvents({ suppressNotifications = false } = 
             const retryMs = err instanceof ApiClientError && err.retryAfterSeconds > 0
                 ? err.retryAfterSeconds * 1000
                 : Math.min(300000, 30000 * (2 ** (nextStep - 1)));
-            await storage.updateSync({
-                backoffStep: nextStep,
-                nextAllowedPollAtMs: Date.now() + retryMs,
-                lastErrorCode: code,
-                lastPollAtMs: Date.now(),
-            });
+            await storage.updateSync(
+                {
+                    backoffStep: nextStep,
+                    nextAllowedPollAtMs: Date.now() + retryMs,
+                    lastErrorCode: code,
+                    lastPollAtMs: Date.now(),
+                },
+                runEpoch
+            );
         }
     })();
 
@@ -271,32 +379,33 @@ async function checkPairingStep() {
         }
         if (pairing.expiresAtMs && Date.now() > pairing.expiresAtMs) {
             await storage.clearPairing();
-            await storage.updateSync({ lastErrorCode: 'PAIRING_EXPIRED' });
+            await storage.updateSync({ syncStatus: 'error', lastErrorCode: 'PAIRING_EXPIRED' });
             if (api?.alarms) await api.alarms.clear(ALARM_PAIR);
             await notifyUiUpdated('state:updated');
             return { status: 'expired' };
         }
 
+        let res;
         try {
-            const res = await client.pollPairing(pairing);
-            if (res.status === 'approved') {
-                if (api?.alarms) await api.alarms.clear(ALARM_PAIR);
-                await storage.updateSync({ eventCursor: null, seenEventIds: [], lastErrorCode: null });
-                await refreshFullWorkspaceData({ forcePoll: true });
-                await notifyUiUpdated('state:updated');
-            }
-            return res;
+            res = await client.pollPairing(pairing);
         } catch (err) {
-            const code = err instanceof ApiClientError ? err.code : 'NETWORK_ERROR';
+            const code = classifyApiErrorCode(err);
             if (['PAIRING_EXPIRED', 'PAIRING_DENIED', 'PAIRING_ALREADY_CONSUMED', 'AUTH_ACCOUNT_PAUSED', 'PAIRING_INVALID', 'PAIRING_VERIFIER_INVALID'].includes(code)) {
                 await storage.clearPairing();
-                await storage.updateSync({ lastErrorCode: code });
+                await storage.updateSync({ syncStatus: 'error', lastErrorCode: code });
                 if (api?.alarms) await api.alarms.clear(ALARM_PAIR);
                 await notifyUiUpdated('state:updated');
                 return { status: 'failed', errorCode: code };
             }
             return { status: 'pending', errorCode: code };
         }
+
+        if (res?.status === 'approved' && res.creds) {
+            if (api?.alarms) await api.alarms.clear(ALARM_PAIR);
+            await notifyUiUpdated('state:updated');
+            await syncWorkspaceWithBoundedRetry(res.creds.sessionEpoch);
+        }
+        return res;
     })();
 
     try {
@@ -427,26 +536,27 @@ async function handleContextFill(info, tab, { generateNew = false, copyOnly = fa
 async function handleActionMessage(msg) {
     switch (msg.type) {
         case 'popup:getState': {
-            const [creds, pairing, prefs, sync, cache] = await Promise.all([
+            const pairing = await storage.getPairing();
+            if (pairing) {
+                await checkPairingStep().catch(() => {});
+            }
+            const [freshCreds, freshPairing, prefs, freshSync, freshCache] = await Promise.all([
                 storage.getCredentials(),
                 storage.getPairing(),
                 storage.getPrefs(),
                 storage.getSync(),
                 storage.getCache(),
             ]);
-            if (pairing) {
-                await checkPairingStep().catch(() => {});
+            if (freshCreds?.accessToken && !freshCache && freshSync?.syncStatus !== 'error') {
+                refreshFullWorkspaceData({
+                    forcePoll: false,
+                    expectedEpoch: freshCreds.sessionEpoch ?? null,
+                }).catch(() => {});
             }
-            const [freshCreds, freshPairing, freshSync, freshCache] = await Promise.all([
-                storage.getCredentials(),
-                storage.getPairing(),
-                storage.getSync(),
-                storage.getCache(),
-            ]);
             return {
                 ok: true,
                 config: EXT_CONFIG,
-                creds: freshCreds ? { username: freshCreds.username, role: freshCreds.role, deviceId: freshCreds.deviceId } : null,
+                creds: freshCreds ? { username: freshCreds.username, role: freshCreds.role, deviceId: freshCreds.deviceId, sessionEpoch: freshCreds.sessionEpoch } : null,
                 pairing: freshPairing ? { userCode: freshPairing.userCode, verificationHash: freshPairing.verificationHash, expiresAtMs: freshPairing.expiresAtMs } : null,
                 prefs,
                 sync: freshSync,
@@ -455,7 +565,12 @@ async function handleActionMessage(msg) {
         }
 
         case 'popup:pairStart': {
-            await storage.updateSync({ lastErrorCode: null });
+            if (api?.alarms) {
+                await api.alarms.clear(ALARM_POLL);
+                await api.alarms.clear(ALARM_PAIR);
+            }
+            await clearBadge();
+            await storage.clearPrivateSession({ errorCode: null });
             const pairing = await client.startPairing();
             if (api?.tabs?.create) {
                 await api.tabs.create({ url: `${EXT_CONFIG.origin}/${pairing.verificationHash}` });
@@ -512,10 +627,12 @@ async function handleActionMessage(msg) {
         case 'popup:refresh': {
             try {
                 const res = await refreshFullWorkspaceData({ forcePoll: true });
+                if (res && res.superseded) {
+                    return { ok: false, errorCode: 'SESSION_SUPERSEDED', message: 'Session changed' };
+                }
                 return { ok: true, ...res };
             } catch (err) {
-                const code = err instanceof ApiClientError ? err.code : 'NETWORK_ERROR';
-                await storage.updateSync({ lastErrorCode: code });
+                const code = classifyApiErrorCode(err);
                 return { ok: false, errorCode: code, message: err.message };
             }
         }

@@ -51,6 +51,7 @@ import {
     scopeIsAll,
     scopeIsCollection,
     scopeIsUncategorized,
+    SETTINGS_TABS,
 } from '/assets/js/ui.js';
 
 const POLL_INTERVAL_MS = 6000;
@@ -386,9 +387,14 @@ function applyWorkspaceViewUi() {
     const sidebar = document.getElementById('addressSidebar');
     const header = document.querySelector('.top');
     const footer = document.getElementById('appFooter');
+    const toggleSidebarBtn = document.getElementById('toggleSidebar');
 
     if (navAdminBtn) navAdminBtn.hidden = state.role !== 'owner';
-    if (shell) shell.classList.toggle('is-admin-view', view === 'admin');
+    if (toggleSidebarBtn) toggleSidebarBtn.hidden = view === 'settings';
+    if (shell) {
+        shell.classList.toggle('is-admin-view', view === 'admin');
+        shell.classList.toggle('is-settings-view', view === 'settings');
+    }
 
     document.getElementById('navMail')?.classList.toggle('active', view === 'mail');
     document.getElementById('navAddresses')?.classList.toggle('active', view === 'addresses');
@@ -424,14 +430,25 @@ function applyWorkspaceViewUi() {
                 }
             }
         }
+    } else if (view === 'settings') {
+        if (sidebar) sidebar.inert = true;
+        if (mainArea) mainArea.inert = true;
+        if (header) header.inert = false;
+        if (footer) footer.inert = false;
+        renderSettingsView(setSec, state);
     } else {
         applySidebarLayoutUi();
         if (view === 'addresses') {
             renderAddressesView(addrSec, state);
-        } else if (view === 'settings') {
-            renderSettingsView(setSec, state);
         }
     }
+}
+
+function parseSettingsTabFromHash(hash) {
+    if (!hash || !hash.startsWith('#settings')) return null;
+    const seg = hash.replace(/^#settings\/?/, '').split('/')[0] || '';
+    if (SETTINGS_TABS.some((x) => x.id === seg)) return seg;
+    return 'appearance';
 }
 
 async function setView(nextView, { tab = null, updateHash = true } = {}) {
@@ -448,6 +465,7 @@ async function setView(nextView, { tab = null, updateHash = true } = {}) {
 
     if (normalized === 'admin') {
         mobileDrawerOpen = false;
+        state.settingsMobileDrawerOpen = false;
         state.adminMobileDrawerOpen = false;
         if (tab && ADMIN_TABS.some((x) => x.id === tab)) {
             state.adminTab = tab;
@@ -461,24 +479,46 @@ async function setView(nextView, { tab = null, updateHash = true } = {}) {
         return;
     }
 
-    if (updateHash && window.location.hash.startsWith('#admin')) {
-        history.replaceState(null, '', window.location.pathname + window.location.search);
+    if (normalized === 'settings') {
+        mobileDrawerOpen = false;
+        state.adminMobileDrawerOpen = false;
+        if (tab && SETTINGS_TABS.some((x) => x.id === tab)) {
+            state.settingsTab = tab;
+        } else if (!SETTINGS_TABS.some((x) => x.id === state.settingsTab)) {
+            state.settingsTab = 'appearance';
+        }
+        if (updateHash) {
+            const desiredHash = `#settings/${state.settingsTab}`;
+            if (window.location.hash !== desiredHash) window.location.hash = desiredHash;
+        }
+        applyWorkspaceViewUi();
+        await loadIntegrationsData();
+        return;
+    }
+
+    if (updateHash && (window.location.hash.startsWith('#admin') || window.location.hash.startsWith('#settings') || window.location.hash.startsWith('#pair'))) {
+        const targetHash = normalized === 'addresses' ? '#addresses' : '#mail';
+        if (window.location.hash !== targetHash) window.location.hash = targetHash;
+    } else if (updateHash && normalized === 'addresses' && window.location.hash !== '#addresses') {
+        window.location.hash = '#addresses';
+    } else if (updateHash && normalized === 'mail' && window.location.hash === '#addresses') {
+        window.location.hash = '#mail';
     }
     applyWorkspaceViewUi();
-    if (normalized === 'settings') {
-        await loadIntegrationsData();
-    }
 }
+
+let integrationsLoadSeq = 0;
 
 async function loadIntegrationsData() {
     if (!state.authenticated) return;
+    const seq = ++integrationsLoadSeq;
     try {
         const [catalog, devRes, patRes] = await Promise.all([
             api.getExtensionCatalog(),
             api.listDevices(),
             api.listApiTokens(),
         ]);
-        if (!state.authenticated) return;
+        if (!state.authenticated || seq !== integrationsLoadSeq) return;
         state.integrations = {
             ...state.integrations,
             loaded: true,
@@ -680,7 +720,7 @@ function showLoginScreen(errorText = '') {
         if (typeof dlg.close === 'function') dlg.close('');
     });
     hideToast();
-    if (window.location.hash.startsWith('#admin')) {
+    if (window.location.hash.startsWith('#admin') || window.location.hash.startsWith('#settings') || window.location.hash === '#addresses' || window.location.hash === '#mail') {
         history.replaceState(null, '', window.location.pathname + window.location.search);
     }
     resetPrivateSessionState(state);
@@ -748,7 +788,11 @@ async function enterAuthenticatedWorkspace() {
             await refreshAll({ isPoll: false });
         }
     } else if (hash.startsWith('#settings')) {
-        await setView('settings', { updateHash: false });
+        const sTab = parseSettingsTabFromHash(hash) || 'appearance';
+        await setView('settings', { tab: sTab, updateHash: false });
+        await refreshAll({ isPoll: true });
+    } else if (hash === '#addresses') {
+        await setView('addresses', { updateHash: false });
         await refreshAll({ isPoll: true });
     } else {
         await setView('mail', { updateHash: false });
@@ -759,7 +803,7 @@ async function enterAuthenticatedWorkspace() {
         }
     }
     if (pairCode !== null) {
-        await setView('settings', { updateHash: false });
+        await setView('settings', { tab: 'devices', updateHash: false });
         await openPairConsentModal(pairCode);
     }
     startPolling();
@@ -1536,7 +1580,10 @@ function renderCommands() {
 
 async function updateOwnerSetting(patch) {
     if (patch.theme) applyTheme(patch.theme);
-    if (patch.locale) applyLocale(patch.locale);
+    if (patch.locale) {
+        hideToast();
+        applyLocale(patch.locale);
+    }
     if (patch.uiScale || patch.fontSize || patch.density) {
         applyTypographyAndDensity(
             patch.uiScale || patch.fontSize || state.settings.uiScale || state.settings.fontSize,
@@ -2459,6 +2506,23 @@ document.addEventListener('click', async (e) => {
         await setView('mail');
         return;
     }
+    if (target.closest('#settingsMobileNavBtn')) {
+        state.settingsMobileDrawerOpen = !state.settingsMobileDrawerOpen;
+        applyWorkspaceViewUi();
+        return;
+    }
+    if (target.closest('#settingsCloseNavBtn') || target.closest('#settingsSideShade')) {
+        state.settingsMobileDrawerOpen = false;
+        applyWorkspaceViewUi();
+        document.getElementById('settingsMobileNavBtn')?.focus();
+        return;
+    }
+    const settingsTabBtn = target.closest('[data-settings-tab]');
+    if (settingsTabBtn) {
+        state.settingsMobileDrawerOpen = false;
+        await setView('settings', { tab: settingsTabBtn.dataset.settingsTab });
+        return;
+    }
     if (target.closest('#settingsOpenAdminBtn')) {
         await setView('admin', { tab: 'overview' });
         return;
@@ -2541,7 +2605,7 @@ document.addEventListener('click', async (e) => {
             await api.approvePairing(code);
             closeDialogModal('pairConsentDialog');
             if (window.location.hash.startsWith('#pair')) {
-                history.replaceState(null, '', window.location.pathname + window.location.search + '#settings');
+                history.replaceState(null, '', window.location.pathname + window.location.search + '#settings/devices');
             }
             showToast(t('settings.pairApprovedToast'));
             await loadIntegrationsData();
@@ -2559,7 +2623,7 @@ document.addEventListener('click', async (e) => {
             await api.denyPairing(code);
             closeDialogModal('pairConsentDialog');
             if (window.location.hash.startsWith('#pair')) {
-                history.replaceState(null, '', window.location.pathname + window.location.search + '#settings');
+                history.replaceState(null, '', window.location.pathname + window.location.search + '#settings/devices');
             }
             showToast(t('settings.pairDeniedToast'));
         } catch (err) {
@@ -3231,7 +3295,7 @@ window.addEventListener('hashchange', async () => {
     const h = window.location.hash || '';
     const pairCode = parsePairCodeFromHash(h);
     if (pairCode !== null) {
-        await setView('settings', { updateHash: false });
+        await setView('settings', { tab: 'devices', updateHash: false });
         await openPairConsentModal(pairCode);
         return;
     }
@@ -3243,7 +3307,12 @@ window.addEventListener('hashchange', async () => {
         return;
     }
     if (h.startsWith('#settings')) {
-        await setView('settings', { updateHash: false });
+        const sTab = parseSettingsTabFromHash(h) || 'appearance';
+        await setView('settings', { tab: sTab, updateHash: false });
+        return;
+    }
+    if (h === '#addresses') {
+        await setView('addresses', { updateHash: false });
         return;
     }
     if (h.startsWith('#admin')) {
@@ -3258,7 +3327,7 @@ window.addEventListener('hashchange', async () => {
             tab: ADMIN_TABS.some((x) => x.id === seg) ? seg : 'overview',
             updateHash: false,
         });
-    } else if (state.view === 'admin') {
+    } else if (state.view === 'admin' || state.view === 'settings' || state.view === 'addresses') {
         await setView('mail', { updateHash: false });
     }
 });
@@ -3306,6 +3375,13 @@ document.addEventListener('keydown', (e) => {
             state.adminMobileDrawerOpen = false;
             applyWorkspaceViewUi();
             document.getElementById('adminMobileNavBtn')?.focus();
+            e.preventDefault();
+            return;
+        }
+        if (state.view === 'settings' && state.settingsMobileDrawerOpen) {
+            state.settingsMobileDrawerOpen = false;
+            applyWorkspaceViewUi();
+            document.getElementById('settingsMobileNavBtn')?.focus();
             e.preventDefault();
             return;
         }
@@ -3625,7 +3701,6 @@ async function openUserSecurityModal(userId) {
     state.integrations.userSecurityIntegrations = integrations;
     bodyEl.innerHTML = renderUserSecurityModalHtml(user, integrations);
     showDialogModal('userSecurityDialog');
-    document.getElementById('userResetPwInput')?.focus();
 }
 
 function openDomainFormModal(domainId = null) {
@@ -3673,14 +3748,19 @@ async function openDomainDepsModal(domainId) {
 }
 
 document.addEventListener('blur', (e) => {
-    if (e.target instanceof HTMLElement && e.target.dataset?.error) {
-        syncFieldAriaValidity(e.target, true);
+    const target = e.target;
+    if (target instanceof HTMLElement && target.dataset?.error) {
+        const hasValue = 'value' in target && String(target.value || '') !== '';
+        if (target.dataset.interacted || hasValue) {
+            syncFieldAriaValidity(target, true);
+        }
     }
 }, true);
 
 document.addEventListener('input', (e) => {
     const target = e.target;
-    if (target instanceof HTMLElement && target.dataset?.error && target.dataset?.interacted) {
+    if (target instanceof HTMLElement && target.dataset?.error) {
+        target.dataset.interacted = '1';
         syncFieldAriaValidity(target, true);
     }
     if (!state.authenticated || state.role !== 'owner') return;
@@ -3752,40 +3832,6 @@ document.addEventListener('click', async (e) => {
             await loadAdminData();
         } catch (err) {
             showToast(translateApiError(err));
-        }
-        return;
-    }
-    if (target.closest('#userSecurityRevokeBtn')) {
-        const btn = target.closest('#userSecurityRevokeBtn');
-        const uid = Number(btn.dataset.userId);
-        const ownerPw = document.getElementById('userSecurityOwnerPw')?.value || '';
-        showInlineModalError('userSecurityError', '');
-        try {
-            await api.adminRevokeUserSessions(uid, ownerPw);
-            closeDialogModal('userSecurityDialog');
-            showToast(t('admin.users.sessionsRevokedToast'));
-            await loadAdminData();
-        } catch (err) {
-            showInlineModalError('userSecurityError', translateApiError(err));
-        }
-        return;
-    }
-    if (target.closest('#userSecurityRevokeIntegrationsBtn')) {
-        const btn = target.closest('#userSecurityRevokeIntegrationsBtn');
-        const uid = Number(btn.dataset.userId);
-        const ownerPw = document.getElementById('userSecurityOwnerPw')?.value || '';
-        showInlineModalError('userSecurityError', '');
-        try {
-            const res = await api.adminRevokeUserIntegrations(uid, ownerPw);
-            const rev = res?.revoked || {};
-            closeDialogModal('userSecurityDialog');
-            showToast(t('admin.users.integrationsRevokedToast', {
-                devices: Number(rev.devicesRevoked || 0),
-                tokens: Number(rev.tokensRevoked || 0),
-            }));
-            await loadAdminData();
-        } catch (err) {
-            showInlineModalError('userSecurityError', translateApiError(err));
         }
         return;
     }
@@ -3899,6 +3945,18 @@ document.addEventListener('click', async (e) => {
     }
 });
 
+async function syncUserSecuritySummary(uid) {
+    const refreshedInteg = await api.adminGetUserIntegrations(uid).catch(() => ({ activeDevicesCount: 0, activeTokensCount: 0 }));
+    state.integrations.userSecurityIntegrations = refreshedInteg;
+    const summaryEl = document.getElementById('userSecurityIntegrationsSummary');
+    if (summaryEl) {
+        summaryEl.textContent = t('admin.users.integrationsSummary', {
+            devices: Number(refreshedInteg?.activeDevicesCount ?? 0),
+            tokens: Number(refreshedInteg?.activeTokensCount ?? 0),
+        });
+    }
+}
+
 document.addEventListener('submit', async (e) => {
     if (!state.authenticated || state.role !== 'owner') return;
     const form = e.target;
@@ -3954,18 +4012,66 @@ document.addEventListener('submit', async (e) => {
 
     if (form.id === 'userResetPwForm') {
         e.preventDefault();
-        showInlineModalError('userSecurityError', '');
+        showInlineModalError('userResetPwFormError', '');
         if (!validateFormControlsAfterSubmit(form)) return;
         const uid = Number(form.dataset.userId);
         const newPassword = document.getElementById('userResetPwInput')?.value || '';
-        const ownerPassword = document.getElementById('userSecurityOwnerPw')?.value || '';
+        const ownerPassword = document.getElementById('userResetPwOwnerPw')?.value || '';
         try {
             await api.adminResetUserPassword(uid, { newPassword, password: ownerPassword });
             closeDialogModal('userSecurityDialog');
             showToast(t('admin.users.pwResetToast'));
             await loadAdminData();
         } catch (err) {
-            showInlineModalError('userSecurityError', translateApiError(err));
+            showInlineModalError('userResetPwFormError', translateApiError(err));
+        }
+        return;
+    }
+
+    if (form.id === 'userRevokeSessionsForm') {
+        e.preventDefault();
+        showInlineModalError('userRevokeSessionsError', '');
+        const uid = Number(form.dataset.userId);
+        const ownerPw = document.getElementById('userRevokeSessionsOwnerPw')?.value || '';
+        const submitBtn = document.getElementById('userSecurityRevokeBtn');
+        if (submitBtn) submitBtn.disabled = true;
+        try {
+            await api.adminRevokeUserSessions(uid, ownerPw);
+            await syncUserSecuritySummary(uid);
+            const pwField = document.getElementById('userRevokeSessionsOwnerPw');
+            if (pwField) pwField.value = '';
+            showToast(t('admin.users.sessionsRevokedToast'));
+            await loadAdminData();
+        } catch (err) {
+            showInlineModalError('userRevokeSessionsError', translateApiError(err));
+        } finally {
+            if (submitBtn) submitBtn.disabled = false;
+        }
+        return;
+    }
+
+    if (form.id === 'userRevokeIntegrationsForm') {
+        e.preventDefault();
+        showInlineModalError('userRevokeIntegrationsError', '');
+        const uid = Number(form.dataset.userId);
+        const ownerPw = document.getElementById('userRevokeIntegrationsOwnerPw')?.value || '';
+        const submitBtn = document.getElementById('userSecurityRevokeIntegrationsBtn');
+        if (submitBtn) submitBtn.disabled = true;
+        try {
+            const res = await api.adminRevokeUserIntegrations(uid, ownerPw);
+            const rev = res?.revoked || {};
+            await syncUserSecuritySummary(uid);
+            const pwField = document.getElementById('userRevokeIntegrationsOwnerPw');
+            if (pwField) pwField.value = '';
+            showToast(t('admin.users.integrationsRevokedToast', {
+                devices: Number(rev.devicesRevoked || 0),
+                tokens: Number(rev.tokensRevoked || 0),
+            }));
+            await loadAdminData();
+        } catch (err) {
+            showInlineModalError('userRevokeIntegrationsError', translateApiError(err));
+        } finally {
+            if (submitBtn) submitBtn.disabled = false;
         }
         return;
     }

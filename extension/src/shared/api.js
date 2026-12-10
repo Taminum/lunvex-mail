@@ -117,24 +117,28 @@ export class LunvexApiClient {
                 role: res.device?.role || 'user',
                 scopes: Array.isArray(res.scopes) ? res.scopes : [],
             };
-            await this.storage.setCredentials(creds);
+            const savedCreds = await this.storage.setCredentials(creds);
             await this.storage.clearPairing();
-            return { status: 'approved', creds };
+            return { status: 'approved', creds: savedCreds };
         }
         return { status: res.status || 'pending' };
     }
 
     /**
-     * Serializes refresh calls across concurrent callers to guarantee single-use rotation safety.
+     * Serializes refresh calls across concurrent callers to guarantee single-use rotation safety
+     * and session-epoch isolation across revoke/reconnect cycles.
      */
-    async refreshTokenSerialized(expectedRefreshToken = null) {
-        if (this.activeRefreshPromise) {
+    async refreshTokenSerialized(expectedRefreshToken = null, expectedEpoch = null) {
+        if (this.activeRefreshPromise && (expectedEpoch === null || this.activeRefreshEpoch === expectedEpoch)) {
             return this.activeRefreshPromise;
         }
-        this.activeRefreshPromise = (async () => {
+        const refreshTask = (async () => {
             const creds = await this.storage.getCredentials();
             if (!creds?.refreshToken) {
                 throw new ApiClientError('AUTH_REQUIRED', 'Extension is not connected.', 401);
+            }
+            if (expectedEpoch !== null && creds.sessionEpoch !== expectedEpoch) {
+                throw new ApiClientError('SESSION_SUPERSEDED', 'Active session changed.', 401);
             }
             if (expectedRefreshToken && creds.refreshToken !== expectedRefreshToken) {
                 return creds;
@@ -152,23 +156,35 @@ export class LunvexApiClient {
                     absoluteExpiresAtMs: res.absoluteExpiresAtUtc ? Date.parse(res.absoluteExpiresAtUtc) : creds.absoluteExpiresAtMs,
                     scopes: Array.isArray(res.scopes) ? res.scopes : creds.scopes,
                 };
-                await this.storage.setCredentials(next);
-                return next;
+                const saved = await this.storage.updateRefreshedCredentials(next, creds.sessionEpoch ?? null);
+                if (!saved) {
+                    throw new ApiClientError('SESSION_SUPERSEDED', 'Session changed during token refresh.', 401);
+                }
+                return saved;
             } catch (err) {
                 if (
                     err instanceof ApiClientError &&
                     ['TOKEN_INVALID', 'TOKEN_REVOKED', 'TOKEN_EXPIRED', 'REFRESH_REPLAY_DETECTED', 'AUTH_ACCOUNT_PAUSED'].includes(err.code)
                 ) {
-                    await this.storage.clearPrivateSession();
+                    await this.storage.clearPrivateSession({
+                        expectedEpoch: creds.sessionEpoch ?? null,
+                        errorCode: err.code,
+                    });
                 }
                 throw err;
             }
         })();
 
+        this.activeRefreshEpoch = expectedEpoch;
+        this.activeRefreshPromise = refreshTask;
+
         try {
-            return await this.activeRefreshPromise;
+            return await refreshTask;
         } finally {
-            this.activeRefreshPromise = null;
+            if (this.activeRefreshPromise === refreshTask) {
+                this.activeRefreshPromise = null;
+                this.activeRefreshEpoch = null;
+            }
         }
     }
 
@@ -177,10 +193,11 @@ export class LunvexApiClient {
         if (!creds?.accessToken) {
             throw new ApiClientError('AUTH_REQUIRED', 'Extension is not connected.', 401);
         }
+        const reqEpoch = creds.sessionEpoch ?? null;
 
         // Proactively refresh within 30s of access token expiration
         if (creds.accessExpiresAtMs && Date.now() >= creds.accessExpiresAtMs - 30000) {
-            creds = await this.refreshTokenSerialized(creds.refreshToken);
+            creds = await this.refreshTokenSerialized(creds.refreshToken, reqEpoch);
         }
 
         try {
@@ -191,7 +208,7 @@ export class LunvexApiClient {
             });
         } catch (err) {
             if (err instanceof ApiClientError && err.status === 401 && err.code === 'TOKEN_EXPIRED') {
-                const refreshed = await this.refreshTokenSerialized(creds.refreshToken);
+                const refreshed = await this.refreshTokenSerialized(creds.refreshToken, reqEpoch);
                 return await this.rawRequest(method, path, {
                     body,
                     bearer: refreshed.accessToken,
@@ -199,7 +216,10 @@ export class LunvexApiClient {
                 });
             }
             if (err instanceof ApiClientError && ['TOKEN_REVOKED', 'TOKEN_INVALID', 'REFRESH_REPLAY_DETECTED', 'AUTH_ACCOUNT_PAUSED'].includes(err.code)) {
-                await this.storage.clearPrivateSession();
+                await this.storage.clearPrivateSession({
+                    expectedEpoch: reqEpoch,
+                    errorCode: err.code,
+                });
             }
             throw err;
         }
@@ -249,10 +269,12 @@ export class LunvexApiClient {
     }
 
     async revokeSelf() {
+        const cur = await this.storage.getCredentials();
+        const epoch = cur?.sessionEpoch ?? null;
         try {
             await this.authorizedRequest('POST', '/api/v1/devices/revoke-self', { body: {} });
         } finally {
-            await this.storage.clearPrivateSession();
+            await this.storage.clearPrivateSession({ expectedEpoch: epoch, errorCode: null });
         }
     }
 }

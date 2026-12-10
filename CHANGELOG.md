@@ -7,7 +7,27 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ## [Unreleased]
 
-- **`v1.4.0-rc.1` (`Browser Integration`)** ready on `feat/v1.4.0-browser-integration` pending production VPS and release-browser acceptance prior to merging `main` as `v1.4.0`.
+- **`v1.4.0-rc.2` (`Browser Integration — Final Polish & Firefox Acceptance`)** ready on `feat/v1.4.0-browser-integration` pending live HTTPS VPS deployment, native Firefox direct `.xpi` prompt verification, and `v1.0.0 -> v1.0.1` auto-update acceptance prior to merging `main` as `v1.4.0`.
+
+## [1.4.0-rc.2] - 2026-12-10
+
+### Changed & Fixed (`v1.4.0-rc.2`)
+- **Independent `#settings/<tab>` Two-Zone Workspace (`public/assets/js/{ui,app,state}.js`, `public/assets/css/app.css`, `public/assets/i18n/{en,ru}.js`):**
+  - Moved `#settingsSection` alongside `#admin-workspace` inside `.shell.is-settings-view` so the left mail sidebar is hidden inside Settings while Mail state (`selectedScope`, `selectedMessageId`, reader pane) remains intact upon `#settingsBackBtn` return.
+  - Split Settings into 6 dedicated sidebar tabs (`#settings/appearance`, `#settings/mail`, `#settings/account`, `#settings/extensions`, `#settings/devices`, `#settings/tokens`) with full-width panel layout (removing grid card height stretching), hash Back/Forward support, `< 960px` / `<= 1280px` at `150%` scale mobile drawer with `Escape` focus return, monotonic `integrationsLoadSeq` async race guard, and automatic `hideToast()` on UI language change.
+- **Direct Firefox Add-on Installation (`public/assets/js/ui.js`, `public/downloads/extensions/*`):**
+  - Removed the `download` attribute from `#extFirefoxInstallBtn` (`href="/downloads/extensions/lunvex-mail-companion-firefox-v1.0.1.xpi"`) so HTTPS Firefox initiates its native add-on installation flow (`application/x-xpinstall`, no `Content-Disposition: attachment`), moved checksum/SHA-256 copy/min-browser/changelog details into collapsible `<details class="ext-details">`, and retained `#extFirefoxDownloadBtn` (`download`) for manual `about:addons` installation.
+- **Companion `v1.0.1` Immediate Reconnect Sync, Epoch Isolation & Popup Polish (`extension/`):**
+  - Added monotonic `lunvex_session_epoch` tracking, serialized `lunvex_storage` mutations, synchronous single-flight `activeRefreshPromise` lock, explicit `syncStatus` (`idle` / `syncing` / `ready` / `error`) states, clean cache clear on `pairStart`, separate pairing vs. initial-sync error handling with bounded 3-attempt transient sync retries after pairing, and `renderSyncing()` / `renderSyncError()` UI so revoked -> reconnected or cross-account sessions (`Owner` <-> `User`) never display stale empty-domain banners or previous-account domains.
+  - Made popup height adaptive (removed fixed `min-height`), switched popup typography to `rem` (`13.5px` base scaled cleanly across `90%`–`150%`), cleared popup toast banners on EN/RU switch, bumped Companion to **`v1.0.1`** with `gecko.strict_min_version: "140.0"` and `gecko_android.strict_min_version: "142.0"` (`0` `web-ext lint` warnings), signed `lunvex-mail-companion-firefox-v1.0.1.xpi` via AMO Unlisted (`42375` B, SHA-256 `266383263b699973da5b662eff417f9c52af69ccf0d00257e1500cdbd698116e`), preserved `lunvex-mail-companion-firefox-v1.0.0.xpi` (`40015` B, SHA-256 `a6d7695f604c46f34ac68a7b4cc2d65f48bcb9767997ff2bfff3b593556943a7`), and emitted dual-entry `updates.json` (`1.0.0` + `1.0.1`).
+- **Independent Admin User Security Forms & Scope Readability (`public/assets/js/{admin-domains-users,ui,app}.js`, `en.js`/`ru.js`):**
+  - Split **Set new password**, **Revoke active sessions**, and **Revoke devices & tokens** inside `userSecurityDialog` into 3 independent `<form>` sections with clean `Owner password` / `Пароль владельца` labels, stopped false `blur` validation on untouched password inputs, and refreshed `#userSecurityIntegrationsSummary` counters immediately after HTTP `200`.
+  - Added `scopeDescription()` mapping in EN/RU (`989` keys each) across pairing consent, Connected devices, and PAT lists.
+- **Version Alignment & Backend Test Coverage:**
+  - Bumped `AppVersion::VERSION` to `'1.4.0-rc.2'`, `public/sw.js` `SHELL_CACHE` to `'lunvex-shell-v1.4.0-rc.2'`, `admin.js` fallback to `'1.4.0-rc.2'`, and fallback extension catalog defaults in `ApiRouter.php` (no DB migration added beyond `007`). Added `IntegrationApiV1Test::testRepeatedRevokeAndReconnectImmediateSyncAndAccountIsolation`.
+
+### Verified
+- Executed full RC.2 matrix & regression: `composer validate --strict`, JS `node --check` + EN/RU parity (`989` keys each), `cd extension && npm test` (`7/7` passed), `web-ext lint --self-hosted` (`10.9.0`, `0` errors / `0` warnings / `0` notices on `firefox-prod` and `firefox-dev`), PHP `8.5.13` & `8.3.6` lint + PHP `8.5.13` Unit (`53 tests, 331 assertions`), full PHPUnit across **PHP `8.3.6` + MariaDB `10.11.20`**, **PHP `8.3.6` + MariaDB `11.8.10`**, and **PHP `8.5.13` + MariaDB `11.8.10`** (`72 tests, 2072 assertions`, `0` skipped on every matrix pair), CRUD preflight/reconcile/grants checks, `v1.4.0-rc.1 -> v1.4.0-rc.2 -> v1.4.0-rc.1 -> v1.4.0-rc.2` upgrade/rollback drill (`appliedMigrations: []`), `verify_v130_stack.py` (Postfix STARTTLS/5xx/BCC/GTUBE/DB outage/isolated v5 restore), Nginx download/signature/dual-`updates.json` security checks, Playwright Firefox & Chromium Web UI matrix (`2560x1440`..`360x800`), and Chromium `--load-extension` 5x consecutive revoke->reconnect + Owner<->Alice isolation E2E (`v140rc2_01`–`v140rc2_22` visually inspected).
 
 ## [1.4.0-rc.1] - 2026-12-10
 

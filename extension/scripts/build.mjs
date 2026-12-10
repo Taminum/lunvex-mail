@@ -280,47 +280,76 @@ const ffUnsignedInfo = createZipFromDir(path.join(DIST_DIR, 'firefox-prod'), pat
 const publicChrPath = path.join(PUBLIC_EXT_DIR, 'lunvex-mail-companion-chromium.zip');
 fs.copyFileSync(path.join(RELEASE_EXT_DIR, chrZipName), publicChrPath);
 
-// Preserve signed Firefox .xpi metadata if already signed on this workspace
+// Preserve v1.0.0 signed XPI side-by-side during update rollout + publish immutable versioned path for current release
+const v100ReleaseXpi = path.join(RELEASE_EXT_DIR, 'lunvex-mail-companion-firefox-v1.0.0.xpi');
+const v100PublicXpi = path.join(PUBLIC_EXT_DIR, 'lunvex-mail-companion-firefox-v1.0.0.xpi');
+if (fs.existsSync(v100ReleaseXpi) && !fs.existsSync(v100PublicXpi)) {
+    fs.copyFileSync(v100ReleaseXpi, v100PublicXpi);
+}
+
+const versionedPublicXpi = path.join(PUBLIC_EXT_DIR, `lunvex-mail-companion-firefox-v${VERSION}.xpi`);
+const currentReleaseXpi = path.join(RELEASE_EXT_DIR, `lunvex-mail-companion-firefox-v${VERSION}.xpi`);
+if (fs.existsSync(currentReleaseXpi)) {
+    fs.copyFileSync(currentReleaseXpi, versionedPublicXpi);
+}
 const publicXpiPath = path.join(PUBLIC_EXT_DIR, 'lunvex-mail-companion-firefox.xpi');
+if (fs.existsSync(versionedPublicXpi)) {
+    fs.copyFileSync(versionedPublicXpi, publicXpiPath);
+}
+
 let firefoxMeta = {
     id: 'companion@lunvex.uk',
-    minBrowserVersion: '128.0',
+    minBrowserVersion: '140.0',
     signingStatus: 'pending',
     downloadUrl: null,
     updateManifestUrl: '/downloads/extensions/updates.json',
     sha256: null,
 };
-const updatesJson = {
-    addons: {
-        'companion@lunvex.uk': {
-            updates: [],
-        },
-    },
-};
+const updatesList = [];
 
-if (fs.existsSync(publicXpiPath)) {
-    const xpiSha = crypto.createHash('sha256').update(fs.readFileSync(publicXpiPath)).digest('hex');
+if (fs.existsSync(v100PublicXpi)) {
+    const v100Sha = crypto.createHash('sha256').update(fs.readFileSync(v100PublicXpi)).digest('hex');
+    updatesList.push({
+        version: '1.0.0',
+        update_link: 'https://temp.lunvex.uk/downloads/extensions/lunvex-mail-companion-firefox-v1.0.0.xpi',
+        update_hash: `sha256:${v100Sha}`,
+        applications: {
+            gecko: {
+                strict_min_version: '128.0',
+            },
+        },
+    });
+}
+
+if (fs.existsSync(versionedPublicXpi)) {
+    const xpiSha = crypto.createHash('sha256').update(fs.readFileSync(versionedPublicXpi)).digest('hex');
     firefoxMeta = {
         id: 'companion@lunvex.uk',
-        minBrowserVersion: '128.0',
+        minBrowserVersion: '140.0',
         signingStatus: 'signed',
-        downloadUrl: '/downloads/extensions/lunvex-mail-companion-firefox.xpi',
+        downloadUrl: `/downloads/extensions/lunvex-mail-companion-firefox-v${VERSION}.xpi`,
         updateManifestUrl: '/downloads/extensions/updates.json',
         sha256: xpiSha,
     };
-    updatesJson.addons['companion@lunvex.uk'].updates = [
-        {
-            version: VERSION,
-            update_link: 'https://temp.lunvex.uk/downloads/extensions/lunvex-mail-companion-firefox.xpi',
-            update_hash: `sha256:${xpiSha}`,
-            applications: {
-                gecko: {
-                    strict_min_version: '128.0',
-                },
+    updatesList.push({
+        version: VERSION,
+        update_link: `https://temp.lunvex.uk/downloads/extensions/lunvex-mail-companion-firefox-v${VERSION}.xpi`,
+        update_hash: `sha256:${xpiSha}`,
+        applications: {
+            gecko: {
+                strict_min_version: '140.0',
             },
         },
-    ];
+    });
 }
+
+const updatesJson = {
+    addons: {
+        'companion@lunvex.uk': {
+            updates: updatesList,
+        },
+    },
+};
 
 const catalog = {
     companionVersion: VERSION,
@@ -336,7 +365,8 @@ const catalog = {
         sha256: chrInfo.sha256,
     },
     changelog: [
-        'Initial Lunvex Mail Companion v1.0.0 release with PKCE browser pairing, quick address generation, verification codes, and contextual email filling.',
+        'Lunvex Mail Companion v1.0.1: fixed immediate account sync after revoke and reconnect with session-epoch isolation.',
+        'Adaptive popup sizing, legible typography across 100-150% scale, and Firefox 140.0+ compatibility manifest updates.',
     ],
 };
 

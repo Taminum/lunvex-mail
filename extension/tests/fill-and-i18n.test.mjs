@@ -31,6 +31,10 @@ test('Extension i18n dictionary has full EN/RU key parity and no unresolved fall
     assert.equal(tr('ru', 'ttlPresets.never'), 'Постоянный');
     assert.equal(tr('en', 'errors.TOKEN_REVOKED').includes('revoked'), true);
     assert.equal(tr('ru', 'errors.TOKEN_REVOKED').includes('отозван'), true);
+    assert.equal(tr('en', 'syncingTitle').length > 0, true);
+    assert.equal(tr('ru', 'syncingTitle').length > 0, true);
+    assert.equal(tr('en', 'errors.INSUFFICIENT_SCOPE').length > 0, true);
+    assert.equal(tr('ru', 'errors.INSUFFICIENT_SCOPE').length > 0, true);
     assert.notEqual(formatUtcToLocal('en', '2026-12-10T10:00:00Z'), '');
 
     // Verify EN and RU blocks inside i18n.js define exact same set of keys

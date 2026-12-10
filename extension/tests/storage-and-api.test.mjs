@@ -179,3 +179,101 @@ test('sha256Hex produces standard 64-char hex digest for PKCE challenge', async 
     const hash = await sha256Hex('lunvex-test-verifier');
     assert.match(hash, /^[0-9a-f]{64}$/);
 });
+
+test('Session epoch isolation prevents stale revoked 401 and stale cache writes across 5 reconnect cycles', async () => {
+    const mockApi = makeMockBrowserApi();
+    const storage = new ExtensionStorage(mockApi);
+
+    for (let cycle = 1; cycle <= 5; cycle += 1) {
+        const creds = await storage.setCredentials({
+            accessToken: `acc_${cycle}`,
+            refreshToken: `ref_${cycle}`,
+            accessExpiresAtMs: Date.now() + 600_000,
+            deviceId: 100 + cycle,
+            username: cycle % 2 === 0 ? 'alice' : 'owner',
+            role: cycle % 2 === 0 ? 'user' : 'owner',
+            scopes: EXT_CONFIG.scopes,
+        });
+        assert.equal(await storage.getCache(), null, `Cycle ${cycle}: setting new creds must clear old cache`);
+        assert.equal((await storage.getSync()).syncStatus, 'syncing');
+
+        const wrote = await storage.setCache({
+            me: { username: creds.username, role: creds.role },
+            domains: [{ domain: cycle % 2 === 0 ? 'user.test' : 'owner.test' }],
+            addresses: [],
+            collections: [],
+            messages: [],
+            codes: [],
+            unreadTotal: 0,
+        }, creds.sessionEpoch);
+        assert.equal(wrote, true);
+        await storage.updateSync({ syncStatus: 'ready' }, creds.sessionEpoch);
+
+        // Revoke / disconnect clears session and advances epoch
+        await storage.clearPrivateSession({ expectedEpoch: creds.sessionEpoch, errorCode: 'TOKEN_REVOKED' });
+        assert.equal(await storage.getCredentials(), null);
+        assert.equal(await storage.getCache(), null);
+        assert.equal((await storage.getSync()).lastErrorCode, 'TOKEN_REVOKED');
+    }
+
+    // Start new active session while a stale in-flight request from old epoch receives 401 TOKEN_REVOKED
+    await storage.setCredentials({
+        accessToken: 'acc_stale',
+        refreshToken: 'ref_stale',
+        accessExpiresAtMs: Date.now() + 600_000,
+        deviceId: 901,
+        username: 'owner',
+        role: 'owner',
+        scopes: EXT_CONFIG.scopes,
+    });
+    const staleEpoch = await storage.getSessionEpoch();
+
+    let releaseStaleRequest;
+    const staleBlocker = new Promise((resolve) => {
+        releaseStaleRequest = resolve;
+    });
+
+    const client = new LunvexApiClient({
+        origin: 'https://temp.lunvex.uk',
+        storage,
+        config: EXT_CONFIG,
+        fetchImpl: async (_url, opts) => {
+            if (opts?.headers?.Authorization === 'Bearer acc_stale') {
+                await staleBlocker;
+                return makeJsonResponse(401, { error: { code: 'TOKEN_REVOKED', message: 'Old session revoked' } });
+            }
+            return makeJsonResponse(200, { username: 'alice_new', role: 'user' });
+        },
+    });
+
+    const staleReqPromise = client.getMe();
+    await new Promise((r) => setTimeout(r, 10));
+
+    // Reconnect under new session/account while stale request is still in flight
+    const newCreds = await storage.setCredentials({
+        accessToken: 'acc_fresh',
+        refreshToken: 'ref_fresh',
+        accessExpiresAtMs: Date.now() + 600_000,
+        deviceId: 902,
+        username: 'alice_new',
+        role: 'user',
+        scopes: EXT_CONFIG.scopes,
+    });
+    const newEpoch = newCreds.sessionEpoch;
+    assert.ok(newEpoch > staleEpoch);
+
+    // Let stale request finish with 401 TOKEN_REVOKED
+    releaseStaleRequest();
+    await assert.rejects(() => staleReqPromise, (err) => err instanceof ApiClientError && err.code === 'TOKEN_REVOKED');
+
+    // New session must remain intact and stale cache write must be rejected
+    const activeCreds = await storage.getCredentials();
+    assert.equal(activeCreds?.deviceId, 902);
+    assert.equal(activeCreds?.username, 'alice_new');
+    const staleCacheAccepted = await storage.setCache({ me: { username: 'owner' } }, staleEpoch);
+    assert.equal(staleCacheAccepted, false);
+
+    // Fresh request succeeds for new account
+    const me = await client.getMe();
+    assert.equal(me.username, 'alice_new');
+});

@@ -214,6 +214,44 @@ function renderSettingsPanel() {
     `;
 }
 
+function renderSyncing() {
+    const version = ui.state?.config?.clientVersion || '1.0.1';
+    return `
+        <div class="pair-box">
+            <strong>${esc(t('syncingTitle'))}</strong>
+            <p class="small muted" style="margin:0;">${esc(t('syncingDesc'))}</p>
+            <div class="ext-actions-row">
+                <button type="button" class="outline-btn btn-sm" id="retrySyncBtn">${esc(t('retryBtn'))}</button>
+                <button type="button" class="danger-btn btn-sm" id="disconnectBtn">${esc(t('disconnectBtn'))}</button>
+            </div>
+        </div>
+        <footer class="footer-bar">
+            <span class="mono">...</span>
+            <span class="mono">v${esc(version)}</span>
+        </footer>
+    `;
+}
+
+function renderSyncError() {
+    const syncErr = ui.state?.sync?.lastErrorCode || 'GENERIC';
+    const version = ui.state?.config?.clientVersion || '1.0.1';
+    return `
+        <div class="pair-box">
+            <strong>${esc(t('syncErrorTitle'))}</strong>
+            <div class="notice is-danger"><span>${esc(errorTextForCode(syncErr))}</span></div>
+            <p class="small muted" style="margin:0;">${esc(t('retrySyncHint'))}</p>
+            <div class="ext-actions-row">
+                <button type="button" class="primary-btn btn-sm" id="retrySyncBtn">${esc(t('retryBtn'))}</button>
+                <button type="button" class="danger-btn btn-sm" id="disconnectBtn">${esc(t('disconnectBtn'))}</button>
+            </div>
+        </div>
+        <footer class="footer-bar">
+            <span>${esc(t('syncErrorTitle'))}</span>
+            <span class="mono">v${esc(version)}</span>
+        </footer>
+    `;
+}
+
 function renderDisconnected() {
     const syncErr = ui.state?.sync?.lastErrorCode;
     return `
@@ -396,7 +434,7 @@ function renderConnected() {
 
         <footer class="footer-bar">
             <span>${esc(t('quotaUsed'))}: <strong class="mono">${esc(formatBytes(quotas.storageUsedBytes || 0))}</strong>${quotas.storageQuotaBytes ? ` / ${esc(formatBytes(quotas.storageQuotaBytes))}` : ''}</span>
-            <span class="mono">v${esc(st.config?.clientVersion || '1.0.0')}</span>
+            <span class="mono">v${esc(st.config?.clientVersion || '1.0.1')}</span>
         </footer>
     `;
 }
@@ -422,6 +460,10 @@ function render() {
         bodyHtml = renderConnecting();
     } else if (!ui.state.creds) {
         bodyHtml = renderDisconnected();
+    } else if (!ui.state.cache) {
+        bodyHtml = (ui.state.sync?.syncStatus === 'error' && ui.state.sync?.lastErrorCode)
+            ? renderSyncError()
+            : renderSyncing();
     } else {
         bodyHtml = renderConnected();
     }
@@ -534,6 +576,7 @@ root.addEventListener('click', async (e) => {
 
     const localeBtn = target.closest('[data-pref-locale]');
     if (localeBtn) {
+        ui.toastText = '';
         await sendBg('popup:updatePrefs', { patch: { locale: localeBtn.dataset.prefLocale } });
         await loadState({ refreshNetwork: false });
         return;

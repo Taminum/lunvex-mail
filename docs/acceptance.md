@@ -1,8 +1,36 @@
 # Acceptance Verification Report
 
-This report records automated, regression, isolated DR, browser + extension verification, and owner production acceptance results for **Lunvex Mail**, covering the **`v1.4.0-rc.1` (`Browser Integration`)** release candidate on `feat/v1.4.0-browser-integration` alongside the stable **`v1.3.0`**, **`v1.2.0`**, **`v1.1.0`**, and **`v1.0.0`** baselines.
+This report records automated, regression, isolated DR, browser + extension verification, and owner production acceptance results for **Lunvex Mail**, covering the **`v1.4.0-rc.2` (`Browser Integration — Final Polish & Firefox Acceptance`)** release candidate on `feat/v1.4.0-browser-integration` alongside the earlier **`v1.4.0-rc.1`** and stable **`v1.3.0`**, **`v1.2.0`**, **`v1.1.0`**, and **`v1.0.0`** baselines.
 
-## Environment Tested & Acceptance Scope (`v1.4.0-rc.1`)
+## Environment Tested & Acceptance Scope (`v1.4.0-rc.2`)
+
+- **Extension Packaging & Signing (`lunvex-mail-companion` `v1.0.1`):**
+  - Reproducible targets built cleanly via `extension/scripts/build.mjs`: `firefox-prod`, `firefox-dev`, `chromium-prod`, `chromium-dev`, `chromium-cws`, with `gecko.strict_min_version: "140.0"` and `gecko_android.strict_min_version: "142.0"` (`web-ext lint --self-hosted` `10.9.0`: `0 errors, 0 notices, 0 warnings` on both `firefox-prod` and `firefox-dev`).
+  - Mozilla AMO unlisted signing (`extension/scripts/sign-firefox.ps1` using local workstation credentials loaded strictly into child-process memory): **Signed XPI (`companion@lunvex.uk` v`1.0.1`, `42375` B, SHA-256 `266383263b699973da5b662eff417f9c52af69ccf0d00257e1500cdbd698116e`, verified `META-INF/mozilla.rsa`)** published side-by-side with preserved **`v1.0.0.xpi`** (`40015` B, SHA-256 `a6d7695f604c46f34ac68a7b4cc2d65f48bcb9767997ff2bfff3b593556943a7`) and dual-entry `updates.json` (`1.0.0` + `1.0.1`).
+  - Chromium ZIP (`lunvex-mail-companion-chromium-v1.0.1.zip` / `lunvex-mail-companion-chromium.zip`) & CWS Unlisted archive (`lunvex-mail-companion-chromium-cws-v1.0.1.zip`): `31576` B, SHA-256 `e5374816b19833113220826ba8a78615341997d3ec4b0aef1eb4f42e8bd12569`.
+- **Containerized Database & PHP Matrix:** PHP `8.5.13` lint + `--testsuite Unit` (`53 tests, 331 assertions`), and full PHPUnit (`72 tests, 2072 assertions`, `0` skipped — including `IntegrationApiV1Test::testRepeatedRevokeAndReconnectImmediateSyncAndAccountIsolation`) verified across **PHP `8.3.6` + MariaDB `10.11.20`**, **PHP `8.3.6` + MariaDB `11.8.10`**, and **PHP `8.5.13` + MariaDB `11.8.10`**, alongside CRUD-only `bin/migrate.php`, `lunvex_ingest`/`lunvex_postfix` grants, `preflight.php --verify-db --verify-ingest --json` (`migrations: 7`), and `quota-reconcile.php --json`.
+- **Upgrade / Rollback Drill (`v1.4.0-rc.1 -> v1.4.0-rc.2 -> v1.4.0-rc.1 -> v1.4.0-rc.2`):** Verified zero schema changes (`appliedMigrations: []`), Backup Manifest v5 exclusion of `api_*` tables, non-destructive rollback to `v1.4.0-rc.1`, and re-upgrade back to `v1.4.0-rc.2` preserving all accounts and messages.
+- **Postfix Stack & Live Browser Matrix (`verify_v130_stack.py`, `run_v140_rc2_e2e.py`):**
+  - `verify_v130_stack.py` passed (`STARTTLS`, `5xx` `pending_dns`/unknown/paused, BCC + PDF attachment SHA-256, GTUBE quarantine, DB-outage `451 4.3.0` + `250` recovery, RBAC `403`/`404`, and isolated v5 restore).
+  - Nginx `/downloads/extensions/` verified `application/x-xpinstall` + zero `Content-Disposition: attachment` across `v1.0.1.xpi`, `v1.0.0.xpi`, and compatibility `firefox.xpi` (plus `META-INF/mozilla.rsa`), dual-entry `updates.json`, `catalog.json`, `chromium.zip`, `404` directory/`.php`/`/extension/` guards, and `401 TOKEN_IN_QUERY_FORBIDDEN`.
+  - **Playwright Firefox & Chromium Web UI matrix (`2560x1440`..`360x800`, `100%`/`150%`, Dark/Light, EN/RU):** Verified independent 6-tab `#settings/<tab>` shell (mail sidebar hidden inside Settings, active mailbox & reader preserved cleanly upon `#settingsBackBtn`), direct `#extFirefoxInstallBtn` (no `download` attr) vs `#extFirefoxDownloadBtn` (`download` attr), Back/Forward hash navigation, mobile Settings drawer + `Escape` focus return, `150%` desktop compact nav, stale toast clearing on locale switch, human-readable scope descriptions in pair modal/devices/PATs, and split 3-form Admin `userSecurityDialog` (`Owner password` label, zero false `blur` invalidation on untouched password field, live counter refresh after `Revoke devices & tokens`).
+  - **Real Chromium `--load-extension` (`chromium-dev` patched to Docker test origin):** Verified 5 consecutive revoke -> reconnect cycles with immediate domain/account sync on the first popup cycle (`0` stale `No active permitted domains` banner), background alarm/event badge on closed popup SMTP OTP delivery (`512098`, preserving `isRead=false`), `#mail?msg=<id>` deep-link, plain/React/prefilled-declined `fill.js` execution, and Owner <-> Alice domain/address isolation via monotonic `lunvex_session_epoch` (`0` console/page errors, `v140rc2_01`–`v140rc2_22` visually inspected).
+- **Remaining OPEN Live HTTPS / Release-Browser Scope (Pending VPS RC.2 Deployment):**
+  - Local workstation Firefox Release binary (`162.0`, `>= 140.0` `strict_min_version`) verified present; **live HTTPS** native Firefox add-on installation prompt on `https://temp.lunvex.uk/downloads/extensions/lunvex-mail-companion-firefox-v1.0.1.xpi` and **live HTTPS** automatic `v1.0.0 -> v1.0.1` update resolution via `https://temp.lunvex.uk/downloads/extensions/updates.json` remain **OPEN** until RC.2 is deployed on the VPS. Interactive Chrome/Edge Developer Mode `Load unpacked` UI check remains **OPEN** on owner workstation/VPS acceptance.
+
+## Automated Test & Regression Results (`v1.4.0-rc.2`)
+
+| Suite / Check | Environment | Result |
+| --- | --- | --- |
+| Composer, Web JS syntax & EN/RU parity | `composer` & Node.js `v24.22.1` | `./composer.json is valid`; `node --check` clean on `public/**/*.js`; web EN/RU `989`/`989` (`0` missing) |
+| Extension unit tests, build & AMO lint | Node `v24.22.1` + `web-ext 10.9.0` | `npm test` `7/7` passed (incl. 5x reconnect & stale epoch isolation); `web-ext lint --self-hosted` `0` errors / `0` notices / `0` warnings; AMO `.xpi` `v1.0.1` signed (`42375` B) |
+| PHP lint (`php -l`) & Unit PHPUnit | PHP `8.5.13` & `8.3.6` | `PHP85_LINT_OK`, `PHP83_LINT_OK`; PHP 8.5 Unit `OK (53 tests, 331 assertions)` |
+| Full PHPUnit (`Unit` + `Integration`) | PHP `8.3.6` + `8.5.13` × MariaDB `10.11.20` & `11.8.10` | `OK (72 tests, 2072 assertions)` (`0` skipped) on PHP 8.3 + MariaDB 10.11.20, PHP 8.3 + MariaDB 11.8.10, and PHP 8.5 + MariaDB 11.8.10 |
+| Least-Privilege Grants, Preflight & Reconcile | MariaDB `10.11.20` | `MIGRATE_CRUD_OK`, `INGEST_GRANTS_OK`, `POSTFIX_MAP_GRANTS_OK`, `preflight.php --verify-db --verify-ingest --json` (`ok: true`, `migrations: 7`), `quota-reconcile.php --json` (`ok: true`) |
+| Upgrade / Rollback Drill (`rc.1 <-> rc.2`) | Docker MariaDB `10.11.20` | `STAGE_A_V140_RC1_SEEDED_OK`, `STAGE_B_RC1_TO_RC2_NO_DDL_AND_BACKUP_SAFE_OK`, `STAGE_C_ROLLBACK_TO_RC1_OK`, `STAGE_D_REUPGRADE_RC2_OK messages=2` |
+| Postfix / Stack, Nginx Headers & Playwright Web UI + Chromium 5x E2E | Docker Postfix/Nginx/PHP-FPM + Firefox & Chromium | `verify_v130_stack.py` PASS + `E2E_RC2_NGINX_DOWNLOADS_AND_SECURITY_OK` + `E2E_RC2_WEB_UI_MATRIX_OK` + `E2E_RC2_CHROMIUM_5X_RECONNECT_OK` + `ALL_V140_RC2_E2E_OK` (`v140rc2_01`–`v140rc2_22` inspected) |
+
+## Prior RC Baseline (`v1.4.0-rc.1`)
 
 - **Extension Packaging & Signing (`lunvex-mail-companion` `v1.0.0`):**
   - Reproducible targets built cleanly via `extension/scripts/build.mjs`: `firefox-prod`, `firefox-dev`, `chromium-prod`, `chromium-dev`, `chromium-cws`.

@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Lunvex Mail Companion",
   "short_name": "Lunvex Mail",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Manage temporary and permanent email aliases, generate addresses from email inputs, and copy verification codes from your Lunvex Mail server.",
   "icons": {
     "16": "src/icons/icon-16.png",
@@ -53,10 +53,13 @@
   "browser_specific_settings": {
     "gecko": {
       "id": "companion@lunvex.uk",
-      "strict_min_version": "128.0",
+      "strict_min_version": "140.0",
       "data_collection_permissions": {
         "required": ["none"]
       }
+    },
+    "gecko_android": {
+      "strict_min_version": "142.0"
     }
   }
 }

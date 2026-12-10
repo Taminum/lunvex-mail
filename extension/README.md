@@ -1,14 +1,14 @@
 # Lunvex Mail Companion
 
-Manifest V3 browser extension for Firefox (primary, >= 128.0) and Chromium (>= 116).
+Manifest V3 browser extension (`v1.0.1`) for Firefox (primary, Desktop >= 140.0 / Android >= 142.0) and Chromium (>= 116).
 
 ## Capabilities
 
-- **PKCE device pairing:** Authorizes via your already signed-in Lunvex Mail session (`#pair?code=...`); browser extension never handles passwords or server secrets.
+- **PKCE device pairing & immediate epoch-isolated sync:** Authorizes via your already signed-in Lunvex Mail session (`#pair?code=...`) with monotonic `lunvex_session_epoch` isolation, bounded initial sync retries, and adaptive popup sizing across `90%`–`150%` scale; browser extension never handles passwords or server secrets.
 - **Address generation & switcher:** Create custom or random addresses across permitted domains, choose TTL preset and collection, copy with one click.
 - **Latest OTP & recent mail preview:** View and copy verification codes without altering message unread state, inspect recent messages, and jump straight to `#mail?msg=<id>` in the full Lunvex Mail UI.
 - **Minimal context-menu fill:** Fill an active text/email field on demand (`activeTab` + `scripting` only), confirming before overwriting non-empty values and copying cleanly if focus or navigation changes.
-- **Themes & Languages:** Dark / Light / System themes matching Carbon Industrial, EN / RU localization, and UI scale `90%` / `100%` / `110%`.
+- **Themes & Languages:** Dark / Light / System themes matching Carbon Industrial, EN / RU localization, and UI scale `90%` / `100%` / `110%` / `125%` / `150%`.
 
 ## Targets & Scripts
 

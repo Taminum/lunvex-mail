@@ -34,7 +34,7 @@ export function renderAdminWorkspace(container, state) {
                 <div class="admin-side-head">
                     <div class="admin-side-brand">
                         <span class="admin-title-sm">${escapeHtml(t('admin.title'))}</span>
-                        <span class="muted small">v${escapeHtml(data.overview?.version || state.appVersion || '1.3.0')}</span>
+                        <span class="muted small">v${escapeHtml(data.overview?.version || state.appVersion || '1.4.0-rc.2')}</span>
                     </div>
                     <button type="button" class="icon-btn admin-nav-close-btn" id="adminCloseNavBtn" aria-label="${escapeHtml(t('common.close'))}">
                         ${iconSvg('panel-left', 'icon-sm')}
@@ -1180,7 +1180,7 @@ function renderSystemTab(state) {
                     ${sys.collectorStale ? `<p class="field-hint" style="margin:0 0 10px; color:var(--status-warning);">${escapeHtml(t('admin.system.collectorStale'))}</p>` : ''}
                     ${isPartialTelemetry ? `<p class="field-hint" style="margin:0 0 10px;">${escapeHtml(t('admin.system.collectorSystemdUnavailable'))}</p>` : ''}
                     <div class="admin-kv-list">
-                        <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.appVersion'))}</span><strong>v${escapeHtml(sys.version || state.appVersion || '1.2.0')}</strong></div>
+                        <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.appVersion'))}</span><strong>v${escapeHtml(sys.version || state.appVersion || '1.4.0-rc.2')}</strong></div>
                         <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.gitCommit'))}</span><strong class="meta-mono">${escapeHtml(sys.gitCommit || '—')}</strong></div>
                         <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.phpVersion'))}</span><strong class="meta-mono">${escapeHtml(sys.phpVersion || '—')}${sys.phpFpmUnit ? ` (${escapeHtml(sys.phpFpmUnit)})` : ''}</strong></div>
                         <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.dbVersion'))}</span><strong class="meta-mono">${escapeHtml(sys.dbVersion || t('admin.system.statusUnknown'))}</strong></div>

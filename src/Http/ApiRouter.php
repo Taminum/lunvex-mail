@@ -1904,13 +1904,13 @@ final class ApiRouter
         }
 
         return [
-            'companionVersion' => '1.0.0',
+            'companionVersion' => '1.0.1',
             'minServerVersion' => '1.4.0',
             'apiVersion' => 'v1',
             'releasedAtUtc' => null,
             'firefox' => [
                 'id' => 'companion@lunvex.uk',
-                'minBrowserVersion' => '128.0',
+                'minBrowserVersion' => '140.0',
                 'signingStatus' => 'not_built',
                 'downloadUrl' => null,
                 'updateManifestUrl' => null,
