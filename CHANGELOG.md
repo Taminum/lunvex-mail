@@ -7,7 +7,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ## [Unreleased]
 
-- Pending Owner VPS acceptance for **`v1.3.0-rc.2` (`Domains & Users`)** prior to stable `v1.3.0` promotion on `main`.
+- **`v1.3.0` (`Domains & Users`)** promoted to stable on `main`; next planned stage is **`v1.4.0` (`Browser Integration`)**, held until stable `v1.3.0` is deployed on production VPS.
+
+## [1.3.0] - 2026-12-10
+
+### Promoted to Stable Release (`Domains & Users`)
+- Promoted **`v1.3.0`** as the stable **Domains & Users** release on `main` following approved Owner production VPS acceptance of `v1.3.0-rc.2` (no functional, visual, or schema changes beyond `v1.3.0-rc.2`).
+- **Handoff `DROP` DDL Grant Fix & Upgrade Guidance (`UPDATE_HANDOFF.md`):** Added the mandatory temporary `DROP` privilege (`GRANT CREATE, ALTER, INDEX, REFERENCES, CREATE VIEW, SHOW VIEW, DROP`) required by MariaDB for `CREATE OR REPLACE VIEW v_active_postfix_recipients` in migration `006`, alongside explicit immediate `REVOKE` of `DROP` and all other DDL privileges back to CRUD-only runtime grants, plus fast-path `v1.3.0-rc.2 -> v1.3.0` cutover instructions.
+- **Verification Scope & Safe Rollback Boundary (`docs/acceptance.md`, `UPDATE_HANDOFF.md`):** Documented Owner VPS acceptance of `v1.3.0-rc.2`, external SMTP verification limitations (Docker Postfix `:25` tests use synthetic domains and ephemeral certs whereas production secondary domains require real registrar `MX`/`SPF`/`DMARC` DNS propagation and host TLS), and the strict pre-expansion rollback boundary (`v1.3.0 -> v1.2.0` is safe only before secondary users, `owner_domain_permissions`, or active secondary domains exist; afterward full `v1.2.0` DR restore is required).
+- **Release Version & Cache Alignment:** Bumped `AppVersion::VERSION` to `'1.3.0'`, `public/sw.js` `SHELL_CACHE` to `'lunvex-shell-v1.3.0'`, and the fallback version label in `public/assets/js/admin.js` to `'1.3.0'`; kept private GitHub repository visibility and `LICENSE` copyright holder notice held pending explicit Owner approval.
 
 ## [1.3.0-rc.2] - 2026-12-09
 

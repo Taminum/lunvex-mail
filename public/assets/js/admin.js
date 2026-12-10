@@ -34,7 +34,7 @@ export function renderAdminWorkspace(container, state) {
                 <div class="admin-side-head">
                     <div class="admin-side-brand">
                         <span class="admin-title-sm">${escapeHtml(t('admin.title'))}</span>
-                        <span class="muted small">v${escapeHtml(data.overview?.version || state.appVersion || '1.3.0-rc.1')}</span>
+                        <span class="muted small">v${escapeHtml(data.overview?.version || state.appVersion || '1.3.0')}</span>
                     </div>
                     <button type="button" class="icon-btn admin-nav-close-btn" id="adminCloseNavBtn" aria-label="${escapeHtml(t('common.close'))}">
                         ${iconSvg('panel-left', 'icon-sm')}

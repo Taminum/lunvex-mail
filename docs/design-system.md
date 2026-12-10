@@ -1,6 +1,6 @@
-# Lunvex Mail — Carbon Industrial Design System (`v1.3.0-rc.2`)
+# Lunvex Mail — Carbon Industrial Design System (`v1.3.0`)
 
-**Lunvex Mail v1.3.0-rc.2** builds on the approved **Relay Flow 11** / **Carbon Industrial** visual system (`public/assets/css/app.css`, `public/assets/js/ui.js`, `public/assets/js/app.js`, `public/assets/js/admin.js`, `public/assets/js/admin-domains-users.js`), adding a full-width two-zone Administration sidebar layout (`Escape`-dismissible mobile drawer), responsive stacked data tables, `@<wbr>` long-address wrapping in the rail, multi-domain pickers, deferred inline form validation, and pointer-based sidebar Drag & Drop with Toast Undo without build steps or Node.js runtime toolchains.
+**Lunvex Mail v1.3.0** builds on the approved **Relay Flow 11** / **Carbon Industrial** visual system (`public/assets/css/app.css`, `public/assets/js/ui.js`, `public/assets/js/app.js`, `public/assets/js/admin.js`, `public/assets/js/admin-domains-users.js`), adding a full-width two-zone Administration sidebar layout (`Escape`-dismissible mobile drawer), responsive stacked data tables, `@<wbr>` long-address wrapping in the rail, multi-domain pickers, deferred inline form validation, and pointer-based sidebar Drag & Drop with Toast Undo without build steps or Node.js runtime toolchains.
 
 ## 1. Color & Surface Hierarchy
 

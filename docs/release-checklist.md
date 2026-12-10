@@ -1,6 +1,6 @@
 # Public Release Checklist
 
-Private stable baseline **`v1.2.0`** remains deployed on `main`, while **`v1.3.0-rc.2`** (**Domains & Users**, on branch `feat/v1.3.0-domains-users`) awaits owner VPS verification before merging to `main` and tagging `v1.3.0`. Complete these remaining items before making the `lunvex-mail` GitHub repository public or publishing a public GitHub Release:
+Private stable baseline **`v1.3.0`** (**Domains & Users**, promoted to `main`) is ready for deployment while public repository visibility, `LICENSE` copyright holder notice, and public GitHub Releases remain held pending explicit owner sign-off. Complete these remaining items before making the `lunvex-mail` GitHub repository public or publishing a public GitHub Release:
 
 1. **Confirm License Copyright Holder:** Replace `[Copyright holder name to be finalized prior to public release]` in [LICENSE](../LICENSE) with the agreed copyright notice.
 2. **Secret & Provenance Audit:**
