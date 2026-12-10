@@ -432,18 +432,15 @@ export function renderUserModalHtml(user, domainsPayload, systemPolicy) {
     `;
 }
 
-export function renderUserSecurityModalHtml(user, integrations = null) {
+export function renderUserSecurityModalHtml(user, integrations = null, activeTab = 'password') {
+    const tab = ['password', 'sessions', 'integrations'].includes(activeTab) ? activeTab : 'password';
     const devCount = Number(integrations?.activeDevicesCount ?? 0);
     const patCount = Number(integrations?.activeTokensCount ?? 0);
-    return `
-        <div class="security-sections-stack">
-            <div class="admin-kv-row">
-                <span>${escapeHtml(t('admin.users.colUser'))}</span>
-                <strong class="mono">${escapeHtml(user.username)}</strong>
-            </div>
 
-            <section class="security-action-section" aria-labelledby="secResetPwHeading">
-                <h3 id="secResetPwHeading">${escapeHtml(t('admin.users.resetPwTitle'))}</h3>
+    let panelHtml = '';
+    if (tab === 'password') {
+        panelHtml = `
+            <section class="security-action-section" role="tabpanel" id="userSecPanelPassword" aria-labelledby="userSecTabPassword">
                 <p class="field-hint" style="margin:0;">${escapeHtml(t('admin.users.resetPwNotice'))}</p>
                 <form id="userResetPwForm" class="admin-form" novalidate data-user-id="${Number(user.id)}">
                     <div class="form-field">
@@ -473,9 +470,10 @@ export function renderUserSecurityModalHtml(user, integrations = null) {
                     </div>
                 </form>
             </section>
-
-            <section class="security-action-section" aria-labelledby="secRevokeSessionsHeading">
-                <h3 id="secRevokeSessionsHeading">${escapeHtml(t('admin.users.sessionsSectionTitle'))}</h3>
+        `;
+    } else if (tab === 'sessions') {
+        panelHtml = `
+            <section class="security-action-section" role="tabpanel" id="userSecPanelSessions" aria-labelledby="userSecTabSessions">
                 <p class="field-hint" style="margin:0;">${escapeHtml(t('admin.users.sessionsRevokeConsequence'))}</p>
                 <form id="userRevokeSessionsForm" class="admin-form" novalidate data-user-id="${Number(user.id)}">
                     <div class="form-field">
@@ -492,9 +490,10 @@ export function renderUserSecurityModalHtml(user, integrations = null) {
                     </div>
                 </form>
             </section>
-
-            <section class="security-action-section" aria-labelledby="secRevokeIntegrationsHeading">
-                <h3 id="secRevokeIntegrationsHeading">${escapeHtml(t('admin.users.integrationsSectionTitle'))}</h3>
+        `;
+    } else {
+        panelHtml = `
+            <section class="security-action-section" role="tabpanel" id="userSecPanelIntegrations" aria-labelledby="userSecTabIntegrations">
                 <div class="admin-kv-row">
                     <span>${escapeHtml(t('admin.users.integrationsTitle'))}</span>
                     <span class="small muted" id="userSecurityIntegrationsSummary">${escapeHtml(t('admin.users.integrationsSummary', { devices: devCount, tokens: patCount }))}</span>
@@ -515,10 +514,44 @@ export function renderUserSecurityModalHtml(user, integrations = null) {
                     </div>
                 </form>
             </section>
+        `;
+    }
 
-            <div class="dialog-actions" style="margin-top:0.25rem;">
-                <button type="button" class="outline" data-close-dialog="userSecurityDialog">${escapeHtml(t('common.close'))}</button>
+    return `
+        <div class="dialog-sticky-meta">
+            <div class="admin-kv-row">
+                <span>${escapeHtml(t('admin.users.colUser'))}</span>
+                <strong class="mono">${escapeHtml(user.username)}</strong>
             </div>
+            <div class="security-tabs" role="tablist" aria-label="${escapeHtml(t('admin.users.securityTitle'))}">
+                <button type="button"
+                        role="tab"
+                        id="userSecTabPassword"
+                        aria-controls="userSecPanelPassword"
+                        aria-selected="${tab === 'password' ? 'true' : 'false'}"
+                        class="security-tab-btn ${tab === 'password' ? 'is-active' : ''}"
+                        data-user-security-tab="password">${escapeHtml(t('admin.users.securityTabs.password'))}</button>
+                <button type="button"
+                        role="tab"
+                        id="userSecTabSessions"
+                        aria-controls="userSecPanelSessions"
+                        aria-selected="${tab === 'sessions' ? 'true' : 'false'}"
+                        class="security-tab-btn ${tab === 'sessions' ? 'is-active' : ''}"
+                        data-user-security-tab="sessions">${escapeHtml(t('admin.users.securityTabs.sessions'))}</button>
+                <button type="button"
+                        role="tab"
+                        id="userSecTabIntegrations"
+                        aria-controls="userSecPanelIntegrations"
+                        aria-selected="${tab === 'integrations' ? 'true' : 'false'}"
+                        class="security-tab-btn ${tab === 'integrations' ? 'is-active' : ''}"
+                        data-user-security-tab="integrations">${escapeHtml(t('admin.users.securityTabs.integrations'))}</button>
+            </div>
+        </div>
+        <div class="dialog-scroll-body">
+            ${panelHtml}
+        </div>
+        <div class="dialog-footer">
+            <button type="button" class="outline" data-close-dialog="userSecurityDialog">${escapeHtml(t('common.close'))}</button>
         </div>
     `;
 }

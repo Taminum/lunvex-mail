@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Lunvex Mail Companion",
   "short_name": "Lunvex Mail",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Manage temporary and permanent email aliases, generate addresses from email inputs, and copy verification codes from your Lunvex Mail server.",
   "icons": {
     "16": "src/icons/icon-16.png",

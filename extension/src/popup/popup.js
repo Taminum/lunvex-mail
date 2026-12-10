@@ -75,7 +75,7 @@ async function loadState({ refreshNetwork = false } = {}) {
     const res = await sendBg('popup:getState');
     if (res?.ok) {
         ui.state = res;
-        applyPopupThemeAndScale(res.prefs?.theme || 'dark', res.prefs?.uiScale || '100');
+        applyPopupThemeAndScale(res.prefs?.theme || 'dark', res.prefs?.uiScale || '100', res.prefs?.locale || 'en');
         syncFormDefaults();
         render();
     }
@@ -117,7 +117,7 @@ function startPairPollingLoop() {
         const fresh = await sendBg('popup:getState').catch(() => null);
         if (fresh?.ok) {
             ui.state = fresh;
-            applyPopupThemeAndScale(fresh.prefs?.theme || 'dark', fresh.prefs?.uiScale || '100');
+            applyPopupThemeAndScale(fresh.prefs?.theme || 'dark', fresh.prefs?.uiScale || '100', fresh.prefs?.locale || 'en');
             if (!fresh.pairing) {
                 stopPairPollingLoop();
                 syncFormDefaults();
@@ -153,10 +153,13 @@ function renderTopBar() {
                 ${st?.config?.isDevBuild ? '<span class="chip">DEV</span>' : ''}
             </div>
             <div class="spacer"></div>
-            <button type="button" class="icon-btn" id="openWebBtn" data-origin="${esc(origin)}" title="${esc(t('openApp'))}">${esc(t('openApp'))}</button>
-            <button type="button" class="icon-btn" id="toggleSettingsBtn" aria-expanded="${ui.showSettings ? 'true' : 'false'}" title="${esc(t('settingsTitle'))}">⚙</button>
+            <button type="button" class="icon-btn open-web-btn" id="openWebBtn" data-origin="${esc(origin)}" title="${esc(t('openApp'))}" aria-label="${esc(t('openApp'))}">
+                <svg class="ext-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+                <span class="open-web-label">${esc(t('openApp'))}</span>
+            </button>
+            <button type="button" class="icon-btn settings-gear-btn" id="toggleSettingsBtn" aria-expanded="${ui.showSettings ? 'true' : 'false'}" aria-label="${esc(t('settingsTitle'))}" title="${esc(t('settingsTitle'))}">⚙</button>
         </header>
-        ${connected ? `<div class="section" style="padding-top:6px;padding-bottom:6px;flex-direction:row;align-items:center;justify-content:space-between;"><span class="small muted">${esc(t('connectedAs'))} <strong class="mono" style="color:var(--text)">${esc(st.creds.username)}</strong></span><button type="button" class="outline-btn btn-sm" id="refreshBtn">↻</button></div>` : ''}
+        ${connected ? `<div class="section" style="padding-top:6px;padding-bottom:6px;flex-direction:row;align-items:center;justify-content:space-between;"><span class="small muted">${esc(t('connectedAs'))} <strong class="mono" style="color:var(--text)">${esc(st.creds.username)}</strong></span><button type="button" class="outline-btn btn-sm" id="refreshBtn" aria-label="${esc(t('retryBtn'))}" title="${esc(t('retryBtn'))}">↻</button></div>` : ''}
     `;
 }
 
@@ -215,7 +218,7 @@ function renderSettingsPanel() {
 }
 
 function renderSyncing() {
-    const version = ui.state?.config?.clientVersion || '1.0.1';
+    const version = ui.state?.config?.clientVersion || '1.0.2';
     return `
         <div class="pair-box">
             <strong>${esc(t('syncingTitle'))}</strong>
@@ -234,7 +237,7 @@ function renderSyncing() {
 
 function renderSyncError() {
     const syncErr = ui.state?.sync?.lastErrorCode || 'GENERIC';
-    const version = ui.state?.config?.clientVersion || '1.0.1';
+    const version = ui.state?.config?.clientVersion || '1.0.2';
     return `
         <div class="pair-box">
             <strong>${esc(t('syncErrorTitle'))}</strong>
@@ -359,7 +362,7 @@ function renderConnected() {
                                <input type="text" id="createLocalInput" class="input mono" value="${esc(ui.localPart)}" placeholder="${esc(t('localPlaceholder'))}" autocomplete="off">
                                <button type="button" class="icon-btn" id="randomizeBtn" title="${esc(t('randomTooltip'))}" ${!canRandom ? 'disabled' : ''}>⇄</button>
                            </div>
-                           <div class="form-row-2">
+                           <div class="form-row-2 domain-ttl-row">
                                <select id="createDomainSelect" class="select mono">
                                    ${domains.map((d) => `<option value="${esc(d.domain)}" ${d.domain === ui.selectedDomain ? 'selected' : ''}>@${esc(d.unicodeDomain || d.domain)}</option>`).join('')}
                                </select>
@@ -434,7 +437,7 @@ function renderConnected() {
 
         <footer class="footer-bar">
             <span>${esc(t('quotaUsed'))}: <strong class="mono">${esc(formatBytes(quotas.storageUsedBytes || 0))}</strong>${quotas.storageQuotaBytes ? ` / ${esc(formatBytes(quotas.storageQuotaBytes))}` : ''}</span>
-            <span class="mono">v${esc(st.config?.clientVersion || '1.0.1')}</span>
+            <span class="mono">v${esc(st.config?.clientVersion || '1.0.2')}</span>
         </footer>
     `;
 }

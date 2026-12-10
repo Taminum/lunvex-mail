@@ -7,7 +7,28 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ## [Unreleased]
 
-- **`v1.4.0-rc.2` (`Browser Integration — Final Polish & Firefox Acceptance`)** ready on `feat/v1.4.0-browser-integration` pending live HTTPS VPS deployment, native Firefox direct `.xpi` prompt verification, and `v1.0.0 -> v1.0.1` auto-update acceptance prior to merging `main` as `v1.4.0`.
+- **`v1.4.0-rc.3` (`Browser Integration — Final Polish & Visual UX`)** ready on `feat/v1.4.0-browser-integration` pending live HTTPS VPS deployment, native Firefox direct `.xpi` prompt verification, and `v1.0.0` / `v1.0.1` -> `v1.0.2` auto-update acceptance prior to merging `main` as `v1.4.0`.
+
+## [1.4.0-rc.3] - 2026-12-10
+
+### Changed & Fixed (`v1.4.0-rc.3`)
+- **Consolidated 4-Section `#settings/<tab>` Architecture (`public/assets/js/{ui,app,state}.js`, `public/assets/css/app.css`, `public/assets/i18n/{en,ru}.js`):**
+  - Replaced the 6 Settings sidebar items with 4 focused tabs keeping the mail left sidebar hidden: **`general`** (*Appearance* + *Mail & notifications* in a responsive 2-column grid), **`account`** (*Account & security* without duplicate card heading), **`integration`** (*Browser integration*: Firefox primary install/download + Chromium ZIP + collapsed release details + Connected browser extensions without redundant manual pairing CTAs), and **`tokens`** (*API tokens* without duplicate card heading).
+  - Bounded Settings header/body measure to `min(72rem, 100%)` for balanced wide-screen layout (`1920px`/`2560px`) while gracefully collapsing `2 -> 1` column cleanly at narrow widths and elevated scales.
+  - Added seamless hash compatibility redirects (`#settings/appearance` & `#settings/mail` -> `#settings/general`, `#settings/extensions` & `#settings/devices` -> `#settings/integration`, `#pair` -> `#settings/integration`).
+- **Tabbed Non-Clipping Admin User Security Modal (`public/assets/js/{admin-domains-users,ui,app,state}.js`, `public/assets/css/app.css`):**
+  - Reworked `dialog#userSecurityDialog` into a fixed header + sticky user/3-tab bar (*Password*, *Active sessions*, *Devices & API tokens*) + internally scrollable `.dialog-scroll-body` rendering only the active tab's form + fixed `.dialog-footer` (*Close*), ensuring header, tabs, and footer never clip even at `360x800` or `150%` UI scale.
+  - Cleared sensitive password inputs automatically on tab transitions and dialog `close`; never carried `Owner password` input across tabs; preserved independent validation and instant live counter updates.
+- **Global Mobile & High-Scale Navigation + Responsive Controls (`public/assets/js/{ui,app}.js`, `public/assets/css/app.css`):**
+  - Added compact `#mobileNavMenuBtn` + `#mobileNavPopover` menu replacing multi-button `.nav` overflow at `<= 680px`, `<= 780px` (`125%`), and `<= 960px` (`150%`) so `Administration`, `Settings`, and `Back to Mail` remain accessible with `0` horizontal clipping (even long Russian `"Администрирование"` at `360px` `150%`).
+  - Wrapped `.seg-btn` and stacked `.segmented-3` / `.segmented-2` to 1 column at `<= 520px` for `125%` / `150%` UI scales so `"Тёмная / Светлая / Системная"` never collide.
+- **Lunvex Mail Companion `v1.0.2` Popup Layout & Signing Alignment (`extension/`, `public/downloads/extensions/*`, `docs/extension-signing.md`):**
+  - Fixed header truncation on popup (`single-line .brand-mark`, compact SVG `#openWebBtn` collapsing text at `125%`/`150%`/narrow `<= 390px` so `#toggleSettingsBtn` gear button never clips), stacked `.domain-ttl-row` selectors vertically at `125%`/`150%`, applied theme-matched `color-scheme` & scrollbars (`Dark`/`Light`), propagated `document.documentElement.lang`, and kept `lunvex_session_epoch` immediate reconnect isolation intact.
+  - Documented Firefox minimum compatibility update (`128.0 -> 140.0` desktop / `142.0` Android required by `web-ext lint` `10.9.0` for `data_collection_permissions`), bumped Companion to **`v1.0.2`**, signed via AMO Unlisted (`42973` B, `META-INF/mozilla.rsa`, SHA-256 `a0adc538564da9326ac98a1f42e7bbf7db6f42d12cc638f18f97dec0277c0d64`), preserved **`v1.0.0.xpi`** and **`v1.0.1.xpi`** with 3-entry `updates.json` (`3445` B), and rebuilt Chromium manual/CWS ZIPs (`32155` B, SHA-256 `84b0619d16aeaae19ec3749223c78fbd9401ea229ef4cc91d8192a32848c062a`).
+- **Version Alignment:** Bumped `AppVersion::VERSION` to `'1.4.0-rc.3'`, `public/sw.js` `SHELL_CACHE` to `'lunvex-shell-v1.4.0-rc.3'`, fallback labels in `admin.js` / `ApiRouter.php` (zero DB DDL changes beyond migration `007`).
+
+### Verified
+- Executed full `2×2` **PHP `8.3.6` / `8.5.13` × MariaDB `10.11.20` / `11.8.10`** matrix (`72 tests, 2072 assertions`, `0` skipped on all 4 combinations, plus PHP 8.5 Unit `53 tests, 331 assertions`), `composer validate --strict`, JS `node --check` + EN/RU parity (`983`/`983` leaf keys), `extension` `npm test` (`7/7`), `web-ext lint --self-hosted` (`10.9.0`, `0` errors/warnings), `rc.2 -> rc.3 -> rc.2 -> rc.3` upgrade/DR wipe/rollback drill, `verify_v130_stack.py`, Nginx downloads/signature/3-entry `updates.json` checks, Playwright Firefox & Chromium UI/extension E2E (`ALL_V140_RC3_E2E_OK`), and visual inspection of `v140rc3_01`–`v140rc3_18`. Live regular desktop Firefox HTTPS install & `v1.0.0`/`v1.0.1 -> v1.0.2` auto-update on production VPS remain **PENDING**.
 
 ## [1.4.0-rc.2] - 2026-12-10
 

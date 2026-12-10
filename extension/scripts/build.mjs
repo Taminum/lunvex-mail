@@ -280,11 +280,15 @@ const ffUnsignedInfo = createZipFromDir(path.join(DIST_DIR, 'firefox-prod'), pat
 const publicChrPath = path.join(PUBLIC_EXT_DIR, 'lunvex-mail-companion-chromium.zip');
 fs.copyFileSync(path.join(RELEASE_EXT_DIR, chrZipName), publicChrPath);
 
-// Preserve v1.0.0 signed XPI side-by-side during update rollout + publish immutable versioned path for current release
-const v100ReleaseXpi = path.join(RELEASE_EXT_DIR, 'lunvex-mail-companion-firefox-v1.0.0.xpi');
-const v100PublicXpi = path.join(PUBLIC_EXT_DIR, 'lunvex-mail-companion-firefox-v1.0.0.xpi');
-if (fs.existsSync(v100ReleaseXpi) && !fs.existsSync(v100PublicXpi)) {
-    fs.copyFileSync(v100ReleaseXpi, v100PublicXpi);
+// Preserve all prior signed XPIs side-by-side during update rollout + publish immutable versioned path for current release
+for (const fname of fs.readdirSync(RELEASE_EXT_DIR).sort()) {
+    const m = /^lunvex-mail-companion-firefox-v(\d+\.\d+\.\d+)\.xpi$/.exec(fname);
+    if (!m || m[1] === VERSION) continue;
+    const srcHist = path.join(RELEASE_EXT_DIR, fname);
+    const dstHist = path.join(PUBLIC_EXT_DIR, fname);
+    if (!fs.existsSync(dstHist)) {
+        fs.copyFileSync(srcHist, dstHist);
+    }
 }
 
 const versionedPublicXpi = path.join(PUBLIC_EXT_DIR, `lunvex-mail-companion-firefox-v${VERSION}.xpi`);
@@ -305,43 +309,44 @@ let firefoxMeta = {
     updateManifestUrl: '/downloads/extensions/updates.json',
     sha256: null,
 };
-const updatesList = [];
-
-if (fs.existsSync(v100PublicXpi)) {
-    const v100Sha = crypto.createHash('sha256').update(fs.readFileSync(v100PublicXpi)).digest('hex');
-    updatesList.push({
-        version: '1.0.0',
-        update_link: 'https://temp.lunvex.uk/downloads/extensions/lunvex-mail-companion-firefox-v1.0.0.xpi',
-        update_hash: `sha256:${v100Sha}`,
-        applications: {
-            gecko: {
-                strict_min_version: '128.0',
-            },
-        },
-    });
-}
-
-if (fs.existsSync(versionedPublicXpi)) {
-    const xpiSha = crypto.createHash('sha256').update(fs.readFileSync(versionedPublicXpi)).digest('hex');
-    firefoxMeta = {
-        id: 'companion@lunvex.uk',
-        minBrowserVersion: '140.0',
-        signingStatus: 'signed',
-        downloadUrl: `/downloads/extensions/lunvex-mail-companion-firefox-v${VERSION}.xpi`,
-        updateManifestUrl: '/downloads/extensions/updates.json',
-        sha256: xpiSha,
-    };
-    updatesList.push({
-        version: VERSION,
-        update_link: `https://temp.lunvex.uk/downloads/extensions/lunvex-mail-companion-firefox-v${VERSION}.xpi`,
+const updatesByVer = new Map();
+for (const fname of fs.readdirSync(PUBLIC_EXT_DIR).sort()) {
+    const m = /^lunvex-mail-companion-firefox-v(\d+\.\d+\.\d+)\.xpi$/.exec(fname);
+    if (!m) continue;
+    const ver = m[1];
+    const xpiPath = path.join(PUBLIC_EXT_DIR, fname);
+    const xpiSha = crypto.createHash('sha256').update(fs.readFileSync(xpiPath)).digest('hex');
+    updatesByVer.set(ver, {
+        version: ver,
+        update_link: `https://temp.lunvex.uk/downloads/extensions/${fname}`,
         update_hash: `sha256:${xpiSha}`,
         applications: {
             gecko: {
-                strict_min_version: '140.0',
+                strict_min_version: ver === '1.0.0' ? '128.0' : '140.0',
             },
         },
     });
+    if (ver === VERSION) {
+        firefoxMeta = {
+            id: 'companion@lunvex.uk',
+            minBrowserVersion: '140.0',
+            signingStatus: 'signed',
+            downloadUrl: `/downloads/extensions/${fname}`,
+            updateManifestUrl: '/downloads/extensions/updates.json',
+            sha256: xpiSha,
+        };
+    }
 }
+const cmpSemver = (a, b) => {
+    const pa = a.split('.').map(Number);
+    const pb = b.split('.').map(Number);
+    for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+        const diff = (pa[i] || 0) - (pb[i] || 0);
+        if (diff !== 0) return diff;
+    }
+    return 0;
+};
+const updatesList = Array.from(updatesByVer.values()).sort((a, b) => cmpSemver(a.version, b.version));
 
 const updatesJson = {
     addons: {
@@ -365,8 +370,8 @@ const catalog = {
         sha256: chrInfo.sha256,
     },
     changelog: [
-        'Lunvex Mail Companion v1.0.1: fixed immediate account sync after revoke and reconnect with session-epoch isolation.',
-        'Adaptive popup sizing, legible typography across 100-150% scale, and Firefox 140.0+ compatibility manifest updates.',
+        'Lunvex Mail Companion v1.0.2: compact 125/150% top bar, full-width domain selector at zoomed/RU scales, and theme-matched scrollbars.',
+        'Firefox 140.0+ (Android 142.0+) manifest alignment, epoch-isolated reconnect sync, and adaptive popup sizing.',
     ],
 };
 

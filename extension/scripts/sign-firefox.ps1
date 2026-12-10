@@ -147,11 +147,11 @@ try {
     $PublicVersionedXpiPath = Join-Path $PublicExtDir $NamedXpi
     $PublicXpiPath = Join-Path $PublicExtDir "lunvex-mail-companion-firefox.xpi"
 
-    # Preserve signed v1.0.0 XPI for incremental Firefox update testing before writing v1.0.1 metadata
-    $V100ReleaseXpi = Join-Path $ReleaseExtDir "lunvex-mail-companion-firefox-v1.0.0.xpi"
-    $V100PublicXpi = Join-Path $PublicExtDir "lunvex-mail-companion-firefox-v1.0.0.xpi"
-    if (Test-Path -LiteralPath $V100ReleaseXpi) {
-        Copy-Item -Force -LiteralPath $V100ReleaseXpi -Destination $V100PublicXpi
+    # Preserve all historical signed XPI files (v1.0.0, v1.0.1, etc.) before writing current metadata
+    Get-ChildItem -LiteralPath $ReleaseExtDir -Filter "lunvex-mail-companion-firefox-v*.xpi" | ForEach-Object {
+        if ($_.Name -ne $NamedXpi) {
+            Copy-Item -Force -LiteralPath $_.FullName -Destination (Join-Path $PublicExtDir $_.Name)
+        }
     }
 
     # Publish signed XPI files BEFORE updating catalog.json and updates.json
@@ -175,26 +175,27 @@ try {
     [System.IO.File]::WriteAllText($CatalogPath, ($CatalogObj | ConvertTo-Json -Depth 10) + "`n", [System.Text.UTF8Encoding]::new($false))
 
     $UpdatesEntries = @()
-    if (Test-Path -LiteralPath $V100PublicXpi) {
-        $V100Sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $V100PublicXpi).Hash.ToLowerInvariant()
-        $UpdatesEntries += [ordered]@{
-            version = "1.0.0"
-            update_link = "https://temp.lunvex.uk/downloads/extensions/lunvex-mail-companion-firefox-v1.0.0.xpi"
-            update_hash = "sha256:$V100Sha256"
-            applications = [ordered]@{
-                gecko = [ordered]@{
-                    strict_min_version = "128.0"
-                }
-            }
+    $AllVersionedXpis = Get-ChildItem -LiteralPath $PublicExtDir -Filter "lunvex-mail-companion-firefox-v*.xpi" | Sort-Object {
+        if ($_.Name -match "lunvex-mail-companion-firefox-v(\d+\.\d+\.\d+)\.xpi$") {
+            [version]$Matches[1]
+        } else {
+            [version]"0.0.0"
         }
     }
-    $UpdatesEntries += [ordered]@{
-        version = $Version
-        update_link = "https://temp.lunvex.uk/downloads/extensions/$NamedXpi"
-        update_hash = "sha256:$XpiSha256"
-        applications = [ordered]@{
-            gecko = [ordered]@{
-                strict_min_version = "140.0"
+    foreach ($xpiFile in $AllVersionedXpis) {
+        if ($xpiFile.Name -match "lunvex-mail-companion-firefox-v(\d+\.\d+\.\d+)\.xpi$") {
+            $verStr = $Matches[1]
+            $verSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $xpiFile.FullName).Hash.ToLowerInvariant()
+            $minFfVer = if ($verStr -eq "1.0.0") { "128.0" } else { "140.0" }
+            $UpdatesEntries += [ordered]@{
+                version = $verStr
+                update_link = "https://temp.lunvex.uk/downloads/extensions/$($xpiFile.Name)"
+                update_hash = "sha256:$verSha"
+                applications = [ordered]@{
+                    gecko = [ordered]@{
+                        strict_min_version = $minFfVer
+                    }
+                }
             }
         }
     }

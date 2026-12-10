@@ -1904,7 +1904,7 @@ final class ApiRouter
         }
 
         return [
-            'companionVersion' => '1.0.1',
+            'companionVersion' => '1.0.2',
             'minServerVersion' => '1.4.0',
             'apiVersion' => 'v1',
             'releasedAtUtc' => null,

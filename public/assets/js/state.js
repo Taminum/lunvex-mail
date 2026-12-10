@@ -158,7 +158,7 @@ export function createInitialState() {
         allowRandomAddressGeneration: true,
         enabledTtlPresets: ['10m', '1h', '24h', '7d', 'never'],
         view: 'mail', // 'mail' | 'addresses' | 'settings' | 'admin'
-        settingsTab: 'appearance',
+        settingsTab: 'general',
         settingsMobileDrawerOpen: false,
         adminTab: 'overview',
         adminMobileDrawerOpen: false,
@@ -175,6 +175,8 @@ export function createInitialState() {
             retention: null,
             system: null,
             logs: null,
+            userSecurityTab: 'password',
+            userSecurityUserId: null,
             usersFilter: {
                 q: '',
                 status: 'all',
@@ -323,7 +325,7 @@ export function resetPrivateSessionState(state) {
     state.filterDomains = [];
     state.limits = { globalQuotaBytes: 0, quotaBytes: 0, maxActiveAddresses: 0 };
     state.view = 'mail';
-    state.settingsTab = 'appearance';
+    state.settingsTab = 'general';
     state.settingsMobileDrawerOpen = false;
     state.adminTab = 'overview';
     state.adminMobileDrawerOpen = false;
@@ -340,6 +342,8 @@ export function resetPrivateSessionState(state) {
         retention: null,
         system: null,
         logs: null,
+        userSecurityTab: 'password',
+        userSecurityUserId: null,
         usersFilter: { q: '', status: 'all', role: 'all' },
         domainsFilter: { q: '', status: 'all' },
         logsFilter: {
@@ -354,6 +358,8 @@ export function resetPrivateSessionState(state) {
         backupPreview: null,
         activeDnsModalDomainId: null,
         activeDnsReport: null,
+        userSecurityTab: 'password',
+        userSecurityUserId: null,
     };
     state.selectedScope = { type: 'all' };
     state.activeAddressId = null;

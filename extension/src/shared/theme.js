@@ -5,9 +5,12 @@ export function resolveTheme(pref) {
     return pref === 'light' ? 'light' : 'dark';
 }
 
-export function applyPopupThemeAndScale(prefTheme, uiScale) {
+export function applyPopupThemeAndScale(prefTheme, uiScale, locale = null) {
     const resolved = resolveTheme(prefTheme);
     document.documentElement.setAttribute('data-theme', resolved);
+    if (locale === 'ru' || locale === 'en') {
+        document.documentElement.lang = locale;
+    }
     const scale = ['90', '100', '110', '125', '150'].includes(String(uiScale)) ? String(uiScale) : '100';
     document.documentElement.dataset.uiScale = scale;
     const basePx = 13.5;

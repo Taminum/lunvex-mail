@@ -4,13 +4,18 @@ import { getLocale, t } from '/assets/js/i18n.js';
 import { getSavedReaderHeight, normalizeUiScale } from '/assets/js/state.js';
 
 export const SETTINGS_TABS = [
-    { id: 'appearance', icon: 'sun' },
-    { id: 'mail', icon: 'mail' },
+    { id: 'general', icon: 'sliders-horizontal' },
     { id: 'account', icon: 'shield-check' },
-    { id: 'extensions', icon: 'globe' },
-    { id: 'devices', icon: 'command' },
+    { id: 'integration', icon: 'globe' },
     { id: 'tokens', icon: 'key-round' },
 ];
+
+export function normalizeSettingsTab(raw) {
+    const clean = String(raw || '').trim().toLowerCase();
+    if (clean === 'appearance' || clean === 'mail') return 'general';
+    if (clean === 'extensions' || clean === 'devices') return 'integration';
+    return SETTINGS_TABS.some((tab) => tab.id === clean) ? clean : 'general';
+}
 
 function scopeDescription(scope) {
     const key = `settings.pairScopeDescs.${scope}`;
@@ -260,6 +265,10 @@ export function renderWorkspaceShell(root, state) {
                     <button type="button" id="navAddresses">${escapeHtml(t('nav.addresses'))}</button>
                     <button type="button" id="navAdmin" ${state.role !== 'owner' ? 'hidden' : ''}>${escapeHtml(t('nav.admin'))}</button>
                 </nav>
+                <button type="button" class="outline btn-sm mobile-nav-menu-btn" id="mobileNavMenuBtn" aria-haspopup="menu" aria-expanded="false" aria-controls="mobileNavPopover" aria-label="${escapeHtml(t('nav.menuLabel'))}">
+                    <span id="mobileNavCurrentLabel">${escapeHtml(t('nav.mail'))}</span>
+                    ${iconSvg('chevron-down', 'icon-sm')}
+                </button>
                 <div class="spacer"></div>
                 <span class="live ${state.offline || !state.backendReachable ? 'is-offline' : ''}" id="sync-status" role="status">
                     <i class="dot" aria-hidden="true"></i>
@@ -444,6 +453,9 @@ export function renderWorkspaceShell(root, state) {
         <!-- Reader Actions Menu -->
         <div class="popover-menu popover" id="reader-more-popover" hidden role="menu"></div>
 
+        <!-- Compact Mobile Primary Navigation Menu -->
+        <div class="popover-menu popover" id="mobileNavPopover" hidden role="menu"></div>
+
         <!-- Create / Rename Collection Modal -->
         <dialog id="folderDialog" aria-labelledby="folderDialogTitle">
             <form id="folderForm">
@@ -560,12 +572,12 @@ export function renderWorkspaceShell(root, state) {
         </dialog>
 
         <!-- Admin User Password Reset / Session Revoke Modal -->
-        <dialog id="userSecurityDialog" aria-labelledby="userSecurityTitle">
+        <dialog id="userSecurityDialog" class="dialog-structured dialog-user-security" aria-labelledby="userSecurityTitle">
             <div class="dialog-head">
-                <h2 id="userSecurityTitle">${escapeHtml(t('admin.users.resetPwBtn'))}</h2>
+                <h2 id="userSecurityTitle">${escapeHtml(t('admin.users.securityTitle'))}</h2>
                 <button type="button" class="icon-mini-btn" data-close-dialog="userSecurityDialog" aria-label="${escapeHtml(t('common.close'))}">${iconSvg('x', 'icon-sm')}</button>
             </div>
-            <div id="userSecurityBody"></div>
+            <div class="dialog-structured-body" id="userSecurityBody"></div>
         </dialog>
 
         <!-- Admin Domain Create/Edit Modal -->
@@ -2196,7 +2208,7 @@ export function renderAddressesView(container, state) {
 
 export function renderSettingsView(container, state) {
     if (!container) return;
-    const activeTab = SETTINGS_TABS.some((tab) => tab.id === state.settingsTab) ? state.settingsTab : 'appearance';
+    const activeTab = normalizeSettingsTab(state.settingsTab);
     const mobileNavOpen = Boolean(state.settingsMobileDrawerOpen);
 
     container.innerHTML = `
@@ -2207,7 +2219,7 @@ export function renderSettingsView(container, state) {
                 <div class="settings-side-head">
                     <div class="settings-side-brand">
                         <span class="settings-title-sm">${escapeHtml(t('settings.title'))}</span>
-                        <span class="muted small">v${escapeHtml(state.appVersion || '1.4.0-rc.2')}</span>
+                        <span class="muted small">v${escapeHtml(state.appVersion || '1.4.0-rc.3')}</span>
                     </div>
                     <button type="button" class="icon-btn settings-nav-close-btn" id="settingsCloseNavBtn" aria-label="${escapeHtml(t('common.close'))}">
                         ${iconSvg('panel-left', 'icon-sm')}
@@ -2258,27 +2270,23 @@ export function renderSettingsView(container, state) {
 
 function renderActiveSettingsTab(tab, state) {
     switch (tab) {
-        case 'appearance':
-            return renderSettingsAppearanceTab(state);
-        case 'mail':
-            return renderSettingsMailTab(state);
+        case 'general':
+            return `<div class="settings-two-col">${renderSettingsAppearanceTab(state)}${renderSettingsMailTab(state)}</div>`;
         case 'account':
             return renderSettingsAccountTab(state);
-        case 'extensions':
-            return renderSettingsExtensionsSection(state);
-        case 'devices':
-            return renderSettingsDevicesSection(state);
+        case 'integration':
+            return `<div class="settings-stack">${renderSettingsExtensionsSection(state)}${renderSettingsDevicesSection(state)}</div>`;
         case 'tokens':
             return renderSettingsTokensSection(state);
         default:
-            return renderSettingsAppearanceTab(state);
+            return `<div class="settings-two-col">${renderSettingsAppearanceTab(state)}${renderSettingsMailTab(state)}</div>`;
     }
 }
 
 function renderSettingsAppearanceTab(state) {
     const curScale = normalizeUiScale(state.settings.uiScale || state.settings.fontSize || '100');
     return `
-        <section class="settings-card settings-form-card">
+        <section class="settings-card">
             <h2>${escapeHtml(t('settings.appearanceGroup'))}</h2>
 
             <div class="form-field">
@@ -2321,7 +2329,7 @@ function renderSettingsAppearanceTab(state) {
 function renderSettingsMailTab(state) {
     const ttlChoices = ['10m', '1h', '24h', '7d', 'never'];
     return `
-        <section class="settings-card settings-form-card">
+        <section class="settings-card">
             <h2>${escapeHtml(t('settings.mailGroup'))}</h2>
 
             <div class="form-field">
@@ -2354,8 +2362,7 @@ function renderSettingsAccountTab(state) {
     const doms = Array.isArray(state.domains) ? state.domains : [];
 
     return `
-        <section class="settings-card settings-form-card">
-            <h2>${escapeHtml(t('settings.accountGroup'))}</h2>
+        <section class="settings-card settings-account-card">
             <div class="admin-kv-list">
                 <div class="admin-kv-row">
                     <span>${escapeHtml(t('settings.signedInAs'))}</span>
@@ -2411,7 +2418,7 @@ function renderSettingsExtensionsSection(state) {
     const cwsAvailable = Boolean(chr.cwsPublished && typeof chr.cwsUrl === 'string' && chr.cwsUrl !== '');
     const chrZipAvailable = typeof chr.zipUrl === 'string' && chr.zipUrl !== '';
     const changelogItems = Array.isArray(cat?.changelog) ? cat.changelog : [];
-    const ver = cat?.companionVersion || '1.0.1';
+    const ver = cat?.companionVersion || '1.0.2';
     const minSrv = cat?.minServerVersion || '1.4.0';
     const minFfBrowser = ff.minBrowserVersion || '140.0';
     const minChrBrowser = chr.minBrowserVersion || '116';
@@ -2426,13 +2433,7 @@ function renderSettingsExtensionsSection(state) {
                     <span class="admin-badge is-muted mono">${escapeHtml(t('settings.extMinServer'))}: ${escapeHtml(minSrv)}+</span>
                     <span class="admin-badge is-muted">${escapeHtml(t('settings.extReleased'))}: ${escapeHtml(relUtc)}</span>
                 </div>
-                <div class="ext-actions-row">
-                    <span class="small muted">${escapeHtml(t('settings.extDeviceCountHint', { count: activeDevCount }))}</span>
-                    <button type="button" class="outline btn-sm" data-settings-tab="devices">
-                        ${iconSvg('command', 'icon-sm')}
-                        <span>${escapeHtml(t('settings.extManageDevicesLink'))}</span>
-                    </button>
-                </div>
+                <span class="small muted">${escapeHtml(t('settings.extDeviceCountHint', { count: activeDevCount }))}</span>
             </div>
 
             <div class="reader-notice is-info ext-mobile-note">${iconSvg('globe', 'icon-sm')}<span>${escapeHtml(t('settings.extMobileNotice'))}</span></div>
@@ -2625,10 +2626,7 @@ function renderSettingsTokensSection(state) {
     return `
         <section class="settings-card">
             <div class="settings-section-head">
-                <div>
-                    <h2>${escapeHtml(t('settings.apiTokensTitle'))}</h2>
-                    <p class="field-hint">${escapeHtml(t('settings.apiTokensNote'))}</p>
-                </div>
+                <p class="field-hint" style="margin:0;">${escapeHtml(t('settings.apiTokensNote'))}</p>
                 <div class="ext-actions-row">
                     <button type="button" class="primary btn-sm" id="settingsCreatePatBtn">
                         ${iconSvg('plus', 'icon-sm')}
