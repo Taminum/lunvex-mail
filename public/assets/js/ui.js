@@ -2219,7 +2219,7 @@ export function renderSettingsView(container, state) {
                 <div class="settings-side-head">
                     <div class="settings-side-brand">
                         <span class="settings-title-sm">${escapeHtml(t('settings.title'))}</span>
-                        <span class="muted small">v${escapeHtml(state.appVersion || '1.4.0-rc.3')}</span>
+                        <span class="muted small">v${escapeHtml(state.appVersion || '1.4.0')}</span>
                     </div>
                     <button type="button" class="icon-btn settings-nav-close-btn" id="settingsCloseNavBtn" aria-label="${escapeHtml(t('common.close'))}">
                         ${iconSvg('panel-left', 'icon-sm')}

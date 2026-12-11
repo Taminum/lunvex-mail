@@ -1,27 +1,30 @@
-# Lunvex Mail `v1.4.0-rc.3` — VPS Upgrade & Rollback Handoff (`v1.3.0` / `v1.4.0-rc.2` -> `v1.4.0-rc.3`)
+# Lunvex Mail `v1.4.0` Stable — Production Upgrade & Rollback Handoff (`v1.4.0-rc.3` / `v1.3.0` -> `v1.4.0`)
 
-This handoff guides either a **`v1.3.0`** -> **`v1.4.0-rc.3`** upgrade or an in-place **`v1.4.0-rc.1` / `v1.4.0-rc.2` -> `v1.4.0-rc.3`** fast-path update.
+This handoff guides promoting the active production host from **`v1.4.0-rc.3`** -> **`v1.4.0` Stable** (zero-DDL fast path, completing the actual production path **`v1.4.0-rc.1` -> `v1.4.0-rc.3` -> `v1.4.0`**) or upgrading an earlier **`v1.3.0`** / **`v1.4.0-rc.2`** host cleanly.
 
-> **Schema, Nginx & Security Summary (`v1.4.0-rc.3`):**
-> - **Migration `007_v140_browser_integration.sql` (unchanged from `v1.4.0-rc.1` / `v1.4.0-rc.2`):** When upgrading from `v1.3.0`, applies 5 normalized integration tables (`api_pairing_flows`, `api_devices`, `api_tokens`, `api_idempotency_keys`, `api_rate_limits`) without modifying existing `v1.3.0` tables/views. **Upgrading from `v1.4.0-rc.1` or `v1.4.0-rc.2` -> `v1.4.0-rc.3` introduces zero DB DDL (`appliedMigrations: []`)** and needs no temporary DDL `GRANT`s; active `rc.1`/`rc.2` users, messages, Companion devices, and PATs remain intact.
-> - **Temporary DDL Privileges (only when coming from `v1.3.0`):** Grant `CREATE, ALTER, INDEX, REFERENCES` on `lunvex_mail.*` to `lunvex_app` strictly during `bin/migrate.php` and **REVOKE immediately afterwards** (`SHOW GRANTS` must confirm CRUD-only `SELECT, INSERT, UPDATE, DELETE` runtime access).
+> **Schema, Nginx & Security Summary (`v1.4.0` Stable):**
+> - **Migration `007_v140_browser_integration.sql` (unchanged since `v1.4.0-rc.1`):** Applies 5 normalized integration tables (`api_pairing_flows`, `api_devices`, `api_tokens`, `api_idempotency_keys`, `api_rate_limits`) without modifying existing `v1.3.0` tables/views. **Upgrading from `v1.4.0-rc.1` / `v1.4.0-rc.2` / `v1.4.0-rc.3` -> `v1.4.0` introduces zero DB DDL (`appliedMigrations: []`)** and needs no temporary DDL `GRANT`s; all active users, domains, addresses, messages, collections, settings, PATs, and paired Companion devices remain intact.
+> - **Temporary DDL Privileges (only when coming from `v1.3.0`):** Grant `CREATE, ALTER, INDEX, REFERENCES` on `lunvex_mail.*` to `lunvex_app` strictly during `bin/migrate.php` and **REVOKE immediately afterwards** (`SHOW GRANTS` must confirm CRUD-only `SELECT, INSERT, UPDATE, DELETE` runtime access). Do **not** alter `lunvex_app` grants when coming from `v1.4.0-rc.*`.
 > - **Ingest & Postfix Roles Unchanged:** `lunvex_ingest` and `lunvex_postfix` require **no new grants** and **no Postfix config changes**.
-> - **Nginx `/downloads/extensions/` Location:** Ensure the read-only `location ^~ /downloads/extensions/` block from [deploy/nginx/lunvex-mail.conf.template](deploy/nginx/lunvex-mail.conf.template) is present before `location = /` (`autoindex off`, MIME `application/x-xpinstall xpi`, `application/zip zip`, `application/json json`, `X-Content-Type-Options "nosniff" always`, `Cache-Control "no-cache"`, `try_files $uri =404`, and zero `Content-Disposition: attachment` on `.xpi` responses).
+> - **Nginx `/downloads/extensions/` Location (already active on `v1.4.0-rc.1`/`rc.3` VPS):** Ensure the read-only `location ^~ /downloads/extensions/` block from [deploy/nginx/lunvex-mail.conf.template](deploy/nginx/lunvex-mail.conf.template) is present before `location = /` (`autoindex off`, MIME `application/x-xpinstall xpi`, `application/zip zip`, `application/json json`, `X-Content-Type-Options "nosniff" always`, `Cache-Control "no-cache"`, `try_files $uri =404`, and zero `Content-Disposition: attachment` on `.xpi` responses).
 > - **Backup Manifest `v5` Safety:** Integration tables (`api_*`) remain excluded from backups (`EXCLUDED_TABLES_POLICY`) and wiped on restore alongside an `owner_auth_epoch_*` increment.
-> - **Side-by-Side Extension Downloads Bundled Inside Tarball:** `lunvex-mail-v1.4.0-rc.3.tar.gz` ships pre-built **Companion `v1.0.2`** (`lunvex-mail-companion-firefox-v1.0.2.xpi` AMO unlisted-signed for `Firefox 140.0+` / `Android 142.0+`, compatibility copy `lunvex-mail-companion-firefox.xpi`, preserved `lunvex-mail-companion-firefox-v1.0.0.xpi` & `lunvex-mail-companion-firefox-v1.0.1.xpi` for existing browser installs, `lunvex-mail-companion-chromium.zip`, `catalog.json`, and 3-entry `updates.json`). No Node.js runtime or Mozilla AMO secret is ever needed on the VPS.
+> - **Companion `v1.0.2` Artifacts Preserved Identically:** `lunvex-mail-v1.4.0.tar.gz` bundles the exact unchanged **Companion `v1.0.2`** deliverables already verified in production (`lunvex-mail-companion-firefox-v1.0.2.xpi` `42973` B SHA-256 `a0adc538564da9326ac98a1f42e7bbf7db6f42d12cc638f18f97dec0277c0d64`, `firefox.xpi`, preserved `v1.0.1.xpi` & `v1.0.0.xpi`, `lunvex-mail-companion-chromium.zip` `32155` B SHA-256 `84b0619d16aeaae19ec3749223c78fbd9401ea229ef4cc91d8192a32848c062a`, `catalog.json`, and 3-entry `updates.json`).
 
 ---
 
 ## 1. Mandatory Pre-Upgrade Snapshot
 
-Verify the active release symlink and create a pre-upgrade full backup under `lunvex-backup`:
+Verify the active release symlink (`/opt/lunvex-mail/releases/lunvex-mail-v1.4.0-rc.3` on production) and create a pre-upgrade full backup under `lunvex-backup`:
 
 ```bash
 readlink -f /opt/lunvex-mail/app
 
+PRE_DIR="/var/backups/lunvex-mail/local/pre-v140-stable-$(date -u +%Y%m%d-%H%M%S)"
 sudo -u lunvex-backup LUNVEX_ENV_FILE=/etc/lunvex-mail/.env \
-  php /opt/lunvex-mail/app/bin/backup.php --mode=full \
-  --output=/var/backups/lunvex-mail/local/pre-v140-$(date -u +%Y%m%d-%H%M%S)
+  php /opt/lunvex-mail/app/bin/backup.php --mode=full --output="$PRE_DIR"
+
+sudo -u lunvex-backup LUNVEX_ENV_FILE=/etc/lunvex-mail/.env \
+  php /opt/lunvex-mail/app/bin/restore.php --from="$PRE_DIR" --dry-run
 ```
 
 ---
@@ -39,27 +42,27 @@ sudo systemctl stop php8.5-fpm   # or php8.3-fpm if running PHP 8.3
 
 ---
 
-## 3. Unpack `v1.4.0-rc.3` & Verify Dependencies / Permissions
+## 3. Unpack `v1.4.0` & Verify Dependencies / Permissions
 
 ```bash
-sha256sum -c lunvex-mail-v1.4.0-rc.3.tar.gz.sha256
+sha256sum -c lunvex-mail-v1.4.0.tar.gz.sha256
 sudo mkdir -p /opt/lunvex-mail/releases
-sudo tar -xzf lunvex-mail-v1.4.0-rc.3.tar.gz -C /opt/lunvex-mail/releases
+sudo tar -xzf lunvex-mail-v1.4.0.tar.gz -C /opt/lunvex-mail/releases
 
-cd /opt/lunvex-mail/releases/lunvex-mail-v1.4.0-rc.3
-sudo composer install --no-dev --optimize-autoloader --no-interaction
+cd /opt/lunvex-mail/releases/lunvex-mail-v1.4.0
+sudo COMPOSER_ALLOW_SUPERUSER=1 composer install --no-dev --optimize-autoloader --no-interaction
 composer check-platform-reqs --no-dev
 
-sudo chown -R root:lunvex /opt/lunvex-mail/releases/lunvex-mail-v1.4.0-rc.3
-sudo chmod 0755 /opt/lunvex-mail/releases/lunvex-mail-v1.4.0-rc.3 /opt/lunvex-mail/releases/lunvex-mail-v1.4.0-rc.3/public
-sudo chmod -R a+rX /opt/lunvex-mail/releases/lunvex-mail-v1.4.0-rc.3/public
+sudo chown -R root:lunvex /opt/lunvex-mail/releases/lunvex-mail-v1.4.0
+sudo chmod 0755 /opt/lunvex-mail/releases/lunvex-mail-v1.4.0 /opt/lunvex-mail/releases/lunvex-mail-v1.4.0/public
+sudo chmod -R a+rX /opt/lunvex-mail/releases/lunvex-mail-v1.4.0/public
 ```
 
 Verify extension deliverables exist and are world-readable under `public/downloads/extensions/`:
 
 ```bash
-ls -la /opt/lunvex-mail/releases/lunvex-mail-v1.4.0-rc.3/public/downloads/extensions/
-# Expected (7 files):
+ls -la /opt/lunvex-mail/releases/lunvex-mail-v1.4.0/public/downloads/extensions/
+# Expected (7 files, identical to v1.4.0-rc.3):
 #   catalog.json
 #   updates.json
 #   lunvex-mail-companion-firefox-v1.0.2.xpi
@@ -69,25 +72,24 @@ ls -la /opt/lunvex-mail/releases/lunvex-mail-v1.4.0-rc.3/public/downloads/extens
 #   lunvex-mail-companion-chromium.zip
 ```
 
-Keep existing `/etc/lunvex-mail/rclone` (`0700`/`0600` `lunvex-backup:lunvex-backup`) and `/var/backups/lunvex-mail` (`2750` `lunvex-backup:lunvex`) untouched.
+Keep existing `/opt/lunvex-mail/releases/lunvex-mail-v1.4.0-rc.3` (rollback target), `/etc/lunvex-mail/rclone` (`0700`/`0600` `lunvex-backup:lunvex-backup`), and `/var/backups/lunvex-mail` (`2750` `lunvex-backup:lunvex`) untouched.
 
 ---
 
-## 4. Switch Symlink, Verify Migration `007`, and Revoke Temporary DDL
+## 4. Switch Symlink & Verify Zero Pending Migrations (`v1.4.0-rc.3` -> `v1.4.0`)
 
-- **Fast-path (`v1.4.0-rc.1` / `v1.4.0-rc.2` -> `v1.4.0-rc.3`, `007` already applied):** zero DB DDL required; switch the symlink and run `bin/migrate.php` under CRUD-only `lunvex_app` (`appliedMigrations: []`).
-- **If upgrading from `v1.3.0`:** grant temporary DDL strictly for migration `007` and revoke immediately afterward:
+- **Fast-path (`v1.4.0-rc.1` / `v1.4.0-rc.2` / `v1.4.0-rc.3` -> `v1.4.0`, `007` already applied):** zero DB DDL required; switch the symlink and run `bin/migrate.php` under unchanged CRUD-only `lunvex_app` (`appliedMigrations: []`).
+- **Only if upgrading directly from `v1.3.0`:** grant temporary DDL (`CREATE, ALTER, INDEX, REFERENCES`) strictly for migration `007` and revoke immediately afterward:
 
 ```bash
-# 1. Only when coming from v1.3.0 (skip when coming from v1.4.0-rc.1 or v1.4.0-rc.2):
-sudo mariadb -e "GRANT CREATE, ALTER, INDEX, REFERENCES ON lunvex_mail.* TO 'lunvex_app'@'127.0.0.1'; FLUSH PRIVILEGES;"
+# 1. ONLY when coming from v1.3.0 (SKIP when coming from v1.4.0-rc.1 / rc.2 / rc.3):
+# sudo mariadb -e "GRANT CREATE, ALTER, INDEX, REFERENCES ON lunvex_mail.* TO 'lunvex_app'@'127.0.0.1'; FLUSH PRIVILEGES;"
 
-# 2. Switch release symlink and apply/verify migration 007_v140_browser_integration
-sudo ln -sfn /opt/lunvex-mail/releases/lunvex-mail-v1.4.0-rc.3 /opt/lunvex-mail/app
+# 2. Switch release symlink and verify zero pending migrations
+sudo ln -sfn /opt/lunvex-mail/releases/lunvex-mail-v1.4.0 /opt/lunvex-mail/app
 sudo -u lunvex LUNVEX_ENV_FILE=/etc/lunvex-mail/.env php /opt/lunvex-mail/app/bin/migrate.php
 
-# 3. Ensure temporary DDL privileges are revoked (keep CRUD only)
-sudo mariadb -e "REVOKE CREATE, ALTER, INDEX, REFERENCES ON lunvex_mail.* FROM 'lunvex_app'@'127.0.0.1'; FLUSH PRIVILEGES;" 2>/dev/null || true
+# 3. Confirm lunvex_app runtime grants stay strictly CRUD-only
 sudo mariadb -e "SHOW GRANTS FOR 'lunvex_app'@'127.0.0.1';"
 ```
 
@@ -159,32 +161,25 @@ curl -o /dev/null -s -w "%{http_code}\n" https://temp.lunvex.uk/downloads/extens
 
 ---
 
-## 8. Post-Upgrade Live HTTPS Acceptance Checklist (`v1.4.0-rc.3`)
+## 8. Post-Upgrade Live HTTPS Smoke Checklist (`v1.4.0` Stable)
 
-1. Hard-reload web UI (`Ctrl+Shift+R`) -> verify `v1.4.0-rc.3`, Service Worker **`lunvex-shell-v1.4.0-rc.3`**, and preserved existing Owner/User mailboxes, domains, collections, messages, PATs, and Companion devices.
-2. Open **Settings** (`#settings/general`) -> confirm mail left sidebar stays hidden inside Settings, inspect the 2-column *Appearance* + *Mail & notifications* layout, switch cleanly across all 4 tabs (`General`, `Account & security`, `Browser integration`, `API tokens`), verify legacy routes (`#settings/appearance`, `#settings/extensions`, `#settings/devices`) redirect seamlessly, and click **Back to Mail** confirming active mailbox/reader state remains intact. Verify compact `#mobileNavMenuBtn` popover navigation at `360px` / `390px` and `150%` scale.
-3. Open **Settings -> Browser integration** (`#settings/integration`):
-   - Confirm **Firefox (Primary)** shows **`v1.0.2`**, **`Signed XPI (AMO Unlisted)`**, `Firefox 140.0+`, and matching SHA-256 (`a0adc538564da9326ac98a1f42e7bbf7db6f42d12cc638f18f97dec0277c0d64`) inside **Release details**, directly above **Connected browser extensions**.
-   - **Live Auto-Update check (`v1.0.0` / `v1.0.1 -> v1.0.2`):** In a regular Firefox Release profile with Companion `v1.0.0` or `v1.0.1` installed, open `about:addons` -> gear menu -> **Check for Updates** and confirm Firefox discovers and upgrades seamlessly to **`v1.0.2`** via `updates.json`.
-   - **Direct HTTPS Install check:** In a clean regular Firefox Release profile, click **Install for Firefox** (`href="/downloads/extensions/lunvex-mail-companion-firefox-v1.0.2.xpi"`, without `download`) and confirm Firefox triggers its native add-on installation prompt over HTTPS instead of only saving a file; also confirm **Download XPI** works as manual fallback.
-   - Verify Companion `v1.0.2` popup at `125%` / `150%` EN & RU (Dark and Light themes): non-truncated header, clickable gear button, full domain strings in stacked selectors, themed scrollbars, and immediate reconnect sync across repeated revoke -> reconnect cycles.
-4. Verify Chromium manual ZIP download (`Download Chromium ZIP`, SHA-256 `84b0619d16aeaae19ec3749223c78fbd9401ea229ef4cc91d8192a32848c062a`), unpacked load/reload in `chrome://extensions`, and PAT creation + `Authorization: Bearer` check.
-5. Verify **Administration -> Users -> Security & sessions** displays a fixed header, 3 tabs (*Password*, *Active sessions*, *Devices & API tokens*), internally scrolling body, fixed *Close* footer, wiped password inputs on tab switches, and immediate counter refresh.
+1. Hard-reload web UI (`Ctrl+Shift+R`) -> verify UI reports **`v1.4.0`**, Service Worker cache **`lunvex-shell-v1.4.0`**, and all existing Owner/User mailboxes, domains, collections, addresses, messages, PATs, and Companion devices remain intact.
+2. Open **Settings -> Browser integration** (`#settings/integration`): confirm **Firefox (Primary)** still serves **Companion `v1.0.2`** (`Signed XPI (AMO Unlisted)`, `Firefox 140.0+`, SHA-256 `a0adc538564da9326ac98a1f42e7bbf7db6f42d12cc638f18f97dec0277c0d64`) and **Chromium ZIP** serves `84b0619d16aeaae19ec3749223c78fbd9401ea229ef4cc91d8192a32848c062a`, with already-paired Companion `v1.0.2` profiles syncing without re-pairing.
+3. Verify `/sw.js` serves `lunvex-shell-v1.4.0` and run a quick `curl -fsSI https://temp.lunvex.uk/downloads/extensions/lunvex-mail-companion-firefox-v1.0.2.xpi` confirming `application/x-xpinstall` and zero `Content-Disposition: attachment`.
 
 ---
 
-## 9. Safe Rollback (`v1.4.0-rc.3` -> `v1.4.0-rc.2` / `v1.4.0-rc.1` or `v1.3.0`)
+## 9. Safe Rollback (`v1.4.0` -> `v1.4.0-rc.3` / `v1.4.0-rc.1` or `v1.3.0`)
 
-Because migration `007` adds only the isolated `api_*` tables without changing any schema between `v1.4.0-rc.1`, `v1.4.0-rc.2`, and `v1.4.0-rc.3`, rolling back to `v1.4.0-rc.2` / `v1.4.0-rc.1` (zero DB change) or back to `v1.3.0` is fully non-destructive for all users, domains, collections, addresses, and messages:
+Because migration `007` adds only the isolated `api_*` tables without changing any schema between `v1.4.0-rc.1`, `v1.4.0-rc.2`, `v1.4.0-rc.3`, and `v1.4.0` Stable, rolling back to `v1.4.0-rc.3` (zero DB or extension change) or earlier `v1.4.0-rc.1` / `v1.3.0` is fully non-destructive for all users, domains, collections, addresses, and messages:
 
 ```bash
 sudo systemctl stop postfix lunvex-queue-probe.timer lunvex-collector.timer lunvex-backup-worker.timer lunvex-cleanup.timer php8.5-fpm
-# Target v1.4.0-rc.2 (or v1.4.0-rc.1 / v1.3.0)
-sudo ln -sfn /opt/lunvex-mail/releases/lunvex-mail-v1.4.0-rc.2 /opt/lunvex-mail/app
+sudo ln -sfn /opt/lunvex-mail/releases/lunvex-mail-v1.4.0-rc.3 /opt/lunvex-mail/app
 sudo -u lunvex LUNVEX_ENV_FILE=/etc/lunvex-mail/.env php /opt/lunvex-mail/app/bin/quota-reconcile.php --json
 sudo systemctl start php8.5-fpm postfix
 sudo systemctl reload nginx
 sudo systemctl enable --now lunvex-queue-probe.timer lunvex-collector.timer lunvex-cleanup.timer lunvex-backup-worker.timer
 ```
 
-> **Note on already-updated Companion `v1.0.2` browsers during rollback:** Browser Firefox profiles that already auto-updated to Companion `v1.0.2` stay compatible with `/api/v1/*` on `v1.4.0-rc.2` and `v1.4.0-rc.1` (no breaking API contract changes); rolling back the web release only rolls back web UI polish and reverts `/downloads/extensions/` to the prior Companion version.
+> **Compatibility note:** Between `v1.4.0-rc.3` and `v1.4.0` Stable there are zero API contract, schema, UI layout, or Companion `v1.0.2` binary differences; paired browsers stay seamlessly connected across forward promotion and rollback.

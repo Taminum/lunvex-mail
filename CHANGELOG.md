@@ -7,7 +7,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ## [Unreleased]
 
-- **`v1.4.0-rc.3` (`Browser Integration — Final Polish & Visual UX`)** ready on `feat/v1.4.0-browser-integration` pending live HTTPS VPS deployment, native Firefox direct `.xpi` prompt verification, and `v1.0.0` / `v1.0.1` -> `v1.0.2` auto-update acceptance prior to merging `main` as `v1.4.0`.
+- Stage **`v1.4.0` (`Browser Integration`)** completed and published on `main` (next milestone development held pending explicit planning).
+
+## [1.4.0] - 2026-12-11
+
+### Promoted to Stable Release (`Browser Integration`)
+- Promoted **`v1.4.0`** as the stable **Browser Integration** release on `main` following Owner approval of live VPS production acceptance and 8/8 regular desktop Firefox manual verification scenarios on `v1.4.0-rc.3` with **Lunvex Mail Companion `v1.0.2`** (zero code, design, DB schema, API contract, security-boundary, or extension package changes beyond removing `-rc.3` from version/SW identifiers and updating release/API documentation).
+- **Production Deployment & Upgrade Path Verified:** Documented actual production VPS transition **`v1.4.0-rc.1 -> v1.4.0-rc.3 -> v1.4.0`** (zero DB DDL beyond migration `007`, preserved Companion `v1.0.2` signed XPI `a0adc538...` + `v1.0.0`/`v1.0.1` update history + Chromium ZIP `84b0619d...`, pre-upgrade full backup + `--dry-run`, `preflight`, `quota-reconcile`, Postfix, systemd timers, encrypted Google Drive `worker.php --test-remote`, live HTTPS artifact/MIME probes, and end-to-end Postfix + API v1 + PKCE + refresh/revoke verification).
+- **Release Version, SW & API Documentation Alignment:** Bumped `AppVersion::VERSION` to `'1.4.0'`, `public/sw.js` `SHELL_CACHE` to `'lunvex-shell-v1.4.0'`, UI fallback labels in `admin.js`/`ui.js` to `'1.4.0'`, and updated [docs/api.md](docs/api.md), [docs/openapi-v1.yaml](docs/openapi-v1.yaml), [docs/acceptance.md](docs/acceptance.md), [docs/release-checklist.md](docs/release-checklist.md), [README.md](README.md), [ROADMAP.md](ROADMAP.md), and [UPDATE_HANDOFF.md](UPDATE_HANDOFF.md).
 
 ## [1.4.0-rc.3] - 2026-12-10
 

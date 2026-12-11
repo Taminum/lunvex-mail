@@ -3,7 +3,7 @@ info:
   title: Lunvex Mail Integration API
   version: 1.0.0
   description: |
-    Versioned receive-only REST API (`/api/v1/*`) for Lunvex Mail Companion and scoped Personal API Tokens (PAT).
+    Versioned receive-only REST API (`/api/v1/*`) shipped in **Lunvex Mail `v1.4.0`** for **Lunvex Mail Companion `v1.0.2`** and scoped Personal API Tokens (PAT).
     Cookies and CSRF are intentionally excluded from `/api/v1/*`; authenticated routes accept only
     `Authorization: Bearer <token>` over HTTPS with `Cache-Control: no-store`.
 servers:

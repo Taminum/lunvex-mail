@@ -1,6 +1,6 @@
 # Public Release Checklist
 
-Private release candidate **`v1.4.0-rc.3`** (**Browser Integration — Final Polish**, branch `feat/v1.4.0-browser-integration`, Companion `v1.0.2`, built on verified `v1.3.0` stable `main`) is ready for VPS deployment and live HTTPS Firefox install / `v1.0.0` & `v1.0.1 -> v1.0.2` auto-update acceptance while public repository visibility, `LICENSE` copyright holder notice, public AMO/CWS listings, and public GitHub Releases remain held pending explicit owner sign-off. Complete these remaining items before making the `lunvex-mail` GitHub repository public or publishing a public GitHub Release:
+Stable release **`v1.4.0`** (**Browser Integration**, merged to `main` from `feat/v1.4.0-browser-integration` following approved live VPS production acceptance and 8/8 Firefox verification on `v1.4.0-rc.3`, bundled with signed **Companion `v1.0.2`**) is complete while public repository visibility, `LICENSE` copyright holder notice, public AMO/CWS listings, and public GitHub Releases remain held pending explicit owner sign-off. Complete these remaining items before making the `lunvex-mail` GitHub repository public or publishing a public GitHub Release:
 
 1. **Confirm License Copyright Holder:** Replace `[Copyright holder name to be finalized prior to public release]` in [LICENSE](../LICENSE) with the agreed copyright notice.
 2. **Secret & Provenance Audit:**
