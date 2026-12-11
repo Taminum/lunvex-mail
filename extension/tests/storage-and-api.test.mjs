@@ -97,7 +97,7 @@ test('LunvexApiClient single-flights concurrent token refreshes and retries once
     let refreshCalls = 0;
     const seenUrls = [];
     const client = new LunvexApiClient({
-        origin: 'https://temp.lunvex.uk',
+        origin: 'https://mail.example.com',
         storage,
         config: EXT_CONFIG,
         fetchImpl: async (url, opts) => {
@@ -150,7 +150,7 @@ test('LunvexApiClient parses Retry-After on 429 and wipes credentials on TOKEN_R
 
     let mode = 'rate_limit';
     const client = new LunvexApiClient({
-        origin: 'https://temp.lunvex.uk',
+        origin: 'https://mail.example.com',
         storage,
         config: EXT_CONFIG,
         fetchImpl: async () => {
@@ -234,7 +234,7 @@ test('Session epoch isolation prevents stale revoked 401 and stale cache writes 
     });
 
     const client = new LunvexApiClient({
-        origin: 'https://temp.lunvex.uk',
+        origin: 'https://mail.example.com',
         storage,
         config: EXT_CONFIG,
         fetchImpl: async (_url, opts) => {

@@ -58,6 +58,7 @@ final readonly class AppConfig
         public string $postfixQueueProbePath = '/run/lunvex-mail/postfix-queue.json',
         public int $telemetryStaleSeconds = 300,
         public bool $mailHostIpv6Enabled = false,
+        public ?string $companionExtensionId = null,
     ) {
     }
 
@@ -159,7 +160,27 @@ final readonly class AppConfig
             postfixQueueProbePath: $optionalStr('POSTFIX_QUEUE_PROBE_PATH') ?? '/run/lunvex-mail/postfix-queue.json',
             telemetryStaleSeconds: $toPositiveInt('TELEMETRY_STALE_SECONDS', $get('TELEMETRY_STALE_SECONDS', '300')),
             mailHostIpv6Enabled: $toBool($get('MAIL_HOST_IPV6_ENABLED', 'false')),
+            companionExtensionId: self::normalizeCompanionExtensionId($optionalStr('COMPANION_EXTENSION_ID')),
         );
+    }
+
+    public static function normalizeCompanionExtensionId(?string $raw): ?string
+    {
+        if ($raw === null) {
+            return null;
+        }
+        $trimmed = trim($raw);
+        if ($trimmed === '') {
+            return null;
+        }
+        $isEmailLike = strlen($trimmed) <= 128 && preg_match('/^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/', $trimmed) === 1;
+        $isUuid = preg_match('/^\{[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\}$/', $trimmed) === 1;
+        if (!$isEmailLike && !$isUuid) {
+            throw new RuntimeException(
+                'Configuration key "COMPANION_EXTENSION_ID" must be a valid Firefox add-on ID (email-style or {UUID}).'
+            );
+        }
+        return $trimmed;
     }
 
     public static function normalizePhpFpmService(?string $raw): ?string

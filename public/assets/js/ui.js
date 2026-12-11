@@ -2219,7 +2219,7 @@ export function renderSettingsView(container, state) {
                 <div class="settings-side-head">
                     <div class="settings-side-brand">
                         <span class="settings-title-sm">${escapeHtml(t('settings.title'))}</span>
-                        <span class="muted small">v${escapeHtml(state.appVersion || '1.4.0')}</span>
+                        <span class="muted small">v${escapeHtml(state.appVersion || '1.4.1')}</span>
                     </div>
                     <button type="button" class="icon-btn settings-nav-close-btn" id="settingsCloseNavBtn" aria-label="${escapeHtml(t('common.close'))}">
                         ${iconSvg('panel-left', 'icon-sm')}
@@ -2412,13 +2412,14 @@ function renderSettingsExtensionsSection(state) {
     const ff = cat?.firefox || {};
     const chr = cat?.chromium || {};
     const ffSigned = ff.signingStatus === 'signed' && typeof ff.downloadUrl === 'string' && ff.downloadUrl !== '';
+    const ffNotBuilt = !ffSigned && (!ff.signingStatus || ff.signingStatus === 'not_built');
     const ffStatusBadge = ffSigned
         ? `<span class="admin-badge is-ok">${escapeHtml(t('settings.extStatusSigned'))}</span>`
-        : `<span class="admin-badge is-muted">${escapeHtml(ff.signingStatus === 'pending' ? t('settings.extStatusPending') : t('settings.extStatusUnsigned'))}</span>`;
+        : `<span class="admin-badge is-muted">${escapeHtml(ff.signingStatus === 'pending' ? t('settings.extStatusPending') : (ffNotBuilt ? t('settings.extStatusNotBuilt') : t('settings.extStatusUnsigned')))}</span>`;
     const cwsAvailable = Boolean(chr.cwsPublished && typeof chr.cwsUrl === 'string' && chr.cwsUrl !== '');
     const chrZipAvailable = typeof chr.zipUrl === 'string' && chr.zipUrl !== '';
     const changelogItems = Array.isArray(cat?.changelog) ? cat.changelog : [];
-    const ver = cat?.companionVersion || '1.0.2';
+    const ver = cat?.companionVersion || '1.0.3';
     const minSrv = cat?.minServerVersion || '1.4.0';
     const minFfBrowser = ff.minBrowserVersion || '140.0';
     const minChrBrowser = chr.minBrowserVersion || '116';
@@ -2459,7 +2460,7 @@ function renderSettingsExtensionsSection(state) {
                                        ${iconSvg('download', 'icon-sm')}
                                        <span>${escapeHtml(t('settings.extFirefoxDownloadBtn'))}</span>
                                    </a>`
-                                : `<span class="small muted">${escapeHtml(t('settings.extFirefoxPendingNote'))}</span>`
+                                : `<span class="small muted">${escapeHtml(t(ffNotBuilt ? 'settings.extFirefoxSelfBuildNote' : 'settings.extFirefoxPendingNote'))}</span>`
                         }
                     </div>
                     <details class="ext-details">

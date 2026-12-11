@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import { resolveBuildSettings } from '../src/shared/build-config.mjs';
 
 const EXT_ROOT = path.resolve(import.meta.dirname, '..');
 const REPO_ROOT = path.resolve(EXT_ROOT, '..');
@@ -203,6 +204,9 @@ function buildTarget(target) {
     if (target.browserFamily === 'firefox') {
         manifest.browser_specific_settings = manifest.browser_specific_settings || {};
         manifest.browser_specific_settings.gecko = manifest.browser_specific_settings.gecko || {};
+        if (target.extensionId) {
+            manifest.browser_specific_settings.gecko.id = target.extensionId;
+        }
         if (target.updateUrl) {
             manifest.browser_specific_settings.gecko.update_url = target.updateUrl;
         } else {
@@ -214,8 +218,47 @@ function buildTarget(target) {
     return outDir;
 }
 
+const settings = resolveBuildSettings({ env: process.env, argv: process.argv.slice(2) });
+
 fs.rmSync(DIST_DIR, { recursive: true, force: true });
 fs.mkdirSync(DIST_DIR, { recursive: true });
+
+if (settings.devOnly) {
+    const devTargets = [
+        {
+            name: 'firefox-dev',
+            manifestFile: 'firefox.json',
+            browserFamily: 'firefox',
+            origin: settings.devOrigin,
+            hostPermissions: settings.devHostPermissions,
+            extensionId: settings.extensionId,
+            updateUrl: null,
+            isDevBuild: true,
+        },
+        {
+            name: 'chromium-dev',
+            manifestFile: 'chromium.json',
+            browserFamily: 'chromium',
+            origin: settings.devOrigin,
+            hostPermissions: settings.devHostPermissions,
+            isDevBuild: true,
+        },
+    ];
+
+    for (const t of devTargets) {
+        buildTarget(t);
+    }
+
+    console.log(JSON.stringify({
+        ok: true,
+        mode: 'dev-only',
+        version: VERSION,
+        devOrigin: settings.devOrigin,
+        targets: devTargets.map((t) => t.name),
+    }, null, 2));
+    process.exit(0);
+}
+
 fs.mkdirSync(RELEASE_EXT_DIR, { recursive: true });
 fs.mkdirSync(PUBLIC_EXT_DIR, { recursive: true });
 
@@ -224,17 +267,19 @@ const targets = [
         name: 'firefox-prod',
         manifestFile: 'firefox.json',
         browserFamily: 'firefox',
-        origin: 'https://temp.lunvex.uk',
-        hostPermissions: ['https://temp.lunvex.uk/*'],
-        updateUrl: 'https://temp.lunvex.uk/downloads/extensions/updates.json',
+        origin: settings.origin,
+        hostPermissions: [settings.hostPermission],
+        extensionId: settings.extensionId,
+        updateUrl: settings.updateUrl,
         isDevBuild: false,
     },
     {
         name: 'firefox-dev',
         manifestFile: 'firefox.json',
         browserFamily: 'firefox',
-        origin: 'http://temp.example.test',
-        hostPermissions: ['http://temp.example.test/*', 'http://127.0.0.1/*'],
+        origin: settings.devOrigin,
+        hostPermissions: settings.devHostPermissions,
+        extensionId: settings.extensionId,
         updateUrl: null,
         isDevBuild: true,
     },
@@ -242,24 +287,24 @@ const targets = [
         name: 'chromium-prod',
         manifestFile: 'chromium.json',
         browserFamily: 'chromium',
-        origin: 'https://temp.lunvex.uk',
-        hostPermissions: ['https://temp.lunvex.uk/*'],
+        origin: settings.origin,
+        hostPermissions: [settings.hostPermission],
         isDevBuild: false,
     },
     {
         name: 'chromium-dev',
         manifestFile: 'chromium.json',
         browserFamily: 'chromium',
-        origin: 'http://temp.example.test',
-        hostPermissions: ['http://temp.example.test/*', 'http://127.0.0.1/*'],
+        origin: settings.devOrigin,
+        hostPermissions: settings.devHostPermissions,
         isDevBuild: true,
     },
     {
         name: 'chromium-cws',
         manifestFile: 'chromium.json',
         browserFamily: 'chromium',
-        origin: 'https://temp.lunvex.uk',
-        hostPermissions: ['https://temp.lunvex.uk/*'],
+        origin: settings.origin,
+        hostPermissions: [settings.hostPermission],
         isDevBuild: false,
     },
 ];
@@ -302,7 +347,7 @@ if (fs.existsSync(versionedPublicXpi)) {
 }
 
 let firefoxMeta = {
-    id: 'companion@lunvex.uk',
+    id: settings.extensionId,
     minBrowserVersion: '140.0',
     signingStatus: 'pending',
     downloadUrl: null,
@@ -318,7 +363,7 @@ for (const fname of fs.readdirSync(PUBLIC_EXT_DIR).sort()) {
     const xpiSha = crypto.createHash('sha256').update(fs.readFileSync(xpiPath)).digest('hex');
     updatesByVer.set(ver, {
         version: ver,
-        update_link: `https://temp.lunvex.uk/downloads/extensions/${fname}`,
+        update_link: `${settings.origin}/downloads/extensions/${fname}`,
         update_hash: `sha256:${xpiSha}`,
         applications: {
             gecko: {
@@ -328,7 +373,7 @@ for (const fname of fs.readdirSync(PUBLIC_EXT_DIR).sort()) {
     });
     if (ver === VERSION) {
         firefoxMeta = {
-            id: 'companion@lunvex.uk',
+            id: settings.extensionId,
             minBrowserVersion: '140.0',
             signingStatus: 'signed',
             downloadUrl: `/downloads/extensions/${fname}`,
@@ -350,7 +395,7 @@ const updatesList = Array.from(updatesByVer.values()).sort((a, b) => cmpSemver(a
 
 const updatesJson = {
     addons: {
-        'companion@lunvex.uk': {
+        [settings.extensionId]: {
             updates: updatesList,
         },
     },
@@ -370,7 +415,7 @@ const catalog = {
         sha256: chrInfo.sha256,
     },
     changelog: [
-        'Lunvex Mail Companion v1.0.2: compact 125/150% top bar, full-width domain selector at zoomed/RU scales, and theme-matched scrollbars.',
+        `Lunvex Mail Companion v${VERSION}: parameterized origin and extension ID build pipeline for clean self-hosted deployments.`,
         'Firefox 140.0+ (Android 142.0+) manifest alignment, epoch-isolated reconnect sync, and adaptive popup sizing.',
     ],
 };
@@ -380,7 +425,10 @@ fs.writeFileSync(path.join(PUBLIC_EXT_DIR, 'updates.json'), JSON.stringify(updat
 
 console.log(JSON.stringify({
     ok: true,
+    mode: 'distribution',
     version: VERSION,
+    origin: settings.origin,
+    extensionId: settings.extensionId,
     targets: targets.map((t) => t.name),
     archives: {
         chromium: { file: chrZipName, bytes: chrInfo.bytes, sha256: chrInfo.sha256 },

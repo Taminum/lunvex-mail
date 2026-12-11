@@ -1,0 +1,30 @@
+name: Feature or improvement suggestion
+description: Propose a self-hosted workflow refinement or compatibility fix within Lunvex Mail's receive-only scope.
+title: "[Proposal]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Note:** Lunvex Mail is in **Maintenance & Real-world Usage** mode as a self-hosted, receive-only email manager. Outbound SMTP sending, multi-tenant public signup, and external SaaS dependencies are out of scope.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem statement / real-world need
+      description: Describe the practical self-hosted limitation or friction you encountered.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the minimal API, CLI, or UI improvement and how it preserves receive-only security boundaries.
+    validations:
+      required: true
+  - type: checkboxes
+    id: scope_check
+    attributes:
+      label: Scope confirmation
+      options:
+        - label: This proposal keeps Lunvex Mail receive-only, self-hosted, and free of outbound SMTP or external tracking.
+          required: true

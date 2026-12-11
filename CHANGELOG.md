@@ -7,7 +7,19 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ## [Unreleased]
 
-- Stage **`v1.4.0` (`Browser Integration`)** completed and published on `main` (next milestone development held pending explicit planning).
+- Project is in **Maintenance & Real-world Usage** mode (security patches, bug fixes, and operational refinements only).
+
+## [1.4.1] - 2026-12-11
+
+### Changed (`Public Release Preparation & Extension Parameterization`)
+- **Open-Source Repository Readiness & Metadata Hygiene:**
+  - Finalized MIT copyright (`Copyright (c) 2026 Taminum`) in [LICENSE](LICENSE) and [extension/package.json](extension/package.json), updated [SECURITY.md](SECURITY.md), added [CONTRIBUTING.md](CONTRIBUTING.md) and `.github/ISSUE_TEMPLATE/` forms, rewrote [README.md](README.md) alongside [README.ru.md](README.ru.md), captured fresh synthetic `docs/screenshots/*.png`, transitioned [ROADMAP.md](ROADMAP.md) to Maintenance & Real-world Usage, pruned merged feature branches, and removed tracked prebuilt extension manifests (`public/downloads/extensions/*.json`), workstation paths, and production domain references from `HEAD`.
+- **Self-Hosted Companion Parameterization & Clean Public Packaging (`extension/`, `src/`, `public/`, `deploy/`):**
+  - Added strict `extension/src/shared/build-config.mjs` validation requiring explicit `https://` `LUNVEX_ORIGIN` and valid `LUNVEX_EXTENSION_ID` (rejecting paths, query strings, fragments, userinfo, and documentation placeholder IDs) for distribution builds while supporting `node scripts/build.mjs --dev-only` for local tests.
+  - Parameterized [extension/scripts/build.mjs](extension/scripts/build.mjs) (`--dev-only`, `gecko.id`, `update_url`, `catalog.json`, `updates.json`), [extension/scripts/sign-firefox.ps1](extension/scripts/sign-firefox.ps1) (`-EnvFile`/`AMO_ENV_FILE`, `-Origin`/`LUNVEX_ORIGIN`, `-ExtensionId`/`LUNVEX_EXTENSION_ID`), and `AppConfig` (`COMPANION_EXTENSION_ID` normalized with email/UUID validation).
+  - Updated `ApiRouter::loadExtensionCatalog()` and `#settings/integration` UI (`public/assets/js/ui.js`, `en.js`, `ru.js`) to surface a clean `Not built on this server` (`not_built`) status with `null` package URLs and zero third-party server references when `catalog.json` is absent.
+  - Updated [deploy/scripts/package-rc.sh](deploy/scripts/package-rc.sh) so public release archives include `extension/` source (without `node_modules`/`dist`/`artifacts`) while excluding prebuilt `.xpi`/`.zip`/`.json` files under `public/downloads/extensions/`, emit `dist/SHA256SUMS.txt`, and isolate optional operator-signed extensions under `--production-overlay`.
+  - Bumped `AppVersion::VERSION` to `'1.4.1'`, `public/sw.js` `SHELL_CACHE` to `'lunvex-shell-v1.4.1'`, and **Lunvex Mail Companion** source version to `'1.0.3'`.
 
 ## [1.4.0] - 2026-12-11
 
@@ -70,7 +82,7 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   - Added `#pair?code=XXXX-YYYY` confirmation modal preserved across login redirect, `#mail?msg=<id>` deep-link message opening, Owner **Revoke devices & tokens** button in Administration -> Users security modal, and universal `REAUTH_REQUIRED` messaging.
 - **Lunvex Mail Companion Extension (`extension/`, `docs/extension-signing.md`):**
   - Built MV3 companion for Firefox (primary, >= `128.0`) and Chromium (>= `116`) with reproducible target builds (`firefox-prod`, `firefox-dev`, `chromium-prod`, `chromium-dev`, `chromium-cws`), Carbon Industrial PNG icons, Dark/Light/System themes, EN/RU parity, `90%`–`150%` scales, background-coordinated single-flight token refresh, alias creation/selection, non-mutating OTP copy, recent messages popup, closed-popup `/api/v1/events` alarm polling + badge/optional notifications, and ephemeral `activeTab` + `scripting` email input insertion (`captureEditableTarget` / `applyCapturedFill` compatible with plain and React/Vue inputs, confirming non-empty fields and aborting cleanly on focus shifts).
-  - Signed Firefox unlisted build via Mozilla AMO (`companion@lunvex.uk` v`1.0.0`, `40015` B, SHA-256 `a6d7695f604c46f34ac68a7b4cc2d65f48bcb9767997ff2bfff3b593556943a7`), generated Chromium manual ZIP & Chrome Web Store Unlisted archive (`29443` B, SHA-256 `bf2dc79025073ad289341ca961a1054d4bde2e87d5cb4386ee23ba3be78abd2d`), and exposed read-only `/downloads/extensions/` delivery in [deploy/nginx/lunvex-mail.conf.template](deploy/nginx/lunvex-mail.conf.template) (`autoindex off`, explicit `xpi`/`zip`/`json` MIME types, `nosniff`, zero PHP execution) + [deploy/scripts/package-rc.sh](deploy/scripts/package-rc.sh).
+  - Signed Firefox unlisted build via Mozilla AMO (`v1.0.0`, `40015` B, SHA-256 `a6d7695f604c46f34ac68a7b4cc2d65f48bcb9767997ff2bfff3b593556943a7`), generated Chromium manual ZIP & Chrome Web Store Unlisted archive (`29443` B, SHA-256 `bf2dc79025073ad289341ca961a1054d4bde2e87d5cb4386ee23ba3be78abd2d`), and exposed read-only `/downloads/extensions/` delivery in [deploy/nginx/lunvex-mail.conf.template](deploy/nginx/lunvex-mail.conf.template) (`autoindex off`, explicit `xpi`/`zip`/`json` MIME types, `nosniff`, zero PHP execution) + [deploy/scripts/package-rc.sh](deploy/scripts/package-rc.sh).
   - Bumped `AppVersion::VERSION` to `'1.4.0-rc.1'` and `public/sw.js` `SHELL_CACHE` to `'lunvex-shell-v1.4.0-rc.1'`.
 
 ### Verified

@@ -1,30 +1,34 @@
 # Lunvex Mail Companion
 
-Manifest V3 browser extension (`v1.0.2`) for Firefox (primary, Desktop >= 140.0 / Android >= 142.0; bumped from `128.0` per Mozilla `web-ext lint` `10.9.0` validator requirement for `data_collection_permissions: { required: ["none"] }`) and Chromium (>= 116).
+Manifest V3 browser extension (`v1.0.3`) for Firefox (`>= 140.0` desktop / `>= 142.0` Android, built with AMO `data_collection_permissions: ["none"]`) and Chromium (`>= 116`).
+
+## Security & Portability Model
+
+By design, **Lunvex Mail Companion never requests `<all_urls>`**. Instead, every build binds `host_permissions`, `EXT_CONFIG.origin`, Firefox add-on ID (`LUNVEX_EXTENSION_ID`), and `update_url` strictly to your own self-hosted HTTPS Lunvex Mail instance configured at build time.
+
+There is **no** universal prebuilt `.xpi` or `.zip` for third-party servers: each self-hosted operator builds (and signs for their own AMO add-on ID) from these sources.
 
 ## Capabilities
 
-- **PKCE device pairing & immediate epoch-isolated sync:** Authorizes via your already signed-in Lunvex Mail session (`#pair?code=...`) with monotonic `lunvex_session_epoch` isolation, bounded initial sync retries, single-line header / icon-only web-link compaction at `125%`–`150%` scales and narrow popups, vertically stacked domain/TTL controls at elevated UI scales, native Dark/Light scrollbar adaptation, and adaptive popup sizing across `90%`–`150%` scale; browser extension never handles passwords or server secrets.
-- **Address generation & switcher:** Create custom or random addresses across permitted domains, choose TTL preset and collection, copy with one click.
-- **Latest OTP & recent mail preview:** View and copy verification codes without altering message unread state, inspect recent messages, and jump straight to `#mail?msg=<id>` in the full Lunvex Mail UI.
-- **Minimal context-menu fill:** Fill an active text/email field on demand (`activeTab` + `scripting` only), confirming before overwriting non-empty values and copying cleanly if focus or navigation changes.
-- **Themes & Languages:** Dark / Light / System themes matching Carbon Industrial, EN / RU localization, and UI scale `90%` / `100%` / `110%` / `125%` / `150%`.
+- **PKCE device pairing & epoch-isolated sync:** Authorizes via your signed-in Lunvex Mail session (`#pair?code=...`) with `lunvex_session_epoch` isolation and bounded reconnect retries; never handles passwords or server secrets.
+- **Address generation & switcher:** Create custom or random aliases across permitted domains, select TTL and collection, and copy with one click.
+- **Latest OTP & unread preview:** View and copy verification codes without mutating `isRead` status, inspect recent messages, and jump straight to `#mail?msg=<id>`.
+- **On-demand context-menu fill:** Fills an active input strictly on user invocation (`activeTab` + `scripting`), confirming before overwriting non-empty fields.
+- **Carbon Industrial UI:** Dark, Light, and System themes, EN/RU localization, `90%`–`150%` UI scaling, theme-matched scrollbars, and responsive zoomed popups.
 
-## Targets & Scripts
+## Building for Your Self-Hosted Instance
 
 ```bash
-npm install
+cd extension
+npm ci
 npm run icons
 npm test
-npm run build
+
+LUNVEX_ORIGIN="https://mail.example.com" \
+LUNVEX_EXTENSION_ID="companion@mail.example.com" \
+  npm run build
+
 npm run lint:firefox
 ```
 
-Build outputs under `extension/dist/`:
-- `firefox-prod` (`https://temp.lunvex.uk`)
-- `firefox-dev` (`http://temp.example.test`, local test host)
-- `chromium-prod` (`https://temp.lunvex.uk`)
-- `chromium-dev` (`http://temp.example.test`, local test host)
-- `chromium-cws` (Chrome Web Store Unlisted package)
-
-Release bundles are written to `dist/extensions/` and `public/downloads/extensions/`.
+Outputs are generated under `extension/dist/`, `dist/extensions/`, and (when built for your server) `public/downloads/extensions/`. See [../docs/extension-signing.md](../docs/extension-signing.md) for Firefox AMO unlisted signing, `updates.json`, and Chromium instructions.

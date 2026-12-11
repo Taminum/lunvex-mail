@@ -1,9 +1,9 @@
 // Build-time target configuration (overwritten per build target by extension/scripts/build.mjs)
 export const EXT_CONFIG = Object.freeze({
-    origin: 'https://temp.lunvex.uk',
+    origin: 'https://mail.example.com',
     browserFamily: 'firefox',
     clientName: 'Lunvex Mail Companion',
-    clientVersion: '1.0.0',
+    clientVersion: '1.0.3',
     isDevBuild: false,
     scopes: [
         'profile:read',

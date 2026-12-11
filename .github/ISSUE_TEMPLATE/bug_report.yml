@@ -1,0 +1,60 @@
+name: Bug report
+description: Report reproducible bugs in Lunvex Mail or Lunvex Mail Companion.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting an issue! Remember to **redact** real domains, email addresses, IP addresses, API tokens, secrets, and workstation paths before submitting.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - Web UI & Reader
+        - Postfix / Ingest Pipeline
+        - Administration / Backups / rclone
+        - Browser Companion (Firefox / Chromium)
+        - Deployment / Docker / Packaging
+        - Documentation
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Release version/commit, OS, PHP version, MariaDB version, and browser version (if applicable).
+      placeholder: |
+        - Lunvex Mail version: v1.4.1
+        - OS: Ubuntu 24.04 LTS
+        - PHP / MariaDB: PHP 8.3.6 / MariaDB 10.11
+        - Browser: Firefox 140+
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Exact steps or synthetic test payload needed to trigger the issue.
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected vs actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Redacted logs or command output
+      description: Paste relevant PHPUnit, preflight, or browser console output (with secrets and real addresses removed).
+      render: text
+  - type: checkboxes
+    id: redaction
+    attributes:
+      label: Privacy & security check
+      options:
+        - label: I confirm I have redacted personal emails, private domains, IP addresses, API tokens, and `.env` secrets.
+          required: true

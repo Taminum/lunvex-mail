@@ -218,7 +218,7 @@ function renderSettingsPanel() {
 }
 
 function renderSyncing() {
-    const version = ui.state?.config?.clientVersion || '1.0.2';
+    const version = ui.state?.config?.clientVersion || '1.0.3';
     return `
         <div class="pair-box">
             <strong>${esc(t('syncingTitle'))}</strong>
@@ -237,7 +237,7 @@ function renderSyncing() {
 
 function renderSyncError() {
     const syncErr = ui.state?.sync?.lastErrorCode || 'GENERIC';
-    const version = ui.state?.config?.clientVersion || '1.0.2';
+    const version = ui.state?.config?.clientVersion || '1.0.3';
     return `
         <div class="pair-box">
             <strong>${esc(t('syncErrorTitle'))}</strong>
@@ -437,7 +437,7 @@ function renderConnected() {
 
         <footer class="footer-bar">
             <span>${esc(t('quotaUsed'))}: <strong class="mono">${esc(formatBytes(quotas.storageUsedBytes || 0))}</strong>${quotas.storageQuotaBytes ? ` / ${esc(formatBytes(quotas.storageQuotaBytes))}` : ''}</span>
-            <span class="mono">v${esc(st.config?.clientVersion || '1.0.2')}</span>
+            <span class="mono">v${esc(st.config?.clientVersion || '1.0.3')}</span>
         </footer>
     `;
 }

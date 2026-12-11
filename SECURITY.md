@@ -2,15 +2,15 @@
 
 ## Supported Scope
 
-Security fixes target the current `main` development branch and supported `1.x` releases once published.
+Security fixes target the current `main` branch and the `1.4.x` release line.
 
 ## Reporting a Vulnerability
 
 Please **do not** report security vulnerabilities through public GitHub issues, pull requests, or public discussions.
 
-Once the public repository is hosted on GitHub:
-1. Open the repository's **Security** tab and submit a **Private vulnerability report** (GitHub Security Advisories).
-2. Include a clear description of the issue, affected component (e.g., `bin/ingest.php`, HTML sanitizer, auth/CSRF, Nginx/Postfix template), reproduction steps using synthetic data, and impact assessment.
+To report a security issue privately:
+1. Open the repository's **Security** tab and submit a **Private vulnerability report** (GitHub Security Advisories), or contact the maintainer through an established private channel if Private Vulnerability Reporting is unavailable on your mirror/fork.
+2. Include a clear description of the issue, affected component (e.g., `bin/ingest.php`, HTML sanitizer, auth/CSRF, Postfix/Nginx templates, `extension/`), reproduction steps using synthetic data, and impact assessment. Please do not include real credentials, private emails, or unredacted server configuration files.
 
 ## Security Design Principles
 
@@ -20,4 +20,4 @@ Once the public repository is hosted on GitHub:
 - **Least-privilege operations & backup encryption:** PHP-FPM never invokes arbitrary shells, `systemctl`, `postconf`, or `rclone`, and never reads Google Drive OAuth tokens or `rclone crypt` passwords (isolated under `/etc/lunvex-mail/rclone/rclone.conf` owned `0700`/`0600` by dedicated `lunvex-backup` without shared group access for PHP-FPM). Destructive restores, manual cleanup runs, and secondary session revocation require fresh owner password reauthentication.
 - **No secrets in repository or logs:** credentials, session tokens, email bodies, and OTP codes are excluded from Git, `.env.example`, `admin_audit_logs`, and `system_events` via automated redaction.
 - **Anti-spam integrity:** header `From` allowlist matches never bypass authentication checks and record `authBypassPrevented` flags; quarantine is the default disposition instead of silent message drops unless SMTP-boundary rejection is explicitly opted in.
-- **Scoped Integration API & Browser Companion (`v1.4.0-rc.1`):** `/api/v1/*` accepts `Authorization: Bearer` headers only (`401 TOKEN_IN_QUERY_FORBIDDEN` for URL tokens), hashes all device access/refresh tokens, PAT secrets, and pairing verifiers with SHA-256 at rest, rotates refresh tokens atomically with replay auto-revocation, gates PAT creation and admin revocation behind password reauthentication, enforces strict account/domain/scope isolation (`Cache-Control: no-store`), excludes `api_*` credential/flow tables from backups while invalidating external tokens via `auth_epoch` increment on restore, and keeps the MV3 extension free of `<all_urls>`, `cookies`, `history`, web password handling, and third-party network calls. Static extension packages under `/downloads/extensions/` are served read-only (`autoindex off`, `nosniff`, zero PHP execution).
+- **Scoped Integration API & Browser Companion (`v1.4.x`):** `/api/v1/*` accepts `Authorization: Bearer` headers only (`401 TOKEN_IN_QUERY_FORBIDDEN` for URL tokens), hashes all device access/refresh tokens, PAT secrets, and pairing verifiers with SHA-256 at rest, rotates refresh tokens atomically with replay auto-revocation, gates PAT creation and admin revocation behind password reauthentication, enforces strict account/domain/scope isolation (`Cache-Control: no-store`), excludes `api_*` credential/flow tables from backups while invalidating external tokens via `auth_epoch` increment on restore, and keeps the MV3 extension free of `<all_urls>`, `cookies`, `history`, web password handling, and third-party network calls. Static extension packages under `/downloads/extensions/` are served read-only (`autoindex off`, `nosniff`, zero PHP execution).

@@ -1904,12 +1904,12 @@ final class ApiRouter
         }
 
         return [
-            'companionVersion' => '1.0.2',
+            'companionVersion' => '1.0.3',
             'minServerVersion' => '1.4.0',
             'apiVersion' => 'v1',
             'releasedAtUtc' => null,
             'firefox' => [
-                'id' => 'companion@lunvex.uk',
+                'id' => $this->config->companionExtensionId,
                 'minBrowserVersion' => '140.0',
                 'signingStatus' => 'not_built',
                 'downloadUrl' => null,

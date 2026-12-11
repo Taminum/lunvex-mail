@@ -497,6 +497,21 @@ final class IntegrationApiV1Test extends TestCase
         $revokeAliceSess = $ctx['web']->handle('POST', '/api/admin/users/' . $aliceId . '/revoke-sessions', [], ['password' => 'OwnerPass#2026'], $ownerCsrf2, '127.0.0.1');
         self::assertSame(200, $revokeAliceSess->statusCode);
         self::assertGreaterThan($beforeEpoch, $ctx['auth']->getOwnerAuthEpoch($aliceId));
+
+        // Verify /api/integrations/extensions fallback when catalog.json is absent returns clean neutral 'not_built' state
+        $extRes = $ctx['web']->handle('GET', '/api/integrations/extensions', [], [], null, '127.0.0.1');
+        self::assertSame(200, $extRes->statusCode);
+        $catalog = $extRes->data;
+        self::assertIsArray($catalog);
+        $catalogPath = dirname(__DIR__, 2) . '/public/downloads/extensions/catalog.json';
+        if (!is_file($catalogPath)) {
+            self::assertSame('1.0.3', $catalog['companionVersion'] ?? null);
+            self::assertSame('not_built', $catalog['firefox']['signingStatus'] ?? null);
+            self::assertNull($catalog['firefox']['id'] ?? null);
+            self::assertNull($catalog['firefox']['downloadUrl'] ?? null);
+            self::assertNull($catalog['chromium']['zipUrl'] ?? null);
+            self::assertStringNotContainsString('lunvex.uk', (string) json_encode($extRes->data));
+        }
     }
 
     /**

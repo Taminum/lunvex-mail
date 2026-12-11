@@ -48,7 +48,7 @@ Signed-in web session endpoints used by `#settings/integration`, `#settings/toke
 
 | Method | Path | Auth / CSRF | Purpose |
 | --- | --- | --- | --- |
-| `GET` | `/api/integrations/extensions` | Session | Returns extension distribution metadata (`catalog.json` fallback-safe with `companionVersion: "1.0.2"`, `minBrowserVersion: "140.0"`, signed Firefox `.xpi` & Chromium ZIP hashes) |
+| `GET` | `/api/integrations/extensions` | Session | Returns extension distribution metadata (`catalog.json` when built, or neutral `signingStatus: "not_built"` with `companionVersion: "1.0.3"`, `minBrowserVersion: "140.0"`, `null` package URLs, and optional `COMPANION_EXTENSION_ID`) |
 | `GET` | `/api/integrations/pair/{code}` | Session | Inspects a pending `XXXX-YYYY` browser pairing code and requested scopes (`404` / `409` / `410` on missing/processed/expired) |
 | `POST` | `/api/integrations/pair/approve` | Session + CSRF | Approves a pending browser pairing code for the authenticated caller |
 | `POST` | `/api/integrations/pair/deny` | Session + CSRF | Denies a pending browser pairing code |

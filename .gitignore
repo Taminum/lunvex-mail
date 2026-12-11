@@ -41,6 +41,8 @@ composer.phar
 /extension/artifacts/
 /extension/dist/
 /public/downloads/extensions/*.zip
+/public/downloads/extensions/*.json
+!/public/downloads/extensions/.gitkeep
 *.xpi
 
 # OS and IDE files

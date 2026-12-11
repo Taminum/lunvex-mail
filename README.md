@@ -1,82 +1,110 @@
 # Lunvex Mail
 
-Self-hosted, Owner-managed, multi-domain, multi-user receive-only email address manager for custom domains.
+**English** | [Русский](README.ru.md)
 
-## Overview
+Self-hosted, owner-managed, **receive-only** multi-domain and multi-user email address manager for custom domains, built with **PHP 8.3/8.5**, **MariaDB 10.11+/11.x**, **Nginx**, **Postfix**, vanilla ES modules, and an optional MV3 browser companion.
 
-**Lunvex Mail** provides a clean unified web interface and direct Postfix mail-delivery pipeline for managing both disposable (TTL-bound) and permanent (`never`) email addresses across multiple receiving domains and isolated user accounts:
+> **Status:** **Maintenance & Real-world Usage** (`v1.4.1`). Core milestones (`v1.0.0`–`v1.4.1`) are complete; active development is focused on reliability, security fixes, and real-world self-hosted upkeep.
 
-- **Owner & isolated user accounts (receive-only):** Administrator (`owner`) provisions isolated private user accounts (`role = 'user'`) with explicit allowed-domain ACLs (`owner_domain_permissions`), optional per-user storage quotas (`quota_bytes`) alongside global quotas (`owner_storage_usage_counters` + `storage_usage_counters`), and per-user active address caps. Public self-signup, paid tiers, reading other users' mailboxes, and outbound SMTP sending/relaying are excluded by design across the UI, API, PHP-FPM (`disable_functions = mail`), and Postfix.
-- **Multi-domain Postfix routing & DNS diagnostics:** Manage primary and secondary receiving domains (`pending_dns`, `active`, `paused`, `archived`, IDN Punycode normalization) with live DNS checks (`MX` / `A` / optional `AAAA`, SPF/DMARC setup copy boxes), non-destructive dependency inspection and safe archiving, SQL `v_active_postfix_domains` + `v_active_postfix_recipients` enforcement at `RCPT TO`, and `EX_TEMPFAIL` on transient DB errors.
-- **Equal support for temporary and permanent addresses:** Create random or manual addresses on permitted active domains bound to optional site labels with TTL presets (`10m`, `1h`, `24h`, `7d`, `never`). Permanent addresses strictly store `expires_at IS NULL`.
-- **Direct Postfix pipe delivery:** Incoming mail flows `Postfix :25 -> pipe -> PHP CLI (bin/ingest.php) -> MariaDB + private storage` using the trusted SMTP envelope recipient (`recipient_limit = 1`), checking domain status, account status, domain ACL, and both global + per-user quotas via least-privilege SQL (`v_ingest_account_state`, zero access to password hashes).
-- **Untrusted MIME & HTML safety:** Uses `zbateson/mail-mime-parser` with strict part/depth/size limits and `symfony/html-sanitizer` allowlist sanitization. HTML bodies render inside an isolated `<iframe sandbox="" referrerpolicy="no-referrer">` with restrictive CSP, a collapsible blocked-resources notice (`1x1` tracking pixels suppressed), safe horizontal scroll wrappers for wide data tables, extracted **Links in message** verification cards with no-referrer opens, a unified `View` menu (`Formatted HTML`, `Reader mode`, `Plain text`, and `Original HTML` when HTML exists), `Compact` / `Full width` card width toggle, and optional persisted frame height with viewport clamping and reset control.
-- **Address collections & pointer Drag & Drop UX:** Supports per-account optional **Address Collections** (max `1` collection per address or `Uncategorized`, one-time seeded defaults `Personal`/`Temporary`/`Work` that never respawn if deleted, and `Auto collection` routing), inline quick address creation with per-user domain switcher and inbox domain filter, dedicated pointer-events **Drag & Drop** (drag handle grip, collapsed folder hover auto-expand, edge auto-scroll, `Escape` cancel, Toast **Undo** + accessible row menu), collapsible/resizable sidebar rail and closed-by-default resizable reader pane, plus dedicated **Addresses** and **Settings** views.
-- **OTP extraction & anti-spam quarantine:** Context-aware English/Russian verification code extraction with one-click inbox copy (without prematurely marking mail read), deterministic category classification (`otp`, `account`, `orders`, `notifications`, `other`), orthogonal `Spam` quarantine folder with manual overrides, normalized allow/block lists, ordered rules, attachment/rate policies, and optional Redis-free local **Rspamd** integration.
-- **Full-width Administration workspace & encrypted backups:** Owner-only `#admin/*` 2-zone workspace with collapsible desktop/mobile section navigation (*Overview*, *Users*, *Domains*, *Storage*, *Backups*, *Mail policy*, *Anti-spam*, *Retention*, *System*, *Logs & Security*), verified **manifest v5** `.tar.gz` + encrypted Google Drive (`rclone crypt`) backups processed cleanly via isolated background workers (`bin/worker.php`, `bin/collector.php`, `bin/cleanup.php`, `bin/storage-permissions.php`), preserving backward-safe `--allow-incomplete` upgrade restores from `v2`–`v4`.
-- **Carbon Industrial UI & localization:** Neutral Carbon dark theme (`#0C0D0E` / `#17191B` with Acid Lime `#C4E86B` accent by default, plus Light and System modes) defined in [docs/design-system.md](docs/design-system.md), owner-persisted **Interface scale** (`90%`–`150%`) independent of **Density** (`Compact`/`Comfortable`), English (`en`) default with strict locale timestamps (`en`/`ru`), keyboard command palette (`Ctrl/Cmd+K`), persisted resizable desktop panes, streamlined mobile drawer/list/reader workflow, and versioned static-shell PWA support without caching private email payloads.
-- **Versioned Integration API & Browser Companion (`v1.4.0`):** Scoped `/api/v1/*` REST API ([docs/openapi-v1.yaml](docs/openapi-v1.yaml)) backed by PKCE device pairing (`#pair?code=...`), rotating `15m` / `30d`–`90d` opaque SHA-256-hashed tokens, single-use replay detection, reauth-gated Personal API Tokens (`lvx_pat_*`), cursor pagination, atomic idempotency, independent `#settings/<tab>` 4-section workspace (*General*, *Account & security*, *Browser integration*, *API tokens*) with compact mobile/high-scale navigation, and direct installation from **Settings -> Browser integration** for **Lunvex Mail Companion** `v1.0.2` (AMO unlisted-signed Firefox `.xpi` for `Firefox 140.0+` / `Android 142.0+` without forced `download` + secondary XPI download & 3-entry `updates.json`, alongside Chromium developer ZIP / Chrome Web Store Unlisted package, served strictly read-only via Nginx `/downloads/extensions/`).
+---
+
+## Why Lunvex Mail
+
+- **Private Aliases Without Outbound Risk:** Create disposable TTL-bound (`10m`, `1h`, `24h`, `7d`) or permanent (`never`) addresses across one or multiple custom domains. Outbound SMTP sending and relaying are disabled across the web UI, API, PHP-FPM, and Postfix by design.
+- **Direct Postfix Delivery Pipeline:** Incoming mail flows `Postfix :25 -> pipe -> PHP CLI (bin/ingest.php) -> MariaDB + private storage` using least-privilege SQL views (`v_active_postfix_domains`, `v_active_postfix_recipients`, `v_ingest_account_state`).
+- **Untrusted HTML & Tracker Isolation:** Server-side MIME parsing (`zbateson/mail-mime-parser`) and allowlist HTML sanitization (`symfony/html-sanitizer`) render inside `<iframe sandbox="" referrerpolicy="no-referrer">` with strict CSP, tracking-pixel suppression, extracted safe links, Reader Mode, and explicit `View -> Original HTML`.
+- **Instant OTP Detection & Smart Collections:** English and Russian verification-code extraction with unread-preserving copy, automatic categories, user collections with Drag & Drop + Undo, and optional Rspamd / rule-based quarantine (`Spam`).
+- **Multi-User & Multi-Domain Isolation:** Owner provisions isolated user accounts (`role = 'user'`) with explicit domain ACLs (`owner_domain_permissions`), per-user and global storage quotas, DNS diagnostics (`MX` / `A` / `AAAA` / SPF / DMARC), and a full-width `#admin/*` console.
+- **Verified & Encrypted Backups:** Local manifest-v5 `.tar.gz` backups with SHA-256 verification, GFS/manual retention + dry-run preview, and worker-isolated `rclone crypt` cloud sync (e.g., encrypted Google Drive).
+- **Scoped REST API v1 & Browser Companion:** PKCE-paired MV3 extension (`Firefox 140+` & `Chromium 116+`) and Personal API Tokens (`lvx_pat_*`) built cleanly for **your own** origin (`LUNVEX_ORIGIN`, `LUNVEX_EXTENSION_ID`).
+- **Carbon Industrial UI & Safe PWA:** Dark-first interface (`#0C0D0E` / `#17191B` / `#C4E86B` Acid Lime) with Light/System themes, `90%–150%` UI scaling, full **English / Russian** localization, and a static-shell Service Worker (`sw.js`) that never caches API or email data.
+
+---
 
 ## Screenshots (Dark Theme, Synthetic Data)
 
-| Desktop Inbox & Reader (Dark EN) | Administration Console (Dark EN) | Mobile Reader (Dark) |
+| Desktop Inbox & Reader (EN) | Desktop Inbox (RU) | Mobile Reader (Dark) |
 | --- | --- | --- |
-| ![Desktop Dark EN](docs/screenshots/desktop-dark-en.png) | ![Administration Console Dark](docs/screenshots/admin-overview-dark.png) | ![Mobile Dark](docs/screenshots/mobile-dark-reader.png) |
+| ![Desktop Dark EN](docs/screenshots/desktop-dark-en.png) | ![Desktop Dark RU](docs/screenshots/desktop-dark-ru.png) | ![Mobile Dark Reader](docs/screenshots/mobile-dark-reader.png) |
+
+| Administration Console | Settings -> Browser Integration | Browser Companion Popup |
+| --- | --- | --- |
+| ![Admin Overview Dark](docs/screenshots/admin-overview-dark.png) | ![Settings Browser Integration Dark](docs/screenshots/settings-integration-dark.png) | ![Companion Popup Dark](docs/screenshots/companion-popup-dark.png) |
+
+---
 
 ## Requirements
 
 - **Linux host** (tested on Ubuntu 24.04 LTS)
 - **PHP 8.3+** (verified on **PHP 8.3** and **PHP 8.5**) with `pdo_mysql`, `mbstring`, `fileinfo`, `xml`, `intl`, `json`
-- **MariaDB 10.11+ / 11.x**
-- **Nginx + PHP-FPM**
-- **Postfix** with `postfix-mysql`
-- **Composer 2** (build/install time only; no Node.js or Redis required in production)
+- **MariaDB 10.11+** or **11.x** (tested on **10.11.20** and **11.8.10**)
+- **Nginx + PHP-FPM** and **Postfix** (`postfix-mysql`)
+- **Composer 2** (install/upgrade time only; production runtime uses zero Node.js build steps)
+- *Optional:* **Node.js 20+** (only if building your own **Lunvex Mail Companion** packages from `extension/`), **rclone** (encrypted off-site backups), **Rspamd** (local anti-spam scoring)
 
-## Quick Start & Installation
+---
 
-See [docs/deployment.md](docs/deployment.md) for full step-by-step installation instructions, including:
-- Least-privilege MariaDB database and user provisioning (`lunvex_app`, `lunvex_ingest`, `lunvex_postfix`)
-- Required DNS records (`A` for `mail` and `temp`, `MX`, `TXT` SPF `v=spf1 -all`, `_dmarc` `v=DMARC1; p=reject`)
-- Parameterized Nginx, PHP-FPM, Postfix, systemd timer, and logrotate templates under `deploy/`
-- Initial migration (`bin/migrate.php`) and owner account creation (`bin/owner.php`)
+## Quick Start
 
-For local development and verification, a self-contained Docker test stack is available under [docker/compose.test.yml](docker/compose.test.yml).
+### 1. Local Evaluation (Docker Compose Test Stack)
 
-## Operations, Upgrade, Backup & Migration
+Try the full stack locally (`Nginx + PHP-FPM + Postfix :12525 + MariaDB`) using synthetic `.example.test` domains:
 
-- **Operations & Queue Diagnostics:** [docs/operations.md](docs/operations.md) (service control, Postfix lookup & queue inspection, adding independent sites alongside Lunvex Mail in Nginx)
-- **Backup & Restore:** `bin/backup.php --mode=essential` preserves owner credentials, domains, addresses, tombstones, settings, and pinned archive messages/files (excluding transient unpinned temporary mail). `--mode=full` captures all currently existing mail. Restore via `bin/restore.php` with SHA-256 checksum verification.
-- **Migration Format & Cutover:** [docs/migration-format.md](docs/migration-format.md) and [docs/migration-cutover.md](docs/migration-cutover.md) (`bin/import.php --dry-run` for `lunvex-export-v1` bundles).
+```bash
+composer install
+docker compose -f docker/compose.test.yml up -d --build
+```
 
-## Limitations & Security Boundaries
+Then open `http://127.0.0.1:18080` in your browser (test owner credentials are configured in [docker/compose.test.yml](docker/compose.test.yml)).
 
-- **Receive-only:** Outbound email sending and SMTP relay are intentionally unsupported.
-- **Notifications:** Live in-app updates, sound alerts, and browser Desktop Notifications operate while the application tab/PWA is open; background push when the browser is completely closed (Web Push) is scheduled for a future release in [ROADMAP.md](ROADMAP.md).
-- **Offline cache:** The PWA service worker caches only static UI shell assets; API endpoints, message HTML, OTP codes, `.eml` files, and attachments are never stored in Cache Storage, `localStorage`, or `IndexedDB`.
+### 2. Production VPS Installation
+
+For hardened production installation (least-privilege MariaDB users, Nginx/PHP-FPM/Postfix templates, systemd workers/timers, TLS via Certbot, `bin/migrate.php`, `bin/owner.php`, and `bin/preflight.php`), follow **[docs/deployment.md](docs/deployment.md)** and **[DEPLOY_HANDOFF.md](DEPLOY_HANDOFF.md)**.
+
+---
+
+## Browser Companion (`extension/`)
+
+Public releases ship clean source code under [extension/](extension/) **without** prebuilt `.xpi`/`.zip` packages or hardcoded third-party domains. If you do not build extension packages for your server, **Settings -> Browser integration** cleanly displays `Not built on this server` with zero broken downloads.
+
+To build **Lunvex Mail Companion** strictly pinned to **your own** HTTPS instance:
+
+```bash
+cd extension
+npm ci
+npm test
+
+# Production build pinned to your server origin and Firefox add-on ID
+LUNVEX_ORIGIN=https://mail.yourdomain.example \
+LUNVEX_EXTENSION_ID=companion@mail.yourdomain.example \
+node scripts/build.mjs
+```
+
+- `node scripts/build.mjs --dev-only` builds local dev bundles without writing server release artifacts.
+- See [extension/README.md](extension/README.md), [docs/extension-signing.md](docs/extension-signing.md) (Mozilla AMO Unlisted signing via `sign-firefox.ps1`), [extension/CHROMEWEBSTORE.md](extension/CHROMEWEBSTORE.md), and [extension/PRIVACY.md](extension/PRIVACY.md) for packaging, self-hosted `updates.json`, and permission details.
+
+---
+
+## Security & Scope Boundaries
+
+- **Receive-only:** Outbound SMTP sending, relay, replies, forwarding, and public self-registration do not exist.
+- **Notifications:** Real-time polling, sound alerts, and browser Desktop Notifications run while the app tab or Companion alarm poll is active; background Web Push when closed is deferred in [ROADMAP.md](ROADMAP.md).
+- **Offline Storage Hygiene:** Service Worker (`public/sw.js`) caches only versioned UI shell assets (`/assets/*`, icons, manifest); `/api/*`, emails, OTP codes, `.eml` files, and attachments are strictly excluded from Cache Storage, `localStorage`, and `IndexedDB`.
+
+---
 
 ## Documentation Index
 
-- [Architecture Specification](docs/architecture.md)
-- [Carbon Industrial Design System](docs/design-system.md)
-- [Database Schema & Roles](docs/database.md)
-- [HTTP API Reference](docs/api.md)
-- [Integration REST API v1 OpenAPI Specification](docs/openapi-v1.yaml)
-- [Browser Integration Architecture (`v1.4.0`)](docs/v140-browser-integration-architecture.md)
-- [Extension Signing & Distribution Guide](docs/extension-signing.md)
-- [Lunvex Mail Companion Privacy Policy](extension/PRIVACY.md)
-- [Deployment Guide](docs/deployment.md)
-- [Operations & Administration](docs/operations.md)
-- [Migration Format (`lunvex-export-v1`)](docs/migration-format.md)
-- [Production Cutover & Rollback Plan](docs/migration-cutover.md)
-- [VPS Deployment & Cutover Handoff](DEPLOY_HANDOFF.md)
-- **Upgrade Guide (`v1.4.0-rc.1` -> `v1.4.0-rc.3` -> `v1.4.0` / `v1.3.0` -> `v1.4.0`):** [UPDATE_HANDOFF.md](UPDATE_HANDOFF.md) (plus initial setup in [DEPLOY_HANDOFF.md](DEPLOY_HANDOFF.md))
-- [Encrypted Google Drive Backups (`rclone crypt`) & DR](docs/backups-rclone.md)
-- [Dependencies & Licenses](docs/dependencies.md)
-- [Acceptance Verification Report](docs/acceptance.md)
-- [Changelog](CHANGELOG.md)
-- [Roadmap](ROADMAP.md)
-- [Security Policy](SECURITY.md)
+| Area | Document |
+| --- | --- |
+| Architecture & Design | [Architecture](docs/architecture.md) · [Design System](docs/design-system.md) · [Database Schema & Roles](docs/database.md) |
+| API & Browser Extension | [Web HTTP API](docs/api.md) · [OpenAPI v1](docs/openapi-v1.yaml) · [Browser Integration Spec](docs/v140-browser-integration-architecture.md) · [Extension Guide](extension/README.md) · [Extension Signing](docs/extension-signing.md) · [Extension Privacy](extension/PRIVACY.md) |
+| Deployment & Operations | [Deployment Guide](docs/deployment.md) · [Operations](docs/operations.md) · [Deploy Handoff](DEPLOY_HANDOFF.md) · [Upgrade Guide](UPDATE_HANDOFF.md) |
+| Backups & Migration | [Encrypted rclone Backups](docs/backups-rclone.md) · [Migration Format](docs/migration-format.md) · [Cutover & Rollback](docs/migration-cutover.md) |
+| Verification & Governance | [Acceptance Report](docs/acceptance.md) · [Release Checklist](docs/release-checklist.md) · [Changelog](CHANGELOG.md) · [Roadmap](ROADMAP.md) · [Contributing](CONTRIBUTING.md) · [Security Policy](SECURITY.md) · [Dependencies](docs/dependencies.md) · [Third-Party Notices](THIRD_PARTY_NOTICES.md) |
+
+---
 
 ## License
 
-Original source code in this repository is licensed under the **MIT License** ([LICENSE](LICENSE)); final copyright holder attribution will be confirmed prior to public repository publication. Third-party package and icon licenses are documented in [docs/dependencies.md](docs/dependencies.md) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Original source code is licensed under the **[MIT License](LICENSE)** (`Copyright (c) 2026 Taminum`). Third-party packages and static icon attributions are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and [docs/dependencies.md](docs/dependencies.md).

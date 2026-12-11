@@ -1,38 +1,74 @@
 # Browser Extension Signing & Distribution Guide
 
-## 1. Security Rules for Signing Credentials
+Lunvex Mail Companion binds `host_permissions`, `EXT_CONFIG.origin`, and `update_url` strictly to one HTTPS server origin configured at build time (`LUNVEX_ORIGIN`). Because `<all_urls>` is intentionally omitted, **each self-hosted operator must build—and for Firefox Release, sign under their own Mozilla Add-ons (AMO) extension ID—their own packages**.
 
-- Store Mozilla Add-ons (AMO) JWT credentials strictly outside the repository on an encrypted/local workstation (for example `C:\Users\user\Documents\.cortex-amo.env` on Windows).
-- Supported formats in `.cortex-amo.env`:
+## 1. Required Build Parameters
+
+For any production target (`firefox-prod`, `chromium-prod`, `chromium-cws`), both environment variables are required and validated:
+
+- `LUNVEX_ORIGIN`: strict `https://` origin of your Lunvex Mail web UI (no userinfo, path, query, or fragment; e.g. `https://mail.example.com`). Plain `http://` is permitted **only** when running isolated dev/test targets (`--dev-only`).
+- `LUNVEX_EXTENSION_ID`: unique Firefox add-on ID owned by your AMO account (e.g. `companion@your-domain.example` or `{uuid}`). Placeholder values (`companion@mail.example.com`) and third-party IDs are rejected for distribution builds unless you explicitly own the ID on AMO.
+
+Optional:
+- `LUNVEX_UPDATE_URL`: override for `browser_specific_settings.gecko.update_url` (defaults to `<LUNVEX_ORIGIN>/downloads/extensions/updates.json`).
+- `AMO_ENV_FILE`: local path to your Mozilla AMO API JWT credentials file outside the repository.
+
+## 2. Security Rules for Signing Credentials
+
+- Store Mozilla Add-ons (AMO) JWT credentials strictly outside the repository and webroot with restrictive permissions (`0600` on Linux or equivalent local file ACLs on Windows).
+- Supported formats in the file pointed to by `AMO_ENV_FILE`:
   1. Standard `KEY=VALUE` lines (`WEB_EXT_API_KEY=...`, `WEB_EXT_API_SECRET=...`), or
-  2. Two bare credential lines matching issuer (`user:<id>:<suffix>`) and hex secret (`48–128` hex chars).
+  2. Two bare credential lines matching issuer (`user:<id>:<suffix>`) and hex secret (`32–256` hex chars).
 - Never commit, print, log, or upload AMO credentials to GitHub or production servers.
 
-## 2. Local Unlisted Firefox Signing Flow
+## 3. Reproducible Build & Unsigned Targets (Node.js)
 
-From Windows PowerShell (in repository root):
+From the repository root (Node.js `22+`/`24+` build workstation — **not** needed on your production VPS):
+
+```bash
+cd extension
+npm ci
+npm run icons
+npm test
+
+LUNVEX_ORIGIN="https://mail.example.com" \
+LUNVEX_EXTENSION_ID="companion@your-domain.example" \
+  node scripts/build.mjs
+
+npm run lint:firefox
+```
+
+By default, running `node scripts/build.mjs` without `--production` (or without explicit `LUNVEX_ORIGIN` + `LUNVEX_EXTENSION_ID`) validates development targets cleanly or prints explicit instructions without silently shipping another server's origin. Passing valid `LUNVEX_ORIGIN` and `LUNVEX_EXTENSION_ID` generates:
+- `dist/extensions/lunvex-mail-companion-chromium-v<version>.zip` (+ `.sha256`) and `public/downloads/extensions/lunvex-mail-companion-chromium.zip`
+- `dist/extensions/lunvex-mail-companion-chromium-cws-v<version>.zip` (+ `.sha256`)
+- `dist/extensions/lunvex-mail-companion-firefox-unsigned-v<version>.zip` (+ `.sha256`)
+- `public/downloads/extensions/catalog.json` (with `signingStatus: "pending"` until signed `.xpi` is placed) and `updates.json`
+
+## 4. Local Unlisted Firefox Signing Flow (`sign-firefox.ps1`)
+
+Standard Firefox Release requires Mozilla-signed `.xpi` packages. Any user can sign for their own unique `LUNVEX_EXTENSION_ID` via Mozilla AMO Unlisted distribution:
 
 ```powershell
-cd extension
-npm install
-npm test
-cd ..
+$env:AMO_ENV_FILE = "D:\secrets\amo-jwt.env"
+$env:LUNVEX_ORIGIN = "https://mail.example.com"
+$env:LUNVEX_EXTENSION_ID = "companion@your-domain.example"
+
 powershell -ExecutionPolicy Bypass -File extension/scripts/sign-firefox.ps1
 ```
 
 What `sign-firefox.ps1` does:
-1. Generates PNG icons (`scripts/generate-icons.mjs`) and builds deterministic targets (`scripts/build.mjs`), dynamically scanning `public/downloads/extensions/lunvex-mail-companion-firefox-v*.xpi` to preserve all prior signed versions (such as `v1.0.0` and `v1.0.1`) alongside the current build (`v1.0.2`) inside `updates.json`.
-2. Runs `web-ext lint --self-hosted --source-dir dist/firefox-prod` (`0` errors, `0` notices, `0` warnings).
-   - **Minimum Firefox Version Rationale (`128.0 -> 140.0` Desktop / `142.0` Android):** `web-ext lint` `10.9.0` (Mozilla AMO validator rule) requires `gecko.strict_min_version >= "140.0"` and `gecko_android.strict_min_version >= "142.0"` whenever `browser_specific_settings.gecko.data_collection_permissions: { required: ["none"] }` is declared in `manifest.json`. Keeping `"140.0"` / `"142.0"` consistent across `extension/manifests/firefox.json`, `catalog.json`, `updates.json`, Web UI, and docs prevents AMO validator warnings/compatibility mismatches (while historical `v1.0.0` keeps `"128.0"` in `updates.json`).
-3. Reads `.cortex-amo.env` strictly into child-process `WEB_EXT_API_KEY` / `WEB_EXT_API_SECRET` variables.
-4. Submits `web-ext sign --channel=unlisted --source-dir dist/firefox-prod --artifacts-dir artifacts/firefox-signed`.
-5. Copies signed `.xpi` to:
-   - `dist/extensions/lunvex-mail-companion-firefox-v<version>.xpi` (+ `.sha256`)
-   - `public/downloads/extensions/lunvex-mail-companion-firefox-v<version>.xpi` (+ compatibility copy `public/downloads/extensions/lunvex-mail-companion-firefox.xpi`)
-6. Updates `public/downloads/extensions/catalog.json` (`signingStatus: "signed"`, `sha256`, `minBrowserVersion: "140.0"`, `downloadUrl` -> immutable versioned `.xpi`) and `public/downloads/extensions/updates.json` (preserving prior `1.0.0` & `1.0.1` entries alongside latest `1.0.2` `update_link` + `update_hash: "sha256:..."`).
-7. Clears in-memory environment variables in `finally`.
+1. Validates `$EnvFile` (`AMO_ENV_FILE`), `LUNVEX_ORIGIN`, and `LUNVEX_EXTENSION_ID`.
+2. Generates PNG icons and runs `scripts/build.mjs`, scanning any prior `lunvex-mail-companion-firefox-v*.xpi` files in `dist/extensions/` / `public/downloads/extensions/` so historical versions stay reachable in `updates.json`.
+3. Runs `web-ext lint --self-hosted --source-dir dist/firefox-prod` (`0` errors, `0` warnings — requiring `gecko.strict_min_version >= "140.0"` Desktop and `gecko_android.strict_min_version >= "142.0"` Android when `data_collection_permissions: { required: ["none"] }` is set).
+4. Loads `AMO_ENV_FILE` strictly into child-process `WEB_EXT_API_KEY` / `WEB_EXT_API_SECRET` variables and submits `web-ext sign --channel=unlisted`.
+5. Copies the signed `.xpi` and writes SHA-256 checksums, updated `catalog.json` (`signingStatus: "signed"`), and updated `updates.json` for your instance.
+6. Clears in-memory JWT credentials in `finally`.
 
-## 3. Manual & Direct Install on Release Browsers
+## 5. Publishing to Your Server & Browser Installation
 
-- **Firefox Release (`140.0+` / Android `142.0+`):** Open Settings -> Browser integration in Lunvex Mail (`#settings/integration`) and click **Install for Firefox** (a direct non-`download` `<a href="/downloads/extensions/lunvex-mail-companion-firefox-v1.0.2.xpi">` link served as `application/x-xpinstall` over HTTPS without `Content-Disposition: attachment`) to invoke Firefox's native installation prompt. A secondary **Download XPI** button (`download` attribute) lets users install manually via `about:addons` -> *Install Add-on From File*. Self-hosted automatic background updates use the 3-entry `updates.json`.
-- **Chromium / Chrome / Edge (`116+`):** Enable Developer Mode in `chrome://extensions` (or `edge://extensions`), extract `lunvex-mail-companion-chromium.zip`, and click **Load unpacked** pointing to the extracted folder (`manifest.json` at root).
+Upload your generated `public/downloads/extensions/*` files (`catalog.json`, `updates.json`, signed `.xpi`, Chromium `.zip`) to `/opt/lunvex-mail/app/public/downloads/extensions/` (world-readable `a+r`) and set `COMPANION_EXTENSION_ID` in `/etc/lunvex-mail/.env` if desired. Keep Nginx configured per [../deploy/nginx/lunvex-mail.conf.template](../deploy/nginx/lunvex-mail.conf.template) (`application/x-xpinstall xpi`, `nosniff`, `autoindex off`, no `Content-Disposition: attachment` on `.xpi`).
+
+If `public/downloads/extensions/` contains no built artifacts (for example, right after deploying only the public source tarball), Lunvex Mail operates normally and **Settings -> Browser integration** clearly indicates that extension bundles have not been published on the server yet.
+
+- **Firefox (`140.0+`):** Open **Settings -> Browser integration** (`#settings/integration`) -> **Install for Firefox** to invoke Firefox's HTTPS add-on prompt, or **Download XPI** -> `about:addons` -> *Install Add-on From File*. Self-hosted updates poll your `updates.json`.
+- **Chromium / Chrome / Edge (`116+`):** Chromium desktop extensions built outside the Chrome Web Store do **not** self-update automatically; enable Developer mode in `chrome://extensions`, extract `lunvex-mail-companion-chromium.zip`, click **Load unpacked**, and repeat with **Reload** on upgrades. Chrome Web Store Unlisted publication (`cwsUrl`) requires manual submission under your developer account.

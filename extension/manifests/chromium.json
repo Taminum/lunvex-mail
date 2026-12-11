@@ -3,7 +3,7 @@
   "minimum_chrome_version": "116",
   "name": "Lunvex Mail Companion",
   "short_name": "Lunvex Mail",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Manage temporary and permanent email aliases, generate addresses from email inputs, and copy verification codes from your Lunvex Mail server.",
   "icons": {
     "16": "src/icons/icon-16.png",
@@ -35,7 +35,7 @@
     "notifications"
   ],
   "host_permissions": [
-    "https://temp.lunvex.uk/*"
+    "https://mail.example.com/*"
   ],
   "commands": {
     "_execute_action": {

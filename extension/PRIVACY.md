@@ -1,6 +1,6 @@
 # Privacy Policy — Lunvex Mail Companion
 
-- **Host access:** Communicates exclusively with the configured Lunvex Mail origin (`https://temp.lunvex.uk` in production builds; test hosts only in dev builds).
+- **Host access:** Communicates exclusively with your self-hosted Lunvex Mail origin configured at build time (`LUNVEX_ORIGIN`, e.g. `https://mail.example.com`; test hosts only in isolated dev builds).
 - **Minimal permissions:** Uses `storage`, `alarms`, `contextMenus`, `activeTab`, and `scripting`, plus optional `notifications` only if enabled by the user. Never requests `<all_urls>`, `cookies`, `history`, or `webRequest`.
 - **No browsing telemetry:** Never sends visited page URLs, form contents, passwords, cookies, or unrelated DOM fields to Lunvex Mail or any third party.
 - **On-demand page interaction:** Only accesses the currently focused editable field after explicit user invocation via context menu or keyboard command (`_execute_action` / `copy-current-address`).

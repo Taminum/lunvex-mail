@@ -1,5 +1,8 @@
 param(
-    [string]$EnvFile = $(if ($env:AMO_ENV_FILE) { $env:AMO_ENV_FILE } else { "C:\Users\user\Documents\.cortex-amo.env" }),
+    [string]$EnvFile = $env:AMO_ENV_FILE,
+    [string]$Origin = $env:LUNVEX_ORIGIN,
+    [string]$ExtensionId = $env:LUNVEX_EXTENSION_ID,
+    [string]$UpdateUrl = $env:LUNVEX_UPDATE_URL,
     [int]$TimeoutSeconds = 600
 )
 
@@ -10,9 +13,19 @@ $RepoRoot = Resolve-Path (Join-Path $ExtDir "..")
 $PkgJson = Get-Content -Raw -Path (Join-Path $ExtDir "package.json") | ConvertFrom-Json
 $Version = [string]$PkgJson.version
 
-if (-not (Test-Path -LiteralPath $EnvFile -PathType Leaf)) {
-    throw "AMO credentials file not found at specified path. Set AMO_ENV_FILE or create the local env file."
+if (-not $EnvFile) {
+    throw "AMO credentials path is required. Pass -EnvFile or set AMO_ENV_FILE."
 }
+if (-not (Test-Path -LiteralPath $EnvFile -PathType Leaf)) {
+    throw "AMO credentials file not found at specified path. Set AMO_ENV_FILE or pass -EnvFile."
+}
+if (-not $Origin) {
+    throw "LUNVEX_ORIGIN is required. Pass -Origin or set LUNVEX_ORIGIN."
+}
+if (-not $ExtensionId) {
+    throw "LUNVEX_EXTENSION_ID is required. Pass -ExtensionId or set LUNVEX_EXTENSION_ID."
+}
+$NormalizedOrigin = $Origin.Trim().TrimEnd('/')
 
 function Parse-AmoCredentials {
     param([string]$Path)
@@ -81,11 +94,22 @@ function Parse-AmoCredentials {
 }
 
 $creds = $null
+$prevOrigin = $env:LUNVEX_ORIGIN
+$prevExtId = $env:LUNVEX_EXTENSION_ID
+$prevUpdateUrl = $env:LUNVEX_UPDATE_URL
 try {
     Push-Location $ExtDir
 
     if (-not (Test-Path -Path (Join-Path $ExtDir "node_modules\.bin\web-ext.cmd"))) {
         throw "web-ext binary missing under extension/node_modules/.bin. Run 'npm install' inside extension/ first."
+    }
+
+    $env:LUNVEX_ORIGIN = $NormalizedOrigin
+    $env:LUNVEX_EXTENSION_ID = $ExtensionId.Trim()
+    if ($UpdateUrl) {
+        $env:LUNVEX_UPDATE_URL = $UpdateUrl.Trim()
+    } else {
+        $env:LUNVEX_UPDATE_URL = $null
     }
 
     Write-Host "[1/5] Generating icons and building extension targets..."
@@ -167,6 +191,7 @@ try {
     $CatalogObj = Get-Content -Raw -Path $CatalogPath | ConvertFrom-Json
     $CatalogObj.companionVersion = $Version
     $CatalogObj.releasedAtUtc = ([DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ"))
+    $CatalogObj.firefox.id = $AddonId
     $CatalogObj.firefox.minBrowserVersion = "140.0"
     $CatalogObj.firefox.signingStatus = "signed"
     $CatalogObj.firefox.downloadUrl = "/downloads/extensions/$NamedXpi"
@@ -189,7 +214,7 @@ try {
             $minFfVer = if ($verStr -eq "1.0.0") { "128.0" } else { "140.0" }
             $UpdatesEntries += [ordered]@{
                 version = $verStr
-                update_link = "https://temp.lunvex.uk/downloads/extensions/$($xpiFile.Name)"
+                update_link = "$NormalizedOrigin/downloads/extensions/$($xpiFile.Name)"
                 update_hash = "sha256:$verSha"
                 applications = [ordered]@{
                     gecko = [ordered]@{
@@ -202,7 +227,7 @@ try {
 
     $UpdatesObj = [ordered]@{
         addons = [ordered]@{
-            "companion@lunvex.uk" = [ordered]@{
+            $AddonId = [ordered]@{
                 updates = $UpdatesEntries
             }
         }
@@ -217,6 +242,9 @@ try {
 } finally {
     [Environment]::SetEnvironmentVariable("WEB_EXT_API_KEY", $null, "Process")
     [Environment]::SetEnvironmentVariable("WEB_EXT_API_SECRET", $null, "Process")
+    [Environment]::SetEnvironmentVariable("LUNVEX_ORIGIN", $prevOrigin, "Process")
+    [Environment]::SetEnvironmentVariable("LUNVEX_EXTENSION_ID", $prevExtId, "Process")
+    [Environment]::SetEnvironmentVariable("LUNVEX_UPDATE_URL", $prevUpdateUrl, "Process")
     $creds = $null
     Pop-Location
 }
