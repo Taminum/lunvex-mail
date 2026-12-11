@@ -1,0 +1,17 @@
+{
+  "name": "lunvex-mail-companion",
+  "version": "1.0.2",
+  "private": true,
+  "description": "Lunvex Mail Companion WebExtension for Firefox and Chromium",
+  "type": "module",
+  "scripts": {
+    "icons": "node scripts/generate-icons.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "build": "node scripts/build.mjs",
+    "lint:firefox": "npx --no-install web-ext lint --self-hosted --source-dir dist/firefox-prod",
+    "lint:firefox-dev": "npx --no-install web-ext lint --self-hosted --source-dir dist/firefox-dev"
+  },
+  "devDependencies": {
+    "web-ext": "^10.9.0"
+  }
+}

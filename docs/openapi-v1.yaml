@@ -1,0 +1,196 @@
+openapi: 3.1.0
+info:
+  title: Lunvex Mail Integration API
+  version: 1.0.0
+  description: |
+    Versioned receive-only REST API (`/api/v1/*`) shipped in **Lunvex Mail `v1.4.0`** for **Lunvex Mail Companion `v1.0.2`** and scoped Personal API Tokens (PAT).
+    Cookies and CSRF are intentionally excluded from `/api/v1/*`; authenticated routes accept only
+    `Authorization: Bearer <token>` over HTTPS with `Cache-Control: no-store`.
+servers:
+  - url: https://mail.example.invalid
+    description: Replace with your Lunvex Mail instance origin
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      description: Opaque 256-bit device access token (`lvx_acc_...`) or personal API token (`lvx_pat_...`).
+  schemas:
+    ErrorEnvelope:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+paths:
+  /api/v1/auth/pair/start:
+    post:
+      summary: Start PKCE-protected browser pairing flow
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [clientName, browserFamily, clientVersion, codeChallenge, scopes]
+              properties:
+                clientName: { type: string, example: "Lunvex Mail Companion" }
+                browserFamily: { type: string, enum: [firefox, chromium, chrome, edge, brave, vivaldi, other] }
+                clientVersion: { type: string, example: "1.0.0" }
+                codeChallenge: { type: string, description: "SHA-256 hex (64 chars) or base64url of 256-bit verifier" }
+                scopes:
+                  type: array
+                  items: { type: string, enum: [profile:read, addresses:read, addresses:create, messages:read, codes:read, events:read] }
+      responses:
+        "201": { description: Pairing flow created (`flowToken`, `userCode`, `verificationHash`, `expiresInSeconds`) }
+        "422": { description: Invalid input }
+        "429": { description: Rate limited (includes `Retry-After`) }
+  /api/v1/auth/pair/poll:
+    post:
+      summary: Poll pairing approval and exchange once for device credentials
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [flowToken, codeVerifier]
+              properties:
+                flowToken: { type: string }
+                codeVerifier: { type: string }
+      responses:
+        "200": { description: Pending or approved with one-time `accessToken` + `refreshToken` }
+        "401": { description: Invalid flow token or verifier }
+        "403": { description: Denied or account suspended }
+        "409": { description: Flow already consumed }
+        "410": { description: Pairing code expired }
+        "429": { description: Rate limited (`Retry-After`) }
+  /api/v1/auth/refresh:
+    post:
+      summary: Atomically rotate device access and refresh tokens (detects replay)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refreshToken]
+              properties:
+                refreshToken: { type: string }
+      responses:
+        "200": { description: Fresh `accessToken` and rotated `refreshToken` }
+        "401": { description: Invalid, expired, revoked, or replayed refresh token }
+        "403": { description: Account suspended }
+        "429": { description: Rate limited (`Retry-After`) }
+  /api/v1/me:
+    get:
+      summary: Read signed-in account profile, preferences, capabilities, and personal quotas
+      security: [{ BearerAuth: [] }]
+      responses:
+        "200": { description: Account profile (`profile:read`) }
+        "401": { description: Missing/invalid/expired/revoked bearer token }
+        "403": { description: Insufficient scope or suspended account }
+  /api/v1/domains:
+    get:
+      summary: List active permitted receiving domains for the authenticated user
+      security: [{ BearerAuth: [] }]
+      responses:
+        "200": { description: Permitted active domains (`addresses:read`) }
+  /api/v1/collections:
+    get:
+      summary: List owner-scoped collections plus virtual Uncategorized summary
+      security: [{ BearerAuth: [] }]
+      responses:
+        "200": { description: Collections (`addresses:read`) }
+  /api/v1/addresses:
+    get:
+      summary: Search and paginate owned addresses using signed cursor pagination
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { in: query, name: q, schema: { type: string } }
+        - { in: query, name: domain, schema: { type: string } }
+        - { in: query, name: collectionId, schema: { type: string } }
+        - { in: query, name: status, schema: { type: string, enum: [all, active, paused, expired] } }
+        - { in: query, name: cursor, schema: { type: string } }
+        - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 50, default: 30 } }
+      responses:
+        "200": { description: Bounded list of owned addresses (`addresses:read`) }
+    post:
+      summary: Create random or manual address on a permitted active domain
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { in: header, name: Idempotency-Key, schema: { type: string, maxLength: 128 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                random: { type: boolean, default: true }
+                localPart: { type: string }
+                domain: { type: string }
+                siteDomain: { type: string }
+                ttlPreset: { type: string, enum: [10m, 1h, 24h, 7d, never] }
+                collectionId: { oneOf: [{ type: integer }, { type: string, enum: [auto, uncategorized] }, { type: "null" }] }
+      responses:
+        "201": { description: Created address (`addresses:create`) }
+        "403": { description: Forbidden domain or no domains assigned or scope missing }
+        "409": { description: Address conflict / tombstone or Idempotency-Key body mismatch }
+        "422": { description: Validation, TTL policy, or active limit error }
+        "429": { description: Rate limited (`Retry-After`) }
+  /api/v1/messages:
+    get:
+      summary: List metadata of owned non-spam messages without altering read state or returning bodies
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { in: query, name: addressId, schema: { type: integer } }
+        - { in: query, name: unreadOnly, schema: { type: boolean } }
+        - { in: query, name: cursor, schema: { type: string } }
+        - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 50, default: 20 } }
+      responses:
+        "200": { description: Metadata list (`messages:read`) }
+        "404": { description: Address not found or not owned }
+  /api/v1/codes:
+    get:
+      summary: List recent verification codes (OTP) from non-spam mail without marking messages read
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { in: query, name: addressId, schema: { type: integer } }
+        - { in: query, name: unreadOnly, schema: { type: boolean } }
+        - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 30, default: 10 } }
+      responses:
+        "200": { description: Verification code items (`codes:read`) }
+  /api/v1/events:
+    get:
+      summary: Incremental polling cursor for unread count and new non-spam message notifications
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { in: query, name: since, schema: { type: string }, description: "Omit on initial sync to establish baseline cursor without historical notification storm." }
+        - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 50, default: 25 } }
+      responses:
+        "200": { description: Baseline or incremental events (`events:read`) }
+        "400": { description: Invalid or foreign event cursor }
+  /api/v1/devices/revoke-self:
+    post:
+      summary: Immediately revoke the currently authenticated paired browser device
+      security: [{ BearerAuth: [] }]
+      responses:
+        "200": { description: Device revoked }
+        "403": { description: Called with non-device credential (e.g. PAT) }
+
+# Example CLI calls using a Personal API Token (replace placeholders only):
+# curl -sS -H "Authorization: Bearer <YOUR_PAT_OR_ACCESS_TOKEN>" \
+#   https://mail.example.invalid/api/v1/me
+#
+# curl -sS -X POST https://mail.example.invalid/api/v1/addresses \
+#   -H "Authorization: Bearer <YOUR_PAT_OR_ACCESS_TOKEN>" \
+#   -H "Content-Type: application/json" \
+#   -H "Idempotency-Key: create-alias-001" \
+#   -d '{"random":true,"domain":"mail.example.invalid","ttlPreset":"24h"}'

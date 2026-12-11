@@ -158,6 +158,8 @@ export function createInitialState() {
         allowRandomAddressGeneration: true,
         enabledTtlPresets: ['10m', '1h', '24h', '7d', 'never'],
         view: 'mail', // 'mail' | 'addresses' | 'settings' | 'admin'
+        settingsTab: 'general',
+        settingsMobileDrawerOpen: false,
         adminTab: 'overview',
         adminMobileDrawerOpen: false,
         adminData: {
@@ -173,6 +175,8 @@ export function createInitialState() {
             retention: null,
             system: null,
             logs: null,
+            userSecurityTab: 'password',
+            userSecurityUserId: null,
             usersFilter: {
                 q: '',
                 status: 'all',
@@ -241,6 +245,23 @@ export function createInitialState() {
         },
         systemStatus: null,
         backendReachable: true,
+        integrations: {
+            loaded: false,
+            loading: false,
+            error: null,
+            catalog: null,
+            devices: [],
+            tokens: [],
+            availableScopes: ['profile:read', 'addresses:read', 'addresses:create', 'messages:read', 'codes:read', 'events:read'],
+            defaultExpiryDays: 30,
+            maxExpiryDays: 90,
+            newPatPlaintext: null,
+            newPatMeta: null,
+            pendingPairCode: null,
+            pendingPairData: null,
+            pendingPairError: null,
+            userSecurityIntegrations: null,
+        },
         filters: {
             tab: 'all', // 'all' | 'codes' | 'unread' | 'pinned' | 'spam'
             domain: 'all',
@@ -304,6 +325,8 @@ export function resetPrivateSessionState(state) {
     state.filterDomains = [];
     state.limits = { globalQuotaBytes: 0, quotaBytes: 0, maxActiveAddresses: 0 };
     state.view = 'mail';
+    state.settingsTab = 'general';
+    state.settingsMobileDrawerOpen = false;
     state.adminTab = 'overview';
     state.adminMobileDrawerOpen = false;
     state.adminData = {
@@ -319,6 +342,8 @@ export function resetPrivateSessionState(state) {
         retention: null,
         system: null,
         logs: null,
+        userSecurityTab: 'password',
+        userSecurityUserId: null,
         usersFilter: { q: '', status: 'all', role: 'all' },
         domainsFilter: { q: '', status: 'all' },
         logsFilter: {
@@ -333,6 +358,8 @@ export function resetPrivateSessionState(state) {
         backupPreview: null,
         activeDnsModalDomainId: null,
         activeDnsReport: null,
+        userSecurityTab: 'password',
+        userSecurityUserId: null,
     };
     state.selectedScope = { type: 'all' };
     state.activeAddressId = null;
@@ -376,6 +403,23 @@ export function resetPrivateSessionState(state) {
         latestOtp: null,
     };
     state.systemStatus = null;
+    state.integrations = {
+        loaded: false,
+        loading: false,
+        error: null,
+        catalog: null,
+        devices: [],
+        tokens: [],
+        availableScopes: ['profile:read', 'addresses:read', 'addresses:create', 'messages:read', 'codes:read', 'events:read'],
+        defaultExpiryDays: 30,
+        maxExpiryDays: 90,
+        newPatPlaintext: null,
+        newPatMeta: null,
+        pendingPairCode: null,
+        pendingPairData: null,
+        pendingPairError: null,
+        userSecurityIntegrations: null,
+    };
     state.knownMessageIds = null;
     state.dndState = { draggingAddressId: null, moveSeqByAddress: {} };
     state.uiRefs.quickLocal = '';

@@ -59,6 +59,11 @@ final class BackupService
         'schema_migrations' => 'metadata_ledger_only',
         'system_events' => 'excluded_security_log_preserve_host_audit',
         'admin_audit_logs' => 'excluded_audit_log_preserve_host_audit',
+        'api_pairing_flows' => 'excluded_transient_pairing_flows',
+        'api_devices' => 'excluded_device_credentials_force_reauth',
+        'api_tokens' => 'excluded_api_tokens_force_reauth',
+        'api_idempotency_keys' => 'excluded_transient_idempotency',
+        'api_rate_limits' => 'excluded_transient_rate_limits',
     ];
 
     public function __construct(
@@ -650,6 +655,11 @@ final class BackupService
                 if ($this->tableExists('owner_storage_usage_counters')) {
                     $this->pdo->exec('DELETE FROM owner_storage_usage_counters');
                 }
+                foreach (['api_pairing_flows', 'api_devices', 'api_tokens', 'api_idempotency_keys', 'api_rate_limits'] as $apiTbl) {
+                    if ($this->tableExists($apiTbl)) {
+                        $this->pdo->exec("DELETE FROM {$apiTbl}");
+                    }
+                }
                 if (!$preserveExistingCollections) {
                     $tablesToWipe[] = 'address_collections';
                 }
@@ -674,6 +684,30 @@ final class BackupService
 
             foreach ($data['owners'] ?? [] as $row) {
                 $this->insertRow('owners', $row);
+            }
+            if ($this->tableExists('collector_snapshots')) {
+                // Force auth_epoch advance across restored accounts so stale/external device/PAT credentials stay invalid
+                foreach ($data['owners'] ?? [] as $row) {
+                    if (!is_array($row) || !isset($row['id'])) {
+                        continue;
+                    }
+                    $oid = (int) $row['id'];
+                    $key = 'owner_auth_epoch_' . $oid;
+                    $curStmt = $this->pdo->prepare('SELECT payload_json FROM collector_snapshots WHERE snapshot_key = :k LIMIT 1');
+                    $curStmt->execute(['k' => $key]);
+                    $raw = $curStmt->fetchColumn();
+                    $dec = is_string($raw) ? json_decode($raw, true) : null;
+                    $curEpoch = is_array($dec) && isset($dec['epoch']) ? (int) $dec['epoch'] : 1;
+                    $nextEpoch = max(2, $curEpoch + 1);
+                    $this->pdo->prepare(
+                        'INSERT INTO collector_snapshots (snapshot_key, payload_json, collected_at)
+                         VALUES (:k, :json, UTC_TIMESTAMP())
+                         ON DUPLICATE KEY UPDATE payload_json = VALUES(payload_json), collected_at = UTC_TIMESTAMP()'
+                    )->execute([
+                        'k' => $key,
+                        'json' => json_encode(['epoch' => $nextEpoch], JSON_THROW_ON_ERROR),
+                    ]);
+                }
             }
             foreach ($data['mail_domains'] ?? [] as $row) {
                 $this->insertRow('mail_domains', $row);

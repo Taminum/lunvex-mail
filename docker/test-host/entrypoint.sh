@@ -170,6 +170,21 @@ server {
         try_files /nonexistent /api.php$is_args$args;
     }
 
+    location ^~ /downloads/extensions/ {
+        autoindex off;
+        types {
+            application/x-xpinstall xpi;
+            application/zip zip;
+            application/json json;
+        }
+        default_type application/octet-stream;
+        add_header Cache-Control "no-cache";
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "DENY" always;
+        add_header Referrer-Policy "no-referrer" always;
+        try_files $uri =404;
+    }
+
     location = / {
         try_files /nonexistent /index.php$is_args$args;
     }

@@ -36,6 +36,7 @@ rm -rf \
     "${STAGE_DIR}/docker" \
     "${STAGE_DIR}/.github" \
     "${STAGE_DIR}/prototype" \
+    "${STAGE_DIR}/extension" \
     "${STAGE_DIR}/docs/screenshots" \
     "${STAGE_DIR}/docs/prototype.md" \
     "${STAGE_DIR}"/Lunvex_* \
@@ -44,6 +45,12 @@ rm -rf \
     "${STAGE_DIR}/.gitattributes" \
     "${STAGE_DIR}/.env" \
     "${STAGE_DIR}/vendor"
+
+# Include built browser extension downloads/metadata in public/downloads/extensions/
+if [ -d "${REPO_ROOT}/public/downloads/extensions" ]; then
+    mkdir -p "${STAGE_DIR}/public/downloads/extensions"
+    find "${REPO_ROOT}/public/downloads/extensions" -maxdepth 1 -type f \( -name '*.xpi' -o -name '*.zip' -o -name '*.json' \) -exec cp {} "${STAGE_DIR}/public/downloads/extensions/" \;
+fi
 
 tar -C "${STAGE_PARENT}" --sort=name --numeric-owner -czf "${ARCHIVE_PATH}" "${PREFIX}"
 

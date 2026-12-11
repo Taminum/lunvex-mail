@@ -432,47 +432,126 @@ export function renderUserModalHtml(user, domainsPayload, systemPolicy) {
     `;
 }
 
-export function renderUserSecurityModalHtml(user) {
+export function renderUserSecurityModalHtml(user, integrations = null, activeTab = 'password') {
+    const tab = ['password', 'sessions', 'integrations'].includes(activeTab) ? activeTab : 'password';
+    const devCount = Number(integrations?.activeDevicesCount ?? 0);
+    const patCount = Number(integrations?.activeTokensCount ?? 0);
+
+    let panelHtml = '';
+    if (tab === 'password') {
+        panelHtml = `
+            <section class="security-action-section" role="tabpanel" id="userSecPanelPassword" aria-labelledby="userSecTabPassword">
+                <p class="field-hint" style="margin:0;">${escapeHtml(t('admin.users.resetPwNotice'))}</p>
+                <form id="userResetPwForm" class="admin-form" novalidate data-user-id="${Number(user.id)}">
+                    <div class="form-field">
+                        <label class="form-label" for="userResetPwInput">${escapeHtml(t('admin.users.newPasswordLabel'))}</label>
+                        <span id="userResetPwHint" class="field-hint">${escapeHtml(t('admin.users.passwordHint'))}</span>
+                        <input type="password"
+                               id="userResetPwInput"
+                               class="text-input"
+                               required
+                               minlength="10"
+                               autocomplete="new-password"
+                               aria-describedby="userResetPwHint"
+                               data-error="userResetPwError">
+                        <div id="userResetPwError" class="field-error-msg">${escapeHtml(t('admin.users.passwordInvalid'))}</div>
+                    </div>
+                    <div class="form-field">
+                        <label class="form-label" for="userResetPwOwnerPw">${escapeHtml(t('admin.users.ownerConfirmLabel'))}</label>
+                        <input type="password"
+                               id="userResetPwOwnerPw"
+                               class="text-input"
+                               autocomplete="current-password"
+                               placeholder="••••••••">
+                    </div>
+                    <div class="auth-error" id="userResetPwFormError" hidden role="alert"></div>
+                    <div class="admin-form-actions">
+                        <button type="submit" class="primary">${escapeHtml(t('admin.users.resetPwSubmit'))}</button>
+                    </div>
+                </form>
+            </section>
+        `;
+    } else if (tab === 'sessions') {
+        panelHtml = `
+            <section class="security-action-section" role="tabpanel" id="userSecPanelSessions" aria-labelledby="userSecTabSessions">
+                <p class="field-hint" style="margin:0;">${escapeHtml(t('admin.users.sessionsRevokeConsequence'))}</p>
+                <form id="userRevokeSessionsForm" class="admin-form" novalidate data-user-id="${Number(user.id)}">
+                    <div class="form-field">
+                        <label class="form-label" for="userRevokeSessionsOwnerPw">${escapeHtml(t('admin.users.ownerConfirmLabel'))}</label>
+                        <input type="password"
+                               id="userRevokeSessionsOwnerPw"
+                               class="text-input"
+                               autocomplete="current-password"
+                               placeholder="••••••••">
+                    </div>
+                    <div class="auth-error" id="userRevokeSessionsError" hidden role="alert"></div>
+                    <div class="admin-form-actions">
+                        <button type="submit" class="btn btn-secondary" id="userSecurityRevokeBtn">${escapeHtml(t('admin.users.revokeSessionsNow'))}</button>
+                    </div>
+                </form>
+            </section>
+        `;
+    } else {
+        panelHtml = `
+            <section class="security-action-section" role="tabpanel" id="userSecPanelIntegrations" aria-labelledby="userSecTabIntegrations">
+                <div class="admin-kv-row">
+                    <span>${escapeHtml(t('admin.users.integrationsTitle'))}</span>
+                    <span class="small muted" id="userSecurityIntegrationsSummary">${escapeHtml(t('admin.users.integrationsSummary', { devices: devCount, tokens: patCount }))}</span>
+                </div>
+                <p class="field-hint" style="margin:0;">${escapeHtml(t('admin.users.integrationsRevokeConsequence'))}</p>
+                <form id="userRevokeIntegrationsForm" class="admin-form" novalidate data-user-id="${Number(user.id)}">
+                    <div class="form-field">
+                        <label class="form-label" for="userRevokeIntegrationsOwnerPw">${escapeHtml(t('admin.users.ownerConfirmLabel'))}</label>
+                        <input type="password"
+                               id="userRevokeIntegrationsOwnerPw"
+                               class="text-input"
+                               autocomplete="current-password"
+                               placeholder="••••••••">
+                    </div>
+                    <div class="auth-error" id="userRevokeIntegrationsError" hidden role="alert"></div>
+                    <div class="admin-form-actions">
+                        <button type="submit" class="btn btn-secondary" id="userSecurityRevokeIntegrationsBtn">${escapeHtml(t('admin.users.revokeIntegrationsBtn'))}</button>
+                    </div>
+                </form>
+            </section>
+        `;
+    }
+
     return `
-        <div class="admin-stack">
+        <div class="dialog-sticky-meta">
             <div class="admin-kv-row">
                 <span>${escapeHtml(t('admin.users.colUser'))}</span>
                 <strong class="mono">${escapeHtml(user.username)}</strong>
             </div>
-
-            <form id="userResetPwForm" class="admin-form" novalidate data-user-id="${Number(user.id)}">
-                <div class="form-field">
-                    <label class="form-label" for="userResetPwInput">${escapeHtml(t('admin.users.newPasswordLabel'))}</label>
-                    <span id="userResetPwHint" class="field-hint">${escapeHtml(t('admin.users.passwordHint'))}</span>
-                    <input type="password"
-                           id="userResetPwInput"
-                           class="text-input"
-                           required
-                           minlength="10"
-                           autocomplete="new-password"
-                           aria-describedby="userResetPwHint"
-                           data-error="userResetPwError">
-                    <div id="userResetPwError" class="field-error-msg">${escapeHtml(t('admin.users.passwordInvalid'))}</div>
-                </div>
-                <div class="form-field">
-                    <label class="form-label" for="userSecurityOwnerPw">${escapeHtml(t('admin.backups.reauthPasswordLabel'))}</label>
-                    <input type="password"
-                           id="userSecurityOwnerPw"
-                           class="text-input"
-                           autocomplete="current-password"
-                           placeholder="••••••••">
-                </div>
-                <div class="auth-error" id="userSecurityError" hidden role="alert"></div>
-                <div class="admin-form-actions" style="justify-content:space-between;">
-                    <button type="button" class="btn btn-secondary" id="userSecurityRevokeBtn" data-user-id="${Number(user.id)}">
-                        ${escapeHtml(t('admin.users.revokeSessionsNow'))}
-                    </button>
-                    <div style="display:flex; gap:0.5rem;">
-                        <button type="button" class="outline" data-close-dialog="userSecurityDialog">${escapeHtml(t('common.cancel'))}</button>
-                        <button type="submit" class="primary">${escapeHtml(t('admin.users.resetPwSubmit'))}</button>
-                    </div>
-                </div>
-            </form>
+            <div class="security-tabs" role="tablist" aria-label="${escapeHtml(t('admin.users.securityTitle'))}">
+                <button type="button"
+                        role="tab"
+                        id="userSecTabPassword"
+                        aria-controls="userSecPanelPassword"
+                        aria-selected="${tab === 'password' ? 'true' : 'false'}"
+                        class="security-tab-btn ${tab === 'password' ? 'is-active' : ''}"
+                        data-user-security-tab="password">${escapeHtml(t('admin.users.securityTabs.password'))}</button>
+                <button type="button"
+                        role="tab"
+                        id="userSecTabSessions"
+                        aria-controls="userSecPanelSessions"
+                        aria-selected="${tab === 'sessions' ? 'true' : 'false'}"
+                        class="security-tab-btn ${tab === 'sessions' ? 'is-active' : ''}"
+                        data-user-security-tab="sessions">${escapeHtml(t('admin.users.securityTabs.sessions'))}</button>
+                <button type="button"
+                        role="tab"
+                        id="userSecTabIntegrations"
+                        aria-controls="userSecPanelIntegrations"
+                        aria-selected="${tab === 'integrations' ? 'true' : 'false'}"
+                        class="security-tab-btn ${tab === 'integrations' ? 'is-active' : ''}"
+                        data-user-security-tab="integrations">${escapeHtml(t('admin.users.securityTabs.integrations'))}</button>
+            </div>
+        </div>
+        <div class="dialog-scroll-body">
+            ${panelHtml}
+        </div>
+        <div class="dialog-footer">
+            <button type="button" class="outline" data-close-dialog="userSecurityDialog">${escapeHtml(t('common.close'))}</button>
         </div>
     `;
 }
