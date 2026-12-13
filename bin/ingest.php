@@ -33,7 +33,7 @@ if ($recipient === '') {
 }
 
 try {
-    $config = Bootstrap::loadConfig();
+    $config = Bootstrap::loadConfig(true);
     $pdo = Bootstrap::createIngestPdo($config);
     $storage = Bootstrap::createStorage($config);
     $eventLogger = new EventLogger($pdo);

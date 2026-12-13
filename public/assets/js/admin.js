@@ -1151,15 +1151,25 @@ function renderSystemTab(state) {
             : q.oldestAgeSeconds !== null && q.oldestAgeSeconds !== undefined
                 ? formatDurationHuman(q.oldestAgeSeconds)
                 : t('admin.system.statusUnknown');
-    const isPartialTelemetry = sys.collectorAvailable && !sys.collectorStale && sys.systemdAvailable === false;
-    const collectorBadgeClass = sys.collectorAvailable && !sys.collectorStale && sys.systemdAvailable !== false ? 'is-ok' : 'is-warning';
+    const isDockerRuntime = sys.runtimeMode === 'docker';
+    const isPartialTelemetry = !isDockerRuntime && sys.collectorAvailable && !sys.collectorStale && sys.systemdAvailable === false;
+    const isCollectorOk = sys.collectorAvailable && !sys.collectorStale && (isDockerRuntime ? sys.telemetryStatus === 'healthy' : sys.systemdAvailable !== false);
+    const collectorBadgeClass = isCollectorOk ? 'is-ok' : 'is-warning';
     const collectorBadgeLabel = !sys.collectorAvailable
         ? t('admin.system.statusUnknown')
         : sys.collectorStale
             ? t('admin.system.collectorStale')
-            : isPartialTelemetry
+            : (!isCollectorOk || isPartialTelemetry)
                 ? t('admin.system.collectorPartial')
                 : t('admin.system.collectorFresh');
+    const tlsInfo = sys.tls || null;
+    const tlsStatusText = tlsInfo && tlsInfo.status && tlsInfo.status !== 'not_configured'
+        ? (tlsInfo.status === 'valid' && Number.isFinite(tlsInfo.daysRemaining)
+            ? `${t('admin.system.tlsStatusValid')} (${tlsInfo.daysRemaining}d)`
+            : tlsInfo.status === 'expiring' && Number.isFinite(tlsInfo.daysRemaining)
+                ? `${t('admin.system.tlsStatusExpiring')} (${tlsInfo.daysRemaining}d)`
+                : t('admin.system.tlsStatus' + capitalize(String(tlsInfo.status))))
+        : null;
     const smtpStatusText = sys.smtpPort25Listening === true
         ? t('admin.system.smtpListening')
         : sys.smtpPort25Listening === false
@@ -1214,6 +1224,7 @@ function renderSystemTab(state) {
                         <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.logPath'))}</span><code class="meta-mono">${escapeHtml(paths.logPath || '—')}</code></div>
                         <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.rcloneConfigured'))}</span><strong>${escapeHtml(paths.rcloneConfigured ? t('admin.system.configured') : t('admin.system.notConfigured'))}</strong></div>
                         <div class="admin-kv-row"><span>${escapeHtml(t('admin.system.rspamdConfigured'))}</span><strong>${escapeHtml(paths.rspamdConfigured ? t('admin.system.configured') : t('admin.system.notConfigured'))}</strong></div>
+                        ${tlsStatusText ? `<div class="admin-kv-row"><span>${escapeHtml(t('admin.system.tlsStatusLabel'))}</span><strong>${escapeHtml(tlsStatusText)}</strong></div>` : ''}
                     </div>
                 </section>
             </div>

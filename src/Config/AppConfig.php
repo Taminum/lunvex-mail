@@ -59,6 +59,16 @@ final readonly class AppConfig
         public int $telemetryStaleSeconds = 300,
         public bool $mailHostIpv6Enabled = false,
         public ?string $companionExtensionId = null,
+        public string $runtimeMode = 'native',
+        public string $smtpProbeHost = '127.0.0.1',
+        public int $smtpProbePort = 25,
+        public ?string $webProbeUrl = null,
+        public ?string $fpmProbeUrl = null,
+        public string $schedulerHeartbeatPath = '/run/lunvex-mail/scheduler-heartbeat.json',
+        public string $workerHeartbeatPath = '/run/lunvex-mail/worker-heartbeat.json',
+        public string $tlsMode = 'auto',
+        public ?string $tlsCertPath = null,
+        public ?string $tlsMailCertPath = null,
     ) {
     }
 
@@ -67,11 +77,40 @@ final readonly class AppConfig
      *
      * @param array<string, string> $envMap
      */
-    public static function fromArray(array $envMap): self
+    public static function fromArray(array $envMap, bool $ingestOnly = false): self
     {
-        $get = static function (string $key, ?string $default = null) use ($envMap): string {
-            if (array_key_exists($key, $envMap) && $envMap[$key] !== '') {
+        $resolveRaw = static function (string $key) use ($envMap): ?string {
+            $hasDirect = array_key_exists($key, $envMap) && trim($envMap[$key]) !== '';
+            $fileKey = $key . '_FILE';
+            $hasFile = array_key_exists($fileKey, $envMap) && trim($envMap[$fileKey]) !== '';
+            if ($hasDirect && $hasFile) {
+                throw new RuntimeException(sprintf('Configuration conflict: set either "%s" or "%s", not both.', $key, $fileKey));
+            }
+            if ($hasDirect) {
                 return trim($envMap[$key]);
+            }
+            if ($hasFile) {
+                $path = trim($envMap[$fileKey]);
+                if (!is_file($path) || !is_readable($path)) {
+                    throw new RuntimeException(sprintf('Configuration file "%s" referenced by "%s" does not exist or is not readable.', $path, $fileKey));
+                }
+                $contents = file_get_contents($path);
+                if (!is_string($contents)) {
+                    throw new RuntimeException(sprintf('Failed reading configuration file "%s" referenced by "%s".', $path, $fileKey));
+                }
+                $trimmed = trim($contents);
+                if ($trimmed === '') {
+                    throw new RuntimeException(sprintf('Configuration file "%s" referenced by "%s" is empty.', $path, $fileKey));
+                }
+                return $trimmed;
+            }
+            return null;
+        };
+
+        $get = static function (string $key, ?string $default = null) use ($resolveRaw): string {
+            $val = $resolveRaw($key);
+            if ($val !== null) {
+                return $val;
             }
             if ($default !== null) {
                 return $default;
@@ -95,23 +134,41 @@ final readonly class AppConfig
             return (int) $raw;
         };
 
-        $optionalStr = static function (string $key) use ($envMap): ?string {
-            if (!array_key_exists($key, $envMap)) {
-                return null;
-            }
-            $val = trim($envMap[$key]);
-            return $val !== '' ? $val : null;
-        };
+        $optionalStr = static fn (string $key): ?string => $resolveRaw($key);
 
         $sameSite = ucfirst(strtolower($get('SESSION_COOKIE_SAMESITE', 'Lax')));
         if (!in_array($sameSite, ['Lax', 'Strict'], true)) {
             throw new RuntimeException('SESSION_COOKIE_SAMESITE must be "Lax" or "Strict".');
         }
 
+        $runtimeMode = strtolower($get('RUNTIME_MODE', 'native'));
+        if (!in_array($runtimeMode, ['native', 'docker'], true)) {
+            throw new RuntimeException('RUNTIME_MODE must be "native" or "docker".');
+        }
+
+        $tlsMode = strtolower($get('TLS_MODE', 'auto'));
+        if (!in_array($tlsMode, ['auto', 'certbot', 'external_proxy', 'disabled'], true)) {
+            throw new RuntimeException('TLS_MODE must be "auto", "certbot", "external_proxy", or "disabled".');
+        }
+
+        $smtpProbeHost = self::normalizeProbeHost($get('SMTP_PROBE_HOST', '127.0.0.1'));
+        $smtpProbePort = $toPositiveInt('SMTP_PROBE_PORT', $get('SMTP_PROBE_PORT', '25'));
+        if ($smtpProbePort > 65535) {
+            throw new RuntimeException('Configuration key "SMTP_PROBE_PORT" must be between 1 and 65535.');
+        }
+
         $secret = $get('APP_SECRET');
         if (strlen($secret) < 32 || str_starts_with($secret, 'replace-with-')) {
             throw new RuntimeException('APP_SECRET must be set to a cryptographically random value of at least 32 characters.');
         }
+
+        $ingestUser = $get('INGEST_DB_USER', $ingestOnly ? 'lunvex_ingest' : $get('DB_USER'));
+        $ingestPass = $resolveRaw('INGEST_DB_PASSWORD');
+        $dbUser = $ingestOnly ? $get('DB_USER', $ingestUser) : $get('DB_USER');
+        $dbPassword = $ingestOnly
+            ? ($resolveRaw('DB_PASSWORD') ?? $ingestPass ?? $get('DB_PASSWORD'))
+            : $get('DB_PASSWORD');
+        $ingestPassFinal = $ingestPass ?? $dbPassword;
 
         return new self(
             env: $get('APP_ENV', 'production'),
@@ -123,11 +180,11 @@ final readonly class AppConfig
             dbHost: $get('DB_HOST', '127.0.0.1'),
             dbPort: $toPositiveInt('DB_PORT', $get('DB_PORT', '3306')),
             dbName: $get('DB_NAME'),
-            dbUser: $get('DB_USER'),
-            dbPassword: $get('DB_PASSWORD'),
+            dbUser: $dbUser,
+            dbPassword: $dbPassword,
             dbCharset: $get('DB_CHARSET', 'utf8mb4'),
-            ingestDbUser: $get('INGEST_DB_USER', $get('DB_USER')),
-            ingestDbPassword: $get('INGEST_DB_PASSWORD', $get('DB_PASSWORD')),
+            ingestDbUser: $ingestUser,
+            ingestDbPassword: $ingestPassFinal,
             storagePath: rtrim($get('STORAGE_PATH'), '/\\'),
             backupsPath: rtrim($get('BACKUPS_PATH', '/var/backups/lunvex-mail'), '/\\'),
             logPath: rtrim($get('LOG_PATH', '/var/log/lunvex-mail'), '/\\'),
@@ -161,7 +218,43 @@ final readonly class AppConfig
             telemetryStaleSeconds: $toPositiveInt('TELEMETRY_STALE_SECONDS', $get('TELEMETRY_STALE_SECONDS', '300')),
             mailHostIpv6Enabled: $toBool($get('MAIL_HOST_IPV6_ENABLED', 'false')),
             companionExtensionId: self::normalizeCompanionExtensionId($optionalStr('COMPANION_EXTENSION_ID')),
+            runtimeMode: $runtimeMode,
+            smtpProbeHost: $smtpProbeHost,
+            smtpProbePort: $smtpProbePort,
+            webProbeUrl: self::normalizeOptionalInternalUrl('WEB_PROBE_URL', $optionalStr('WEB_PROBE_URL')),
+            fpmProbeUrl: self::normalizeOptionalInternalUrl('FPM_PROBE_URL', $optionalStr('FPM_PROBE_URL')),
+            schedulerHeartbeatPath: $optionalStr('SCHEDULER_HEARTBEAT_PATH') ?? '/run/lunvex-mail/scheduler-heartbeat.json',
+            workerHeartbeatPath: $optionalStr('WORKER_HEARTBEAT_PATH') ?? '/run/lunvex-mail/worker-heartbeat.json',
+            tlsMode: $tlsMode,
+            tlsCertPath: $optionalStr('TLS_CERT_PATH'),
+            tlsMailCertPath: $optionalStr('TLS_MAIL_CERT_PATH'),
         );
+    }
+
+    private static function normalizeProbeHost(string $raw): string
+    {
+        $trimmed = trim($raw);
+        if ($trimmed === '' || strlen($trimmed) > 253 || preg_match('/^[A-Za-z0-9.:_-]+$/', $trimmed) !== 1) {
+            throw new RuntimeException('Configuration key "SMTP_PROBE_HOST" must be a valid hostname or IP literal.');
+        }
+        return $trimmed;
+    }
+
+    private static function normalizeOptionalInternalUrl(string $key, ?string $raw): ?string
+    {
+        if ($raw === null) {
+            return null;
+        }
+        $trimmed = trim($raw);
+        if ($trimmed === '') {
+            return null;
+        }
+        $parsed = parse_url($trimmed);
+        $scheme = is_array($parsed) ? strtolower((string) ($parsed['scheme'] ?? '')) : '';
+        if (!is_array($parsed) || !in_array($scheme, ['http', 'https'], true) || empty($parsed['host'])) {
+            throw new RuntimeException(sprintf('Configuration key "%s" must be an http:// or https:// URL.', $key));
+        }
+        return $trimmed;
     }
 
     public static function normalizeCompanionExtensionId(?string $raw): ?string
@@ -240,7 +333,7 @@ final readonly class AppConfig
     /**
      * Loads configuration from LUNVEX_ENV_FILE, <projectRoot>/.env, or process environment.
      */
-    public static function loadFromProject(string $projectRoot): self
+    public static function loadFromProject(string $projectRoot, bool $ingestOnly = false): self
     {
         $envFile = $_SERVER['LUNVEX_ENV_FILE']
             ?? $_ENV['LUNVEX_ENV_FILE']
@@ -254,6 +347,14 @@ final readonly class AppConfig
         }
 
         $merged = $fileMap;
+        $procEnv = getenv();
+        if (is_array($procEnv)) {
+            foreach ($procEnv as $k => $v) {
+                if (is_string($k) && is_string($v) && $v !== '') {
+                    $merged[$k] = $v;
+                }
+            }
+        }
         foreach ($_ENV as $k => $v) {
             if (is_string($k) && is_string($v) && $v !== '') {
                 $merged[$k] = $v;
@@ -265,6 +366,6 @@ final readonly class AppConfig
             }
         }
 
-        return self::fromArray($merged);
+        return self::fromArray($merged, $ingestOnly);
     }
 }

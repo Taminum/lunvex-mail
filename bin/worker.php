@@ -7,6 +7,7 @@ require_once dirname(__DIR__) . '/vendor/autoload.php';
 
 use LunvexMail\Admin\AuditLogService;
 use LunvexMail\Admin\EventLogger;
+use LunvexMail\Admin\HeartbeatWriter;
 use LunvexMail\Admin\PolicyService;
 use LunvexMail\Backup\BackupCoordinator;
 use LunvexMail\Backup\BackupService;
@@ -65,4 +66,5 @@ if (array_key_exists('tick', $options) || !array_key_exists('once', $options)) {
 }
 
 $output['processed'] = $coordinator->processPendingJobs(10);
+HeartbeatWriter::write($config->workerHeartbeatPath, ['component' => 'backup-worker']);
 echo json_encode($output, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . PHP_EOL;
