@@ -6,9 +6,52 @@
 
 Lunvex Mail — это управляемый владельцем почтовый портал (**только приём почты**) для создания одноразовых и постоянных алиасов на ваших доменах. Входящие письма принимаются через Postfix, открываются изолированно без внешних трекеров и работают с раздельными учётными записями, шифрованными бэкапами и опциональным расширением **Lunvex Mail Companion**.
 
-> **Статус:** **Maintenance & Real-world Usage** (`v1.4.1`). Активная разработка этапов завершена; поддержка сосредоточена на стабильности, обновлениях безопасности и исправлении ошибок.
+> **Статус:** **Maintenance & Real-world Usage** (`v1.4.2`). Активная разработка функциональности завершена; в `v1.4.2` добавлены однокомандный установщик (`install.sh`), готовые GHCR-образы и локальный режим `--demo`.
 
 ![Lunvex Mail — десктопный ящик и ридер](docs/screenshots/desktop-dark-ru.png)
+
+---
+
+## Быстрый старт
+
+### Вариант A — Быстрое локальное знакомство (`--demo`, Linux и Windows WSL2 `amd64`)
+
+Запустите Lunvex Mail за минуту на `http://127.0.0.1:8080` без домена, DNS, внешнего SMTP-порта `25` и TLS (с готовыми тестовыми OTP-письмами):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/taminum/lunvex-mail/v1.4.2/install.sh | bash -s -- --demo
+```
+
+После запуска установщик выведет адрес `http://127.0.0.1:8080` и сгенерированный пароль администратора. Управление и удаление:
+
+```bash
+lunvex-mail status
+lunvex-mail uninstall --purge
+```
+
+### Вариант B — Развёртывание на VPS (`Ubuntu 24.04 / 26.04 LTS`, `amd64`)
+
+Установка одной командой из готовых GHCR-образов (`Nginx + PHP-FPM + Postfix + внутренний LMTP + MariaDB + Certbot`):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/taminum/lunvex-mail/v1.4.2/install.sh | sudo bash
+```
+
+Если хотите сначала проверить скрипт перед запуском с правами `root`:
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/taminum/lunvex-mail/v1.4.2/install.sh
+less install.sh
+sudo bash install.sh
+```
+
+Установщик проверит систему и конфликты портов, при необходимости установит официальный Docker (после подтверждения), создаст изолированные секреты, выведет нужные DNS-записи (`A`, `MX`) и порты (`25`, `80`, `443`), выполнит изолированную миграцию БД, настроит fail-closed TLS и выдаст данные для первого входа. Если на сервере уже есть Nginx/Caddy/Traefik, используйте флаг `--external-proxy`.
+
+Подробнее об управлении (`lunvex-mail doctor`, `backup`, `update`, `rollback`, `tls`), шифрованных облачных бэкапах, UFW и проверке digest-ов — в **[docs/docker-operations.md](docs/docker-operations.md)**.
+
+### Вариант C — Ручная нативная установка (без Docker)
+
+Для развёртывания напрямую на systemd/Ubuntu используйте **[docs/deployment.md](docs/deployment.md)** и **[DEPLOY_HANDOFF.md](DEPLOY_HANDOFF.md)**.
 
 ---
 
@@ -37,25 +80,6 @@ Lunvex Mail — это управляемый владельцем почтов�
 
 ---
 
-## Быстрый старт
-
-### Локальная проверка (Docker Compose)
-
-Запустить тестовый стек (`Nginx + PHP-FPM + Postfix + MariaDB`) локально на синтетических доменах `.example.test`:
-
-```bash
-composer install
-docker compose -f docker/compose.test.yml up -d --build
-```
-
-Откройте `http://127.0.0.1:18080` в браузере (тестовые учётные данные указаны в [docker/compose.test.yml](docker/compose.test.yml)).
-
-### Установка на свой VPS
-
-Подробное руководство по настройке Linux, MariaDB с минимальными правами, шаблонам Nginx/PHP-FPM/Postfix, TLS (Certbot), systemd-таймерам и `bin/preflight.php` приведено в **[docs/deployment.md](docs/deployment.md)** и **[DEPLOY_HANDOFF.md](DEPLOY_HANDOFF.md)**.
-
----
-
 ## Браузерное расширение (`extension/`)
 
 Публичные релизы содержат исходный код [extension/](extension/) **без** готовых `.xpi`/`.zip` и зашитых сторонних доменов. Пока пакеты не собраны под ваш сервер, в **Settings -> Browser integration** отображается нейтральный статус `Не собрано на этом сервере` (`Not built on this server`).
@@ -79,9 +103,8 @@ node scripts/build.mjs
 
 ## Системные требования
 
-- **Linux-сервер** (протестировано на Ubuntu 24.04 / 26.04 LTS)
-- **PHP 8.3+** (`pdo_mysql`, `mbstring`, `fileinfo`, `xml`, `intl`, `json`; проверено на PHP 8.3 и 8.5)
-- **MariaDB 10.11+ / 11.x**, **Nginx + PHP-FPM**, **Postfix** (`postfix-mysql`), **Composer 2**
+- **Рекомендуемый путь (Docker):** Docker Engine + Docker Compose v2 на `Ubuntu 24.04 / 26.04 LTS` (`linux/amd64`), или Linux / Windows WSL2 (`amd64`) для `--demo`
+- **Альтернативный путь (без Docker):** Linux (`Ubuntu 24.04 / 26.04 LTS`), **PHP 8.3+** (`pdo_mysql`, `mbstring`, `fileinfo`, `xml`, `intl`, `json`; проверено на PHP 8.3 и 8.5), **MariaDB 10.11+ / 11.x**, **Nginx + PHP-FPM**, **Postfix** (`postfix-mysql`), **Composer 2**
 - *Опционально:* **Node.js 20+** (только для сборки Companion), **rclone** (шифрованные облачные бэкапы), **Rspamd**
 
 ---
@@ -100,7 +123,7 @@ node scripts/build.mjs
 | --- | --- |
 | Архитектура и дизайн | [Architecture](docs/architecture.md) · [Design System](docs/design-system.md) · [Database Schema & Roles](docs/database.md) |
 | API и расширение | [Web HTTP API](docs/api.md) · [OpenAPI v1](docs/openapi-v1.yaml) · [Browser Integration Spec](docs/v140-browser-integration-architecture.md) · [Extension Guide](extension/README.md) · [Signing](docs/extension-signing.md) · [Privacy](extension/PRIVACY.md) |
-| Развёртывание и эксплуатация | [Deployment Guide](docs/deployment.md) · [Operations](docs/operations.md) · [Deploy Handoff](DEPLOY_HANDOFF.md) · [Upgrade Guide](UPDATE_HANDOFF.md) |
+| Развёртывание и эксплуатация | [Docker Operations](docs/docker-operations.md) · [Deployment Guide](docs/deployment.md) · [Operations](docs/operations.md) · [Deploy Handoff](DEPLOY_HANDOFF.md) · [Upgrade Guide](UPDATE_HANDOFF.md) |
 | Бэкапы и миграция | [Encrypted Backups](docs/backups-rclone.md) · [Migration Format](docs/migration-format.md) · [Cutover & Rollback](docs/migration-cutover.md) |
 | Приёмка и правила проекта | [Acceptance Report](docs/acceptance.md) · [Release Checklist](docs/release-checklist.md) · [Changelog](CHANGELOG.md) · [Roadmap](ROADMAP.md) · [Contributing](CONTRIBUTING.md) · [Security Policy](SECURITY.md) · [Dependencies](docs/dependencies.md) · [Third-Party Notices](THIRD_PARTY_NOTICES.md) |
 

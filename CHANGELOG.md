@@ -9,6 +9,20 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 - Project is in **Maintenance & Real-world Usage** mode (security patches, bug fixes, and operational refinements only).
 
+## [1.4.2] - 2026-12-13
+
+### Added (`One-Command Installation & Docker Distribution`)
+- **Prebuilt Multi-Container Architecture (`deploy/docker/`, `.github/workflows/docker-release.yml`):**
+  - Added three purpose-built `linux/amd64` container images (`ghcr.io/taminum/lunvex-mail`, `ghcr.io/taminum/lunvex-mail-web`, `ghcr.io/taminum/lunvex-mail-postfix`) plus pinned `mariadb:11.8.10-noble`, `certbot/certbot:v5.11.0`, and optional `rspamd/rspamd:4.3` services in [deploy/docker/compose.yml](deploy/docker/compose.yml), [deploy/docker/compose.demo.yml](deploy/docker/compose.demo.yml), and [deploy/docker/compose.external-proxy.yml](deploy/docker/compose.external-proxy.yml).
+  - Implemented strict Docker network separation (`public_net`, `egress_net`, and `internal: true` `frontend_net`, `db_net`, `ingest_net`, `rspamd_net`), zero `docker.sock` mounting, zero `privileged` containers, read-only Docker `secrets:` staged cleanly to `/run/lunvex-secrets` (`0440 root:lunvex`), isolated `rclone.conf` strictly inside `backup-worker`, and ephemeral `lunvex_migrator` DDL grants revoked and account-locked via `EXIT`/`INT`/`TERM` trap even on failed migrations (with automatic `SQL SECURITY DEFINER` view rebinding to CRUD-only `lunvex_app`).
+  - Added hardened internal RFC 2033 LMTP daemon ([src/Mail/LmtpSessionHandler.php](src/Mail/LmtpSessionHandler.php), [bin/lmtp-ingest.php](bin/lmtp-ingest.php)) for `postfix -> lmtp:inet:ingest:2424` with dot-unstuffing, oversize `552` bounds, truncation rollback, concurrent worker pool, and shared `ingestOnly` config isolation.
+  - Added container-mode telemetry ([src/Admin/HeartbeatWriter.php](src/Admin/HeartbeatWriter.php), `RUNTIME_MODE=docker`, socket HTTP/FPM/SMTP probes, scheduler/worker heartbeats, and X.509 certificate expiry monitoring) plus `proc_get_status`/`proc_close` exit-code reaping fix in [bin/queue-probe.php](bin/queue-probe.php) and fail-closed `acme-bootstrap` (`503`) -> SHA-256 cert-watcher hot-reloads in Nginx and Postfix.
+- **One-Command Installer & CLI Wrapper (`install.sh`, `deploy/bin/lunvex-mail`):**
+  - Added [install.sh](install.sh) supporting `--demo` (Linux & WSL2 `amd64` on `127.0.0.1:8080`), standalone Ubuntu `24.04`/`26.04 LTS` (`amd64`) production setup, `--external-proxy`, `--dry-run`, `--non-interactive`, `/dev/tty` pipe prompts, native/port conflict guards, SHA-256 verified tarball acquisition, and honest `PENDING_TLS` vs `READY` reporting.
+  - Added [deploy/bin/lunvex-mail](deploy/bin/lunvex-mail) CLI (`status`, `logs`, `restart`, `backup`, `restore`, `owner`, `update`, `rollback`, `doctor`, `tls`, `uninstall`) and [deploy/scripts/pin-compose-digests.sh](deploy/scripts/pin-compose-digests.sh).
+  - Updated [docs/docker-operations.md](docs/docker-operations.md), [README.md](README.md), [README.ru.md](README.ru.md), [docs/deployment.md](docs/deployment.md), [DEPLOY_HANDOFF.md](DEPLOY_HANDOFF.md), [UPDATE_HANDOFF.md](UPDATE_HANDOFF.md), [SECURITY.md](SECURITY.md), [CONTRIBUTING.md](CONTRIBUTING.md), [ROADMAP.md](ROADMAP.md), and codified the permanent **Release Distribution Standard** in [docs/release-checklist.md](docs/release-checklist.md).
+  - Preserved existing `v1.4.1` immutable release/tag and native Linux deployment path unchanged; bumped `AppVersion::VERSION` to `'1.4.2'` and `public/sw.js` `SHELL_CACHE` to `'lunvex-shell-v1.4.2'`.
+
 ## [1.4.1] - 2026-12-11
 
 ### Changed (`Public Release Preparation & Extension Parameterization`)
