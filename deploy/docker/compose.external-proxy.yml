@@ -1,0 +1,24 @@
+# Lunvex Mail — External Reverse Proxy Override
+# Binds Nginx HTTP only to 127.0.0.1 so an existing host Nginx/Caddy/Traefik terminates HTTPS.
+# Usage: docker compose -f compose.yml -f compose.external-proxy.yml --env-file .env up -d
+
+services:
+  web:
+    environment:
+      TLS_MODE: external_proxy
+      LUNVEX_DEMO_MODE: "false"
+    ports: !override
+      - "127.0.0.1:${LUNVEX_PROXY_PORT:-8080}:80"
+
+  app:
+    environment:
+      TLS_MODE: external_proxy
+      SESSION_COOKIE_SECURE: "true"
+
+  scheduler:
+    environment:
+      TLS_MODE: external_proxy
+
+  backup-worker:
+    environment:
+      TLS_MODE: external_proxy

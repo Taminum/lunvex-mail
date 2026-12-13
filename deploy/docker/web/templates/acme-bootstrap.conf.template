@@ -1,0 +1,79 @@
+server {
+    listen 80 default_server;
+    listen [::]:80 default_server;
+    server_name _;
+
+    location = /healthz {
+        allow 127.0.0.1;
+        allow 10.0.0.0/8;
+        allow 172.16.0.0/12;
+        allow 192.168.0.0/16;
+        deny all;
+        default_type text/plain;
+        return 200 "ok\n";
+    }
+
+    location = /_internal/fpm-ping {
+        allow 127.0.0.1;
+        allow 10.0.0.0/8;
+        allow 172.16.0.0/12;
+        allow 192.168.0.0/16;
+        deny all;
+        include fastcgi_params;
+        fastcgi_param SCRIPT_FILENAME /app/public/api.php;
+        fastcgi_param SCRIPT_NAME /_internal/fpm-ping;
+        fastcgi_pass app:9000;
+    }
+
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/acme;
+        default_type text/plain;
+        try_files $uri =404;
+    }
+
+    location / {
+        return 444;
+    }
+}
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name __WEB_HOST__;
+    server_tokens off;
+
+    location = /healthz {
+        allow 127.0.0.1;
+        allow 10.0.0.0/8;
+        allow 172.16.0.0/12;
+        allow 192.168.0.0/16;
+        deny all;
+        default_type text/plain;
+        return 200 "ok\n";
+    }
+
+    location = /_internal/fpm-ping {
+        allow 127.0.0.1;
+        allow 10.0.0.0/8;
+        allow 172.16.0.0/12;
+        allow 192.168.0.0/16;
+        deny all;
+        include fastcgi_params;
+        fastcgi_param SCRIPT_FILENAME /app/public/api.php;
+        fastcgi_param SCRIPT_NAME /_internal/fpm-ping;
+        fastcgi_pass app:9000;
+    }
+
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/acme;
+        default_type text/plain;
+        try_files $uri =404;
+    }
+
+    # Fail-closed: never expose login or app UI over plain HTTP while TLS certificate is pending
+    location / {
+        default_type text/plain;
+        add_header Cache-Control "no-store" always;
+        return 503 "Lunvex Mail TLS certificate is pending issuance. Complete DNS setup and retry TLS provisioning.\n";
+    }
+}

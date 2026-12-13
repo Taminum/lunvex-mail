@@ -1,0 +1,244 @@
+name: Docker Release & Smoke Check
+
+on:
+  push:
+    tags:
+      - 'v*'
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'deploy/docker/**'
+      - 'deploy/bin/**'
+      - 'deploy/scripts/**'
+      - 'deploy/mariadb/**'
+      - 'src/**'
+      - 'bin/**'
+      - 'public/**'
+      - 'migrations/**'
+      - 'composer.json'
+      - 'composer.lock'
+      - 'install.sh'
+      - '.github/workflows/docker-release.yml'
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Push images to GHCR'
+        required: true
+        type: boolean
+        default: false
+      tag:
+        description: 'Image tag override (defaults to ref name or dev)'
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+  packages: write
+  id-token: write
+  attestations: write
+  security-events: write
+
+jobs:
+  build-scan-smoke:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Normalize script permissions and line endings check
+        run: |
+          bash -n install.sh deploy/bin/lunvex-mail deploy/scripts/pin-compose-digests.sh \
+            deploy/docker/app/entrypoint.sh deploy/docker/web/entrypoint.sh deploy/docker/postfix/entrypoint.sh
+          sh -n deploy/docker/certbot-entrypoint.sh
+          chmod +x install.sh deploy/bin/lunvex-mail deploy/scripts/pin-compose-digests.sh
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Determine local test tag
+        id: meta
+        run: |
+          echo "commit=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+          echo "tag=ci-${{ github.run_id }}" >> "$GITHUB_OUTPUT"
+
+      - name: Build app, web, and postfix images (linux/amd64)
+        run: |
+          docker buildx build --platform linux/amd64 --load -f deploy/docker/app/Dockerfile \
+            --build-arg "GIT_COMMIT=${{ steps.meta.outputs.commit }}" \
+            -t "ghcr.io/taminum/lunvex-mail:${{ steps.meta.outputs.tag }}" .
+          docker buildx build --platform linux/amd64 --load -f deploy/docker/web/Dockerfile \
+            --build-arg "GIT_COMMIT=${{ steps.meta.outputs.commit }}" \
+            -t "ghcr.io/taminum/lunvex-mail-web:${{ steps.meta.outputs.tag }}" .
+          docker buildx build --platform linux/amd64 --load -f deploy/docker/postfix/Dockerfile \
+            --build-arg "GIT_COMMIT=${{ steps.meta.outputs.commit }}" \
+            -t "ghcr.io/taminum/lunvex-mail-postfix:${{ steps.meta.outputs.tag }}" .
+
+      - name: Run Trivy image vulnerability scans (CRITICAL unfixed ignored)
+        uses: aquasecurity/trivy-action@0.29.0
+        with:
+          image-ref: 'ghcr.io/taminum/lunvex-mail:${{ steps.meta.outputs.tag }}'
+          format: 'table'
+          exit-code: '1'
+          ignore-unfixed: true
+          severity: 'CRITICAL'
+
+      - name: Scan web image with Trivy
+        uses: aquasecurity/trivy-action@0.29.0
+        with:
+          image-ref: 'ghcr.io/taminum/lunvex-mail-web:${{ steps.meta.outputs.tag }}'
+          format: 'table'
+          exit-code: '1'
+          ignore-unfixed: true
+          severity: 'CRITICAL'
+
+      - name: Scan postfix image with Trivy
+        uses: aquasecurity/trivy-action@0.29.0
+        with:
+          image-ref: 'ghcr.io/taminum/lunvex-mail-postfix:${{ steps.meta.outputs.tag }}'
+          format: 'table'
+          exit-code: '1'
+          ignore-unfixed: true
+          severity: 'CRITICAL'
+
+      - name: Smoke test installer (--dry-run and --demo --local-images)
+        run: |
+          ./install.sh --dry-run --non-interactive --web-host mail.example.test --domain example.test --mail-host mx.example.test
+          TMPSTACK="$(mktemp -d)"
+          ./install.sh --demo --local-images --non-interactive --port 18080 --tag "${{ steps.meta.outputs.tag }}" --stack-dir "$TMPSTACK"
+          curl -fsS http://127.0.0.1:18080/api/session | grep -q '"authenticated":false'
+          lunvex-mail --stack-dir "$TMPSTACK" doctor
+          lunvex-mail --stack-dir "$TMPSTACK" uninstall --purge --yes
+
+  publish-ghcr:
+    needs: build-scan-smoke
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish == true)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Resolve release tags
+        id: tags
+        run: |
+          if [ -n "${{ inputs.tag }}" ]; then
+            TAG="${{ inputs.tag }}"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF#refs/tags/v}"
+          else
+            TAG="edge"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          if [[ "$TAG" != *-* && "$TAG" != "edge" ]]; then
+            echo "is_stable=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "is_stable=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build and push ghcr.io/taminum/lunvex-mail
+        id: push_app
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/docker/app/Dockerfile
+          platforms: linux/amd64
+          push: true
+          provenance: true
+          sbom: true
+          build-args: |
+            GIT_COMMIT=${{ github.sha }}
+          tags: |
+            ghcr.io/taminum/lunvex-mail:${{ steps.tags.outputs.tag }}
+            ${{ steps.tags.outputs.is_stable == 'true' && 'ghcr.io/taminum/lunvex-mail:latest' || '' }}
+
+      - name: Build and push ghcr.io/taminum/lunvex-mail-web
+        id: push_web
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/docker/web/Dockerfile
+          platforms: linux/amd64
+          push: true
+          provenance: true
+          sbom: true
+          build-args: |
+            GIT_COMMIT=${{ github.sha }}
+          tags: |
+            ghcr.io/taminum/lunvex-mail-web:${{ steps.tags.outputs.tag }}
+            ${{ steps.tags.outputs.is_stable == 'true' && 'ghcr.io/taminum/lunvex-mail-web:latest' || '' }}
+
+      - name: Build and push ghcr.io/taminum/lunvex-mail-postfix
+        id: push_postfix
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/docker/postfix/Dockerfile
+          platforms: linux/amd64
+          push: true
+          provenance: true
+          sbom: true
+          build-args: |
+            GIT_COMMIT=${{ github.sha }}
+          tags: |
+            ghcr.io/taminum/lunvex-mail-postfix:${{ steps.tags.outputs.tag }}
+            ${{ steps.tags.outputs.is_stable == 'true' && 'ghcr.io/taminum/lunvex-mail-postfix:latest' || '' }}
+
+      - name: Attest build provenance (SLSA)
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-name: ghcr.io/taminum/lunvex-mail
+          subject-digest: ${{ steps.push_app.outputs.digest }}
+          push-to-registry: true
+
+      - name: Attest web build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-name: ghcr.io/taminum/lunvex-mail-web
+          subject-digest: ${{ steps.push_web.outputs.digest }}
+          push-to-registry: true
+
+      - name: Attest postfix build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-name: ghcr.io/taminum/lunvex-mail-postfix
+          subject-digest: ${{ steps.push_postfix.outputs.digest }}
+          push-to-registry: true
+
+      - name: Generate digest lockfile & verify anonymous GHCR pull
+        run: |
+          chmod +x deploy/scripts/pin-compose-digests.sh
+          ./deploy/scripts/pin-compose-digests.sh \
+            --app-digest "${{ steps.push_app.outputs.digest }}" \
+            --web-digest "${{ steps.push_web.outputs.digest }}" \
+            --postfix-digest "${{ steps.push_postfix.outputs.digest }}" \
+            --output compose.release-lock.yml
+          printf '%s\n' \
+            "ghcr.io/taminum/lunvex-mail@${{ steps.push_app.outputs.digest }}" \
+            "ghcr.io/taminum/lunvex-mail-web@${{ steps.push_web.outputs.digest }}" \
+            "ghcr.io/taminum/lunvex-mail-postfix@${{ steps.push_postfix.outputs.digest }}" \
+            > docker-digests.txt
+
+          ANON_DOCKER_CFG="$(mktemp -d)"
+          trap 'rm -rf "$ANON_DOCKER_CFG"' EXIT
+          DOCKER_CONFIG="$ANON_DOCKER_CFG" docker pull "ghcr.io/taminum/lunvex-mail:${{ steps.tags.outputs.tag }}"
+          DOCKER_CONFIG="$ANON_DOCKER_CFG" docker pull "ghcr.io/taminum/lunvex-mail-web:${{ steps.tags.outputs.tag }}"
+          DOCKER_CONFIG="$ANON_DOCKER_CFG" docker pull "ghcr.io/taminum/lunvex-mail-postfix:${{ steps.tags.outputs.tag }}"
+
+      - name: Upload release digest lockfile
+        uses: actions/upload-artifact@v4
+        with:
+          name: docker-release-digests-${{ steps.tags.outputs.tag }}
+          path: |
+            compose.release-lock.yml
+            docker-digests.txt
