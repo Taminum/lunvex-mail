@@ -4,7 +4,7 @@ FROM nginx:1.27-alpine3.21@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a
 
 ARG GIT_COMMIT=release
 
-RUN apk add --no-cache bash openssl \
+RUN apk upgrade --no-cache && apk add --no-cache bash openssl \
     && rm -f /etc/nginx/conf.d/default.conf
 
 COPY public /app/public
