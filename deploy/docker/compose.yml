@@ -79,7 +79,7 @@ services:
       start_period: 20s
 
   migrate:
-    image: ${LUNVEX_IMAGE_APP:-ghcr.io/taminum/lunvex-mail}:${LUNVEX_IMAGE_TAG:-1.4.2-rc.1}
+    image: ${LUNVEX_IMAGE_APP:-ghcr.io/taminum/lunvex-mail}:${LUNVEX_IMAGE_TAG:-1.4.2-rc.2}
     profiles: ["tools"]
     restart: "no"
     security_opt:
@@ -109,7 +109,7 @@ services:
       - db_net
 
   demo-seed:
-    image: ${LUNVEX_IMAGE_APP:-ghcr.io/taminum/lunvex-mail}:${LUNVEX_IMAGE_TAG:-1.4.2-rc.1}
+    image: ${LUNVEX_IMAGE_APP:-ghcr.io/taminum/lunvex-mail}:${LUNVEX_IMAGE_TAG:-1.4.2-rc.2}
     profiles: ["demo"]
     restart: "no"
     security_opt:
@@ -137,7 +137,7 @@ services:
       - ingest_net
 
   app:
-    image: ${LUNVEX_IMAGE_APP:-ghcr.io/taminum/lunvex-mail}:${LUNVEX_IMAGE_TAG:-1.4.2-rc.1}
+    image: ${LUNVEX_IMAGE_APP:-ghcr.io/taminum/lunvex-mail}:${LUNVEX_IMAGE_TAG:-1.4.2-rc.2}
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
@@ -169,7 +169,7 @@ services:
       start_period: 15s
 
   web:
-    image: ${LUNVEX_IMAGE_WEB:-ghcr.io/taminum/lunvex-mail-web}:${LUNVEX_IMAGE_TAG:-1.4.2-rc.1}
+    image: ${LUNVEX_IMAGE_WEB:-ghcr.io/taminum/lunvex-mail-web}:${LUNVEX_IMAGE_TAG:-1.4.2-rc.2}
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
@@ -207,7 +207,7 @@ services:
       start_period: 10s
 
   ingest:
-    image: ${LUNVEX_IMAGE_APP:-ghcr.io/taminum/lunvex-mail}:${LUNVEX_IMAGE_TAG:-1.4.2-rc.1}
+    image: ${LUNVEX_IMAGE_APP:-ghcr.io/taminum/lunvex-mail}:${LUNVEX_IMAGE_TAG:-1.4.2-rc.2}
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
@@ -240,7 +240,7 @@ services:
       start_period: 15s
 
   postfix:
-    image: ${LUNVEX_IMAGE_POSTFIX:-ghcr.io/taminum/lunvex-mail-postfix}:${LUNVEX_IMAGE_TAG:-1.4.2-rc.1}
+    image: ${LUNVEX_IMAGE_POSTFIX:-ghcr.io/taminum/lunvex-mail-postfix}:${LUNVEX_IMAGE_TAG:-1.4.2-rc.2}
     restart: unless-stopped
     depends_on:
       db:
@@ -279,7 +279,7 @@ services:
       start_period: 20s
 
   scheduler:
-    image: ${LUNVEX_IMAGE_APP:-ghcr.io/taminum/lunvex-mail}:${LUNVEX_IMAGE_TAG:-1.4.2-rc.1}
+    image: ${LUNVEX_IMAGE_APP:-ghcr.io/taminum/lunvex-mail}:${LUNVEX_IMAGE_TAG:-1.4.2-rc.2}
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
@@ -311,7 +311,7 @@ services:
       start_period: 30s
 
   backup-worker:
-    image: ${LUNVEX_IMAGE_APP:-ghcr.io/taminum/lunvex-mail}:${LUNVEX_IMAGE_TAG:-1.4.2-rc.1}
+    image: ${LUNVEX_IMAGE_APP:-ghcr.io/taminum/lunvex-mail}:${LUNVEX_IMAGE_TAG:-1.4.2-rc.2}
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
