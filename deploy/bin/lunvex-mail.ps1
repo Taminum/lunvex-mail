@@ -5,11 +5,12 @@
 [CmdletBinding()]
 param(
     [Parameter(ValueFromRemainingArguments = $true)]
-    [string[]]$CliArgs
+    [string[]]$CliArgs = @()
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
+if ($null -eq $CliArgs) { $CliArgs = @() }
 
 try {
     [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -18,9 +19,11 @@ try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 } catch {}
 
-$Version = "1.4.2-rc.5"
+$Version = "1.4.2-rc.6"
 $GitHubRepo = "taminum/lunvex-mail"
 $StackDir = $env:LUNVEX_STACK_DIR
+$script:LastDockerExitCode = 0
+$script:LastDoctorExitCode = 0
 
 function Write-Info {
     param([string]$Message)
@@ -87,7 +90,7 @@ function Invoke-DockerRaw {
         $code = $LASTEXITCODE
         return @{
             ExitCode = $code
-            Output   = ($out | ForEach-Object { $_.ToString() })
+            Output   = @($out | Where-Object { $null -ne $_ } | ForEach-Object { $_.ToString() })
         }
     } finally {
         $ErrorActionPreference = $prevEap
@@ -101,13 +104,14 @@ function Invoke-DockerPassthrough {
     $oldHost = $env:DOCKER_HOST
     $oldCtx = $env:DOCKER_CONTEXT
     $prevEap = $ErrorActionPreference
+    $script:LastDockerExitCode = 1
     try {
         Remove-Item Env:DOCKER_HOST -ErrorAction SilentlyContinue
         Remove-Item Env:DOCKER_CONTEXT -ErrorAction SilentlyContinue
         $ErrorActionPreference = "Continue"
         $fullArgs = @("--context", $PinnedContext) + $Arguments
         & $DockerExe @fullArgs
-        return $LASTEXITCODE
+        $script:LastDockerExitCode = [int]$LASTEXITCODE
     } finally {
         $ErrorActionPreference = $prevEap
         if ($null -ne $oldHost) { $env:DOCKER_HOST = $oldHost } else { Remove-Item Env:DOCKER_HOST -ErrorAction SilentlyContinue }
@@ -313,7 +317,7 @@ if ($idx -ge $CliArgs.Count) {
 $subCmd = $CliArgs[$idx].ToLowerInvariant()
 $rest = @()
 if ($idx + 1 -lt $CliArgs.Count) {
-    $rest = $CliArgs[($idx + 1)..($CliArgs.Count - 1)]
+    $rest = @($CliArgs[($idx + 1)..($CliArgs.Count - 1)])
 }
 
 function Invoke-Doctor {
@@ -325,8 +329,8 @@ function Invoke-Doctor {
     $failures = 0
 
     Write-Info "Checking Docker Desktop context '$ctx' and containers..."
-    $psTable = Invoke-DockerPassthrough -DockerExe $DockerExe -PinnedContext $ctx -Arguments ($base + @("ps", "--format", "table {{.Service}}\t{{.State}}\t{{.Status}}"))
-    if ($psTable -ne 0) { $failures++ }
+    Invoke-DockerPassthrough -DockerExe $DockerExe -PinnedContext $ctx -Arguments ($base + @("ps", "--format", "table {{.Service}}\t{{.State}}\t{{.Status}}"))
+    if ($script:LastDockerExitCode -ne 0) { $failures++ }
 
     $psRes = Invoke-DockerRaw -DockerExe $DockerExe -PinnedContext $ctx -Arguments ($base + @("ps", "--format", "json"))
     $bad = @()
@@ -353,12 +357,12 @@ function Invoke-Doctor {
     }
 
     Write-Info "Running application & DB preflight inside app container..."
-    $pApp = Invoke-DockerPassthrough -DockerExe $DockerExe -PinnedContext $ctx -Arguments ($base + @("exec", "-T", "app", "/usr/local/bin/lunvex-app-entrypoint.sh", "cli", "/app/bin/preflight.php", "--verify-db"))
-    if ($pApp -ne 0) { $failures++ }
+    Invoke-DockerPassthrough -DockerExe $DockerExe -PinnedContext $ctx -Arguments ($base + @("exec", "-T", "app", "/usr/local/bin/lunvex-app-entrypoint.sh", "cli", "/app/bin/preflight.php", "--verify-db"))
+    if ($script:LastDockerExitCode -ne 0) { $failures++ }
 
     Write-Info "Running backup worker preflight inside backup-worker container..."
-    $pWorker = Invoke-DockerPassthrough -DockerExe $DockerExe -PinnedContext $ctx -Arguments ($base + @("exec", "-T", "backup-worker", "/usr/local/bin/lunvex-app-entrypoint.sh", "cli-backup", "/app/bin/preflight.php", "--verify-worker"))
-    if ($pWorker -ne 0) { $failures++ }
+    Invoke-DockerPassthrough -DockerExe $DockerExe -PinnedContext $ctx -Arguments ($base + @("exec", "-T", "backup-worker", "/usr/local/bin/lunvex-app-entrypoint.sh", "cli-backup", "/app/bin/preflight.php", "--verify-worker"))
+    if ($script:LastDockerExitCode -ne 0) { $failures++ }
 
     Write-Info "Checking Windows host reachability ($appUrl/api/session)..."
     if (-not (Wait-ForHostHttp -AppUrl $appUrl)) {
@@ -390,9 +394,12 @@ function Invoke-Doctor {
         }
     }
 
-    if ($failures -gt 0) { return 1 }
+    if ($failures -gt 0) {
+        $script:LastDoctorExitCode = 1
+        return
+    }
     Write-Info "Doctor passed cleanly."
-    return 0
+    $script:LastDoctorExitCode = 0
 }
 
 $DockerExe = Resolve-DockerExe
@@ -415,8 +422,8 @@ switch ($subCmd) {
         Write-Host "Image tag       : $tag"
         Write-Host "Mode / TLS      : demo=$demoMode, tls=$tlsMode"
         Write-Host ""
-        $code = Invoke-DockerPassthrough -DockerExe $DockerExe -PinnedContext $ctx -Arguments ($base + @("ps"))
-        exit $code
+        Invoke-DockerPassthrough -DockerExe $DockerExe -PinnedContext $ctx -Arguments ($base + @("ps"))
+        exit $script:LastDockerExitCode
     }
 
     "logs" {
@@ -441,15 +448,15 @@ switch ($subCmd) {
         $cmdArgs = $base + @("logs", "--tail=$tail")
         if ($follow) { $cmdArgs += "-f" }
         if (-not [string]::IsNullOrWhiteSpace($svc)) { $cmdArgs += $svc }
-        $code = Invoke-DockerPassthrough -DockerExe $DockerExe -PinnedContext $ctx -Arguments $cmdArgs
-        exit $code
+        Invoke-DockerPassthrough -DockerExe $DockerExe -PinnedContext $ctx -Arguments $cmdArgs
+        exit $script:LastDockerExitCode
     }
 
     "restart" {
         $ctx = Get-StackContext -DockerExe $DockerExe
         $base = Get-ComposeBaseArgs
-        $code = Invoke-DockerPassthrough -DockerExe $DockerExe -PinnedContext $ctx -Arguments ($base + @("restart") + $rest)
-        exit $code
+        Invoke-DockerPassthrough -DockerExe $DockerExe -PinnedContext $ctx -Arguments ($base + @("restart") + $rest)
+        exit $script:LastDockerExitCode
     }
 
     "backup" {
@@ -475,16 +482,16 @@ switch ($subCmd) {
         switch ($action) {
             "run-now" {
                 if ($mode -notin @("essential", "full")) { Fail-Cli "Invalid --mode '$mode' (expected essential or full)." }
-                $code = Invoke-DockerPassthrough -DockerExe $DockerExe -PinnedContext $ctx -Arguments ($base + @("exec", "-T", "backup-worker", "/usr/local/bin/lunvex-app-entrypoint.sh", "cli-backup", "/app/bin/worker.php", "--run-now", "--mode=$mode"))
-                exit $code
+                Invoke-DockerPassthrough -DockerExe $DockerExe -PinnedContext $ctx -Arguments ($base + @("exec", "-T", "backup-worker", "/usr/local/bin/lunvex-app-entrypoint.sh", "cli-backup", "/app/bin/worker.php", "--run-now", "--mode=$mode"))
+                exit $script:LastDockerExitCode
             }
             "test-remote" {
-                $code = Invoke-DockerPassthrough -DockerExe $DockerExe -PinnedContext $ctx -Arguments ($base + @("exec", "-T", "backup-worker", "/usr/local/bin/lunvex-app-entrypoint.sh", "cli-backup", "/app/bin/worker.php", "--test-remote"))
-                exit $code
+                Invoke-DockerPassthrough -DockerExe $DockerExe -PinnedContext $ctx -Arguments ($base + @("exec", "-T", "backup-worker", "/usr/local/bin/lunvex-app-entrypoint.sh", "cli-backup", "/app/bin/worker.php", "--test-remote"))
+                exit $script:LastDockerExitCode
             }
             "retention-dry-run" {
-                $code = Invoke-DockerPassthrough -DockerExe $DockerExe -PinnedContext $ctx -Arguments ($base + @("exec", "-T", "backup-worker", "/usr/local/bin/lunvex-app-entrypoint.sh", "cli-backup", "/app/bin/worker.php", "--retention-dry-run"))
-                exit $code
+                Invoke-DockerPassthrough -DockerExe $DockerExe -PinnedContext $ctx -Arguments ($base + @("exec", "-T", "backup-worker", "/usr/local/bin/lunvex-app-entrypoint.sh", "cli-backup", "/app/bin/worker.php", "--retention-dry-run"))
+                exit $script:LastDockerExitCode
             }
         }
     }
@@ -519,8 +526,8 @@ switch ($subCmd) {
                 Fail-Cli "Refusing destructive restore (--wipe) without --yes/-Yes confirmation."
             }
         }
-        $code = Invoke-DockerPassthrough -DockerExe $DockerExe -PinnedContext $ctx -Arguments ($base + @("run", "--rm", "-T", "app", "cli", "/app/bin/restore.php") + $fwd.ToArray())
-        exit $code
+        Invoke-DockerPassthrough -DockerExe $DockerExe -PinnedContext $ctx -Arguments ($base + @("run", "--rm", "-T", "app", "cli", "/app/bin/restore.php") + $fwd.ToArray())
+        exit $script:LastDockerExitCode
     }
 
     "owner" {
@@ -535,13 +542,13 @@ switch ($subCmd) {
         } else {
             @("exec", "app", "/usr/local/bin/lunvex-app-entrypoint.sh", "cli", "/app/bin/owner.php", "--username=$username")
         }
-        $code = Invoke-DockerPassthrough -DockerExe $DockerExe -PinnedContext $ctx -Arguments ($base + $execArgs)
-        exit $code
+        Invoke-DockerPassthrough -DockerExe $DockerExe -PinnedContext $ctx -Arguments ($base + $execArgs)
+        exit $script:LastDockerExitCode
     }
 
     "doctor" {
-        $docCode = Invoke-Doctor -DockerExe $DockerExe
-        exit $docCode
+        Invoke-Doctor -DockerExe $DockerExe
+        exit $script:LastDoctorExitCode
     }
 
     "update" {
@@ -582,8 +589,8 @@ switch ($subCmd) {
         $rootPw = [System.IO.File]::ReadAllText($rootPwFile).Trim()
 
         Write-Info "Running verified full application backup before update..."
-        $bkCode = Invoke-DockerPassthrough -DockerExe $DockerExe -PinnedContext $ctx -Arguments ($base + @("exec", "-T", "backup-worker", "/usr/local/bin/lunvex-app-entrypoint.sh", "cli-backup", "/app/bin/worker.php", "--run-now", "--mode=full"))
-        if ($bkCode -ne 0) { Fail-Cli "Pre-update application backup failed (exit code $bkCode); aborting update." }
+        Invoke-DockerPassthrough -DockerExe $DockerExe -PinnedContext $ctx -Arguments ($base + @("exec", "-T", "backup-worker", "/usr/local/bin/lunvex-app-entrypoint.sh", "cli-backup", "/app/bin/worker.php", "--run-now", "--mode=full"))
+        if ($script:LastDockerExitCode -ne 0) { Fail-Cli "Pre-update application backup failed (exit code $($script:LastDockerExitCode)); aborting update." }
 
         Write-Info "Saving rollback state (tag=$curTag) and taking pre-update MariaDB snapshot..."
         $lockPath = Join-Path $StackDir "compose.release-lock.yml"
@@ -601,9 +608,10 @@ switch ($subCmd) {
         $tmpInContainer = "/tmp/lunvex-pre-update-$ts.sql.gz"
         $escapedRootPw = $rootPw.Replace("'", "'""'""'")
         $dumpCmd = "MYSQL_PWD='$escapedRootPw' mariadb-dump -uroot --single-transaction --routines --triggers '$dbName' | gzip -c > '$tmpInContainer'"
-        $dCode = Invoke-DockerPassthrough -DockerExe $DockerExe -PinnedContext $ctx -Arguments @("exec", $dbCid, "sh", "-c", $dumpCmd)
-        if ($dCode -ne 0) { Fail-Cli "Pre-update MariaDB snapshot failed (exit code $dCode)." }
-        $cpCode = Invoke-DockerPassthrough -DockerExe $DockerExe -PinnedContext $ctx -Arguments @("cp", "${dbCid}:${tmpInContainer}", $dumpFile)
+        Invoke-DockerPassthrough -DockerExe $DockerExe -PinnedContext $ctx -Arguments @("exec", $dbCid, "sh", "-c", $dumpCmd)
+        if ($script:LastDockerExitCode -ne 0) { Fail-Cli "Pre-update MariaDB snapshot failed (exit code $($script:LastDockerExitCode))." }
+        Invoke-DockerPassthrough -DockerExe $DockerExe -PinnedContext $ctx -Arguments @("cp", "${dbCid}:${tmpInContainer}", $dumpFile)
+        $cpCode = $script:LastDockerExitCode
         $null = Invoke-DockerRaw -DockerExe $DockerExe -PinnedContext $ctx -Arguments @("exec", $dbCid, "rm", "-f", $tmpInContainer)
         if ($cpCode -ne 0 -or -not (Test-Path -LiteralPath $dumpFile) -or ((Get-Item -LiteralPath $dumpFile).Length -eq 0)) {
             Fail-Cli "Failed exporting pre-update MariaDB snapshot to '$dumpFile'."
@@ -641,17 +649,17 @@ switch ($subCmd) {
         $newBase = Get-ComposeBaseArgs
         if (-not $localOnly) {
             Write-Info "Pulling container images..."
-            $pullCode = Invoke-DockerPassthrough -DockerExe $DockerExe -PinnedContext $ctx -Arguments ($newBase + @("pull"))
-            if ($pullCode -ne 0) { Fail-Cli "Image pull failed (exit code $pullCode)." }
+            Invoke-DockerPassthrough -DockerExe $DockerExe -PinnedContext $ctx -Arguments ($newBase + @("pull"))
+            if ($script:LastDockerExitCode -ne 0) { Fail-Cli "Image pull failed (exit code $($script:LastDockerExitCode))." }
         }
 
         Write-Info "Running isolated database migrations..."
-        $migCode = Invoke-DockerPassthrough -DockerExe $DockerExe -PinnedContext $ctx -Arguments ($newBase + @("run", "--rm", "-T", "migrate"))
-        if ($migCode -ne 0) { Fail-Cli "Database migration failed (exit code $migCode)." }
+        Invoke-DockerPassthrough -DockerExe $DockerExe -PinnedContext $ctx -Arguments ($newBase + @("run", "--rm", "-T", "migrate"))
+        if ($script:LastDockerExitCode -ne 0) { Fail-Cli "Database migration failed (exit code $($script:LastDockerExitCode))." }
 
         Write-Info "Restarting stack services..."
-        $upCode = Invoke-DockerPassthrough -DockerExe $DockerExe -PinnedContext $ctx -Arguments ($newBase + @("up", "-d", "--remove-orphans"))
-        if ($upCode -ne 0) { Fail-Cli "Failed restarting stack services (exit code $upCode)." }
+        Invoke-DockerPassthrough -DockerExe $DockerExe -PinnedContext $ctx -Arguments ($newBase + @("up", "-d", "--remove-orphans"))
+        if ($script:LastDockerExitCode -ne 0) { Fail-Cli "Failed restarting stack services (exit code $($script:LastDockerExitCode))." }
 
         if (-not (Wait-ForHealthy -DockerExe $DockerExe -PinnedContext $ctx -ComposeBase $newBase)) {
             Fail-Cli "Updated services did not become healthy in time."
@@ -661,8 +669,8 @@ switch ($subCmd) {
             Fail-Cli "Updated web UI did not respond cleanly on $appUrl."
         }
         Write-Info "Update completed cleanly. Running doctor..."
-        $docCode = Invoke-Doctor -DockerExe $DockerExe
-        exit $docCode
+        Invoke-Doctor -DockerExe $DockerExe
+        exit $script:LastDoctorExitCode
     }
 
     "rollback" {
@@ -719,25 +727,25 @@ switch ($subCmd) {
             $rootPw = [System.IO.File]::ReadAllText((Join-Path $StackDir "secrets\db_root_password")).Trim()
             $escapedRootPw = $rootPw.Replace("'", "'""'""'")
             $tmpIn = "/tmp/lunvex-restore-pre.sql.gz"
-            $cpCode = Invoke-DockerPassthrough -DockerExe $DockerExe -PinnedContext $ctx -Arguments @("cp", $dumpFile, "${dbCid}:${tmpIn}")
-            if ($cpCode -ne 0) { Fail-Cli "Failed copying dump file into db container." }
-            $restCode = Invoke-DockerPassthrough -DockerExe $DockerExe -PinnedContext $ctx -Arguments @("exec", $dbCid, "sh", "-c", "gzip -dc '$tmpIn' | MYSQL_PWD='$escapedRootPw' mariadb -uroot '$dbName'; rc=`$?; rm -f '$tmpIn'; exit `$rc")
-            if ($restCode -ne 0) { Fail-Cli "Failed restoring pre-update database snapshot (exit code $restCode)." }
+            Invoke-DockerPassthrough -DockerExe $DockerExe -PinnedContext $ctx -Arguments @("cp", $dumpFile, "${dbCid}:${tmpIn}")
+            if ($script:LastDockerExitCode -ne 0) { Fail-Cli "Failed copying dump file into db container." }
+            Invoke-DockerPassthrough -DockerExe $DockerExe -PinnedContext $ctx -Arguments @("exec", $dbCid, "sh", "-c", "gzip -dc '$tmpIn' | MYSQL_PWD='$escapedRootPw' mariadb -uroot '$dbName'; rc=`$?; rm -f '$tmpIn'; exit `$rc")
+            if ($script:LastDockerExitCode -ne 0) { Fail-Cli "Failed restoring pre-update database snapshot (exit code $($script:LastDockerExitCode))." }
             Write-Info "Pre-update database snapshot restored from $dumpFile."
         }
 
         if (-not $localOnly) {
-            $pullCode = Invoke-DockerPassthrough -DockerExe $DockerExe -PinnedContext $ctx -Arguments ($newBase + @("pull"))
-            if ($pullCode -ne 0) { Fail-Cli "Failed pulling rollback images (exit code $pullCode)." }
+            Invoke-DockerPassthrough -DockerExe $DockerExe -PinnedContext $ctx -Arguments ($newBase + @("pull"))
+            if ($script:LastDockerExitCode -ne 0) { Fail-Cli "Failed pulling rollback images (exit code $($script:LastDockerExitCode))." }
         }
-        $upCode = Invoke-DockerPassthrough -DockerExe $DockerExe -PinnedContext $ctx -Arguments ($newBase + @("up", "-d", "--remove-orphans"))
-        if ($upCode -ne 0) { Fail-Cli "Failed restarting rolled-back services (exit code $upCode)." }
+        Invoke-DockerPassthrough -DockerExe $DockerExe -PinnedContext $ctx -Arguments ($newBase + @("up", "-d", "--remove-orphans"))
+        if ($script:LastDockerExitCode -ne 0) { Fail-Cli "Failed restarting rolled-back services (exit code $($script:LastDockerExitCode))." }
 
         if (-not (Wait-ForHealthy -DockerExe $DockerExe -PinnedContext $ctx -ComposeBase $newBase)) {
             Fail-Cli "Rolled-back services did not become healthy in time."
         }
-        $docCode = Invoke-Doctor -DockerExe $DockerExe
-        exit $docCode
+        Invoke-Doctor -DockerExe $DockerExe
+        exit $script:LastDoctorExitCode
     }
 
     "uninstall" {
@@ -761,8 +769,8 @@ switch ($subCmd) {
                 }
             }
             Write-Info "Purging Lunvex Mail stack and volumes in '$StackDir'..."
-            $downCode = Invoke-DockerPassthrough -DockerExe $DockerExe -PinnedContext $ctx -Arguments ($base + @("down", "-v", "--remove-orphans"))
-            if ($downCode -ne 0) { Fail-Cli "docker compose down -v failed (exit code $downCode)." }
+            Invoke-DockerPassthrough -DockerExe $DockerExe -PinnedContext $ctx -Arguments ($base + @("down", "-v", "--remove-orphans"))
+            if ($script:LastDockerExitCode -ne 0) { Fail-Cli "docker compose down -v failed (exit code $($script:LastDockerExitCode))." }
             Remove-Item -LiteralPath $StackDir -Recurse -Force -ErrorAction SilentlyContinue
             $localRoot = if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) { $env:LOCALAPPDATA } else { Join-Path $env:USERPROFILE "AppData\Local" }
             $pointer = Join-Path $localRoot "LunvexMail\stack-path"
@@ -773,8 +781,8 @@ switch ($subCmd) {
             exit 0
         } else {
             Write-Info "Stopping Lunvex Mail containers and removing compose networks (data volumes & secrets preserved)..."
-            $downCode = Invoke-DockerPassthrough -DockerExe $DockerExe -PinnedContext $ctx -Arguments ($base + @("down", "--remove-orphans"))
-            if ($downCode -ne 0) { Fail-Cli "docker compose down failed (exit code $downCode)." }
+            Invoke-DockerPassthrough -DockerExe $DockerExe -PinnedContext $ctx -Arguments ($base + @("down", "--remove-orphans"))
+            if ($script:LastDockerExitCode -ne 0) { Fail-Cli "docker compose down failed (exit code $($script:LastDockerExitCode))." }
             Write-Info "Data preserved cleanly in '$StackDir' and named Docker volumes."
             Write-Info "To permanently delete all demo data later, run: lunvex-mail uninstall -Purge"
             exit 0

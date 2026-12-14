@@ -9,6 +9,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 - Project is in **Maintenance & Real-world Usage** mode (security patches, bug fixes, and operational refinements only).
 
+## [1.4.2-rc.6] - 2026-12-14
+
+### Fixed (`Windows PowerShell 5.1 StrictMode & CLI Exit Codes`)
+- Fixed `Set-StrictMode -Version Latest` single-line pipeline unwrapping in `Invoke-DockerRaw` ([install.ps1](install.ps1), [deploy/bin/lunvex-mail.ps1](deploy/bin/lunvex-mail.ps1)), plus `@(...)` array wrapping for `$CliArgs`, `$rest`, `$items`, and `$entries` so single-item `.Count` checks (`doctor`, `update`, `rollback`, PATH / directory checks) and zero-argument invocations never throw `PropertyNotFoundStrict`.
+- Separated Docker passthrough output from exit codes (`$script:LastDockerExitCode` / `$script:LastDoctorExitCode`) in [deploy/bin/lunvex-mail.ps1](deploy/bin/lunvex-mail.ps1) so `doctor`, `status`, `logs`, `restart`, `backup`, `restore`, `owner`, `update`, `rollback`, and `uninstall` stream container output without polluting PowerShell return pipelines or corrupting exit checks.
+
 ## [1.4.2-rc.5] - 2026-12-14
 
 ### Added & Changed (`Windows Docker Desktop Native UX & Safety`)

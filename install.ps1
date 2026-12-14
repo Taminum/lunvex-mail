@@ -6,9 +6,9 @@
     using an existing Docker Desktop installation (without creating or starting
     any separate WSL distro or secondary Docker Engine).
 .EXAMPLE
-    irm https://raw.githubusercontent.com/taminum/lunvex-mail/v1.4.2-rc.5/install.ps1 | iex
+    irm https://raw.githubusercontent.com/taminum/lunvex-mail/v1.4.2-rc.6/install.ps1 | iex
 .EXAMPLE
-    & ([scriptblock]::Create((irm https://raw.githubusercontent.com/taminum/lunvex-mail/v1.4.2-rc.5/install.ps1))) -Port 18089 -NoBrowser
+    & ([scriptblock]::Create((irm https://raw.githubusercontent.com/taminum/lunvex-mail/v1.4.2-rc.6/install.ps1))) -Port 18089 -NoBrowser
 #>
 [CmdletBinding()]
 param(
@@ -36,8 +36,8 @@ try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 } catch {}
 
-$InstallerVersion = "1.4.2-rc.5"
-$DefaultRef = "v1.4.2-rc.5"
+$InstallerVersion = "1.4.2-rc.6"
+$DefaultRef = "v1.4.2-rc.6"
 $GitHubRepo = "taminum/lunvex-mail"
 $ProjectName = "lunvex-mail-demo"
 $DefaultDemoPort = 18088
@@ -144,7 +144,7 @@ function Invoke-DockerRaw {
         $code = $LASTEXITCODE
         return @{
             ExitCode = $code
-            Output   = ($out | ForEach-Object { $_.ToString() })
+            Output   = @($out | Where-Object { $null -ne $_ } | ForEach-Object { $_.ToString() })
         }
     } finally {
         $ErrorActionPreference = $prevEap
@@ -419,8 +419,8 @@ $MarkerFile = Join-Path $StackDir ".lunvex-docker-install"
 $EnvFile = Join-Path $StackDir ".env"
 
 if (Test-Path -LiteralPath $StackDir) {
-    $items = Get-ChildItem -LiteralPath $StackDir -Force -ErrorAction SilentlyContinue
-    if ($items -and -not (Test-Path -LiteralPath $MarkerFile)) {
+    $items = @(Get-ChildItem -LiteralPath $StackDir -Force -ErrorAction SilentlyContinue)
+    if ($items.Count -gt 0 -and -not (Test-Path -LiteralPath $MarkerFile)) {
         Fail-Install "Target directory '$StackDir' already exists with unrelated files. Specify a clean -StackDir and re-run."
     }
 }
@@ -626,7 +626,7 @@ RSPAMD_URL=
         $userPath = (Get-ItemProperty -LiteralPath $regPath -Name Path -ErrorAction SilentlyContinue).Path
         $entries = @()
         if (-not [string]::IsNullOrWhiteSpace($userPath)) {
-            $entries = $userPath -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+            $entries = @($userPath -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
         }
         if ($entries -notcontains $CliBinDir) {
             $newUserPath = (($entries + $CliBinDir) -join ';')
