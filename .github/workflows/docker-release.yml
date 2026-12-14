@@ -104,6 +104,7 @@ jobs:
 
       - name: Smoke test installer (--dry-run and --demo --local-images)
         run: |
+          export PATH="$HOME/.local/bin:$PATH"
           ./install.sh --dry-run --non-interactive --web-host mail.example.test --domain example.test --mail-host mx.example.test
           TMPSTACK="$(mktemp -d)"
           ./install.sh --demo --local-images --non-interactive --port 18080 --tag "${{ steps.meta.outputs.tag }}" --stack-dir "$TMPSTACK"

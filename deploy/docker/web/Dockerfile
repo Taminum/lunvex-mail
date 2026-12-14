@@ -19,4 +19,8 @@ RUN find /app/public/downloads/extensions -mindepth 1 ! -name '.gitkeep' -delete
 
 EXPOSE 80 443
 
+LABEL org.opencontainers.image.source="https://github.com/taminum/lunvex-mail" \
+      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.description="Lunvex Mail hardened Nginx edge and TLS watcher image"
+
 ENTRYPOINT ["/usr/local/bin/lunvex-web-entrypoint.sh"]

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Lunvex Mail Docker operational CLI wrappe
+# Lunvex Mail Docker operational CLI wrapper
 # Safe stack-scoped lifecycle management without global docker prunes or secret leaks.
 
-VERSION="1.4.2"
+VERSION="1.4.2-rc.1"
 STACK_DIR="${LUNVEX_STACK_DIR:-}"
 
 die() {
@@ -68,7 +68,7 @@ set_env_var() {
 }
 
 build_compose_cmd() {
-    resolve_stack_di
+    resolve_stack_dir
     local project overrides item
     project="$(read_env_var LUNVEX_PROJECT_NAME lunvex-mail)"
     DC_CMD=(docker compose -p "$project" --env-file "${STACK_DIR}/.env" -f "${STACK_DIR}/compose.yml")
@@ -112,7 +112,7 @@ Commands:
   backup [--mode essential|full] Trigger an immediate coordinated backup
          [--test-remote]         Verify cloud rclone target connectivity
          [--retention-dry-run]   Preview retention rotation plan safely
-  restore [args...]              Run backup inspection/restore CLI in backup-worke
+  restore [args...]              Run backup inspection/restore CLI in backup-worker
   owner <username>               Create owner account or reset password via stdin/prompt
   update [--tag <tag>]           Backup DB, pull images, run isolated migration, restart
   rollback                       Restore previous image tag / lockfile saved before update
@@ -124,7 +124,7 @@ EOF
 }
 
 cmd_status() {
-    resolve_stack_di
+    resolve_stack_dir
     local app_url web_host mail_host primary tls_mode demo_mode tag
     app_url="$(read_env_var APP_URL "")"
     web_host="$(read_env_var LUNVEX_WEB_HOST "")"
@@ -132,7 +132,7 @@ cmd_status() {
     primary="$(read_env_var MAIL_PRIMARY_DOMAIN "")"
     tls_mode="$(read_env_var TLS_MODE "certbot")"
     demo_mode="$(read_env_var LUNVEX_DEMO_MODE "false")"
-    tag="$(read_env_var LUNVEX_IMAGE_TAG "1.4.2")"
+    tag="$(read_env_var LUNVEX_IMAGE_TAG "1.4.2-rc.1")"
 
     echo "Stack directory : ${STACK_DIR}"
     echo "Application URL : ${app_url}"
@@ -226,7 +226,7 @@ cmd_owner() {
 }
 
 cmd_update() {
-    resolve_stack_di
+    resolve_stack_dir
     local new_tag=""
     while [[ $# -gt 0 ]]; do
         case "$1" in
@@ -241,7 +241,7 @@ cmd_update() {
     done
 
     local cur_tag ts dump_dir dump_file db_name root_pw_file root_pw
-    cur_tag="$(read_env_var LUNVEX_IMAGE_TAG "1.4.2")"
+    cur_tag="$(read_env_var LUNVEX_IMAGE_TAG "1.4.2-rc.1")"
     ts="$(date -u +%Y%m%dT%H%M%SZ)"
     dump_dir="${STACK_DIR}/pre-update-dumps"
     mkdir -p "$dump_dir"
@@ -277,11 +277,11 @@ cmd_update() {
 
     info "Restarting stack services..."
     dc_ni up -d --remove-orphans
-    cmd_docto
+    cmd_doctor
 }
 
 cmd_rollback() {
-    resolve_stack_di
+    resolve_stack_dir
     [[ -f "${STACK_DIR}/.rollback-state" ]] || die "No previous update rollback state found in ${STACK_DIR}/.rollback-state"
 
     local prev_tag
@@ -314,7 +314,7 @@ except Exception:
 }
 
 cmd_doctor() {
-    resolve_stack_di
+    resolve_stack_dir
     local web_host mail_host tls_mode demo_mode failures=0
     web_host="$(read_env_var LUNVEX_WEB_HOST "")"
     mail_host="$(read_env_var MAIL_HOST "")"
@@ -377,9 +377,9 @@ print(" ".join(bad))
 }
 
 cmd_tls() {
-    resolve_stack_di
+    resolve_stack_dir
     local sub="${1:-status}"
-    local web_host tls_mode tls_di
+    local web_host tls_mode tls_dir
     web_host="$(read_env_var LUNVEX_WEB_HOST "")"
     tls_mode="$(read_env_var TLS_MODE "certbot")"
     tls_dir="$(read_env_var LUNVEX_TLS_CERT_DIR "$web_host")"
@@ -427,7 +427,7 @@ cmd_tls() {
 }
 
 cmd_uninstall() {
-    resolve_stack_di
+    resolve_stack_dir
     local purge=0 yes=0 ans=""
     while [[ $# -gt 0 ]]; do
         case "$1" in

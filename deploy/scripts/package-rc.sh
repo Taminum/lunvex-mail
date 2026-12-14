@@ -19,7 +19,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
-VERSION_LABEL="${1:-v1.4.2}"
+VERSION_LABEL="${1:-v1.4.2-rc.1}"
 GIT_REF="${2:-HEAD}"
 MODE="${3:-}"
 

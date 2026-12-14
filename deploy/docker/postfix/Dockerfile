@@ -28,4 +28,8 @@ RUN chmod 0755 /opt/lunvex-mail/bin/queue-probe.php /usr/local/bin/lunvex-postfi
 
 EXPOSE 25
 
+LABEL org.opencontainers.image.source="https://github.com/taminum/lunvex-mail" \
+      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.description="Lunvex Mail receive-only Postfix MX relay and queue-probe image"
+
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/lunvex-postfix-entrypoint.sh"]

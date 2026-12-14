@@ -7,11 +7,11 @@ set -euo pipefail
 #   - Production: Ubuntu 24.04 / 26.04 LTS amd64 with isolated Docker Compose stack
 #
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/taminum/lunvex-mail/v1.4.2/install.sh | bash -s -- --demo
-#   curl -fsSL https://raw.githubusercontent.com/taminum/lunvex-mail/v1.4.2/install.sh | sudo bash
+#   curl -fsSL https://raw.githubusercontent.com/taminum/lunvex-mail/v1.4.2-rc.1/install.sh | bash -s -- --demo
+#   curl -fsSL https://raw.githubusercontent.com/taminum/lunvex-mail/v1.4.2-rc.1/install.sh | sudo bash
 
-INSTALLER_VERSION="1.4.2"
-DEFAULT_REF="v1.4.2"
+INSTALLER_VERSION="1.4.2-rc.1"
+DEFAULT_REF="v1.4.2-rc.1"
 GITHUB_REPO="taminum/lunvex-mail"
 
 MODE="production"
@@ -24,7 +24,7 @@ OWNER_USER="owner"
 DEMO_PORT="8080"
 PROXY_PORT="8080"
 STACK_DIR=""
-IMAGE_TAG="${LUNVEX_IMAGE_TAG:-1.4.2}"
+IMAGE_TAG="${LUNVEX_IMAGE_TAG:-1.4.2-rc.1}"
 INSTALL_REF="${LUNVEX_INSTALL_REF:-$DEFAULT_REF}"
 LOCAL_IMAGES=0
 DRY_RUN=0
@@ -49,7 +49,7 @@ trap cleanup EXIT
 
 usage() {
     cat <<'EOF'
-Lunvex Mail One-Command Installer (v1.4.2)
+Lunvex Mail One-Command Installer (v1.4.2-rc.1)
 
 Usage:
   install.sh [options]
@@ -67,8 +67,8 @@ Options:
   --owner <username>        Initial admin username (default: owner)
   --port <port>             Local bind port for --demo or --external-proxy (default: 8080)
   --stack-dir <path>        Target directory for Compose stack, .env, and secrets
-  --tag <image-tag>         Docker image tag to deploy (default: 1.4.2)
-  --ref <git-ref>           Release tag/ref used when downloading payload via curl|bash (default: v1.4.2)
+  --tag <image-tag>         Docker image tag to deploy (default: 1.4.2-rc.1)
+  --ref <git-ref>           Release tag/ref used when downloading payload via curl|bash (default: v1.4.2-rc.1)
   --with-rspamd             Enable optional Rspamd container profile
   --local-images            Use already-loaded local Docker images instead of pulling from GHCR
   --require-tls             Exit non-zero if Let's Encrypt certificate cannot be issued right away
@@ -527,7 +527,7 @@ check_native_install_conflict
 collect_inputs
 check_disk_space
 check_ports "$PROJECT_NAME"
-ensure_docke
+ensure_docker
 
 if [[ "$DRY_RUN" -eq 1 ]]; then
     echo
@@ -545,7 +545,7 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
     exit 0
 fi
 
-resolve_payload_di
+resolve_payload_dir
 
 echo
 log "Preparing isolated stack directory: ${STACK_DIR}"
@@ -573,6 +573,7 @@ fi
 if [[ "$MODE" == "demo" ]]; then
     cp "${STACK_DIR}/secrets/initial_owner_password" "${STACK_DIR}/secrets/demo_owner_password"
     chmod 0600 "${STACK_DIR}/secrets/demo_owner_password"
+    rm -f "${STACK_DIR}/secrets/initial_owner_password"
 fi
 
 OVERRIDES=""
@@ -628,7 +629,7 @@ EOF
 chmod 0640 "${STACK_DIR}/.env.tmp"
 mv "${STACK_DIR}/.env.tmp" "${STACK_DIR}/.env"
 
-# Install operational CLI wrapper & stack pointe
+# Install operational CLI wrapper & stack pointer
 mkdir -p "$(dirname "$CLI_TARGET")" "$(dirname "$POINTER_FILE")"
 cp "${PAYLOAD_DIR}/bin/lunvex-mail" "$CLI_TARGET"
 sed -i 's/\r$//' "$CLI_TARGET"

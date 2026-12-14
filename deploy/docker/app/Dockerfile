@@ -61,5 +61,9 @@ RUN find /app/public/downloads/extensions -mindepth 1 ! -name '.gitkeep' -delete
 
 EXPOSE 9000 2424
 
+LABEL org.opencontainers.image.source="https://github.com/taminum/lunvex-mail" \
+      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.description="Lunvex Mail PHP-FPM application, scheduler, LMTP ingest, and backup worker image"
+
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/lunvex-app-entrypoint.sh"]
 CMD ["php-fpm"]
