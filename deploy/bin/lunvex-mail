@@ -4,7 +4,7 @@ set -euo pipefail
 # Lunvex Mail Docker operational CLI wrapper
 # Safe stack-scoped lifecycle management without global docker prunes or secret leaks.
 
-VERSION="1.4.2-rc.3"
+VERSION="1.4.2-rc.4"
 STACK_DIR="${LUNVEX_STACK_DIR:-}"
 
 die() {
@@ -112,7 +112,7 @@ Commands:
   backup [--mode essential|full] Trigger an immediate coordinated backup
          [--test-remote]         Verify cloud rclone target connectivity
          [--retention-dry-run]   Preview retention rotation plan safely
-  restore [args...]              Run backup inspection/restore CLI in backup-worker
+  restore [args...]              Run backup inspection/restore CLI in isolated app container
   owner <username>               Create owner account or reset password via stdin/prompt
   update [--tag <tag>]           Backup DB, pull images, run isolated migration, restart
   rollback                       Restore previous image tag / lockfile saved before update
@@ -132,7 +132,7 @@ cmd_status() {
     primary="$(read_env_var MAIL_PRIMARY_DOMAIN "")"
     tls_mode="$(read_env_var TLS_MODE "certbot")"
     demo_mode="$(read_env_var LUNVEX_DEMO_MODE "false")"
-    tag="$(read_env_var LUNVEX_IMAGE_TAG "1.4.2-rc.3")"
+    tag="$(read_env_var LUNVEX_IMAGE_TAG "1.4.2-rc.4")"
 
     echo "Stack directory : ${STACK_DIR}"
     echo "Application URL : ${app_url}"
@@ -212,7 +212,32 @@ cmd_backup() {
 }
 
 cmd_restore() {
-    dc_ni run --rm -T backup-worker cli-backup /app/bin/restore.php "$@"
+    dc_ni run --rm -T app cli /app/bin/restore.php "$@"
+}
+
+wait_for_healthy() {
+    info "Waiting for services to report healthy (up to 90s)..."
+    local i not_ready
+    for i in $(seq 1 45); do
+        not_ready="$(dc_ni ps --format json | python3 -c '
+import sys, json
+bad = []
+for line in sys.stdin:
+    line = line.strip()
+    if not line: continue
+    c = json.loads(line)
+    if c.get("Service") in ("demo-seed", "migrate"): continue
+    if c.get("State") != "running" or (c.get("Health") and c.get("Health") != "healthy"):
+        bad.append(f"{c.get(\"Service\")}:{c.get(\"State\")}/{c.get(\"Health\")}")
+print(" ".join(bad))
+' 2>/dev/null || echo pending)"
+        if [[ -z "$not_ready" ]]; then
+            return 0
+        fi
+        sleep 2
+    done
+    echo "[WARN] Timed out waiting for services to become healthy: ${not_ready}" >&2
+    return 1
 }
 
 cmd_owner() {
@@ -241,7 +266,7 @@ cmd_update() {
     done
 
     local cur_tag ts dump_dir dump_file db_name root_pw_file root_pw
-    cur_tag="$(read_env_var LUNVEX_IMAGE_TAG "1.4.2-rc.3")"
+    cur_tag="$(read_env_var LUNVEX_IMAGE_TAG "1.4.2-rc.4")"
     ts="$(date -u +%Y%m%dT%H%M%SZ)"
     dump_dir="${STACK_DIR}/pre-update-dumps"
     mkdir -p "$dump_dir"
@@ -277,6 +302,7 @@ cmd_update() {
 
     info "Restarting stack services..."
     dc_ni up -d --remove-orphans
+    wait_for_healthy || true
     cmd_doctor
 }
 
@@ -297,6 +323,7 @@ cmd_rollback() {
 
     dc_ni pull
     dc_ni up -d --remove-orphans
+    wait_for_healthy || true
     cmd_status
 }
 
