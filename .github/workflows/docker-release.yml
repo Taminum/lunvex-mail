@@ -19,6 +19,7 @@ on:
       - 'composer.json'
       - 'composer.lock'
       - 'install.sh'
+      - 'install.ps1'
       - '.github/workflows/docker-release.yml'
   workflow_dispatch:
     inputs:

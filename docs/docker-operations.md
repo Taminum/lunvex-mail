@@ -35,7 +35,7 @@ Key isolation guarantees:
 
 - **`certbot` (default VPS mode):** Until `/etc/letsencrypt/live/<web_host>/fullchain.pem` exists, `web` boots into **`acme-bootstrap`** fail-closed mode: `/.well-known/acme-challenge/` serves `certbot`'s challenge files while all other HTTP paths return **`503 Service Unavailable`** instead of exposing plain HTTP auth/mail traffic. A SHA-256 certificate watcher inside `web` and `postfix` automatically hot-reloads Nginx (`production-https`) and Postfix once Certbot issues or renews certificates, without restarting containers or touching `docker.sock`.
 - **`external_proxy`:** Binds Nginx HTTP only to `127.0.0.1:${LUNVEX_PROXY_PORT:-8080}` (`compose.external-proxy.yml`). Point your host Nginx/Caddy/Traefik upstream to `http://127.0.0.1:8080` with `X-Forwarded-For` and `Host` headers preserved, while keeping container `postfix` on host port `25`.
-- **`disabled` (`--demo`):** Binds Web UI strictly to `127.0.0.1:8080`, disables host port `25` binding, sets `SESSION_COOKIE_SECURE=false`, and seeds synthetic OTP test messages.
+- **`disabled` (`--demo`):** Binds Web UI strictly to `127.0.0.1:18088`, disables host port `25` binding, sets `SESSION_COOKIE_SECURE=false`, and seeds synthetic OTP test messages.
 
 ---
 
@@ -53,8 +53,9 @@ lunvex-mail owner <username>        # Create admin user or reset password intera
 lunvex-mail backup --mode=full      # Trigger immediate coordinated backup (--mode=essential|full)
 lunvex-mail backup --test-remote    # Verify cloud rclone remote
 lunvex-mail restore --from=... --dry-run
-lunvex-mail update [--tag 1.4.2]    # Snapshot MariaDB, pull images, migrate, restart, run doctor
-lunvex-mail rollback                # Revert to tag & digest lockfile saved before last update
+lunvex-mail restore --from=... --wipe --yes
+lunvex-mail update [--tag 1.4.2]    # Run full backup + DB snapshot, pull images, migrate, verify doctor
+lunvex-mail rollback [--restore-db] # Revert to tag & digest lockfile saved before last update
 lunvex-mail uninstall               # Stop containers cleanly (ALL data volumes & secrets preserved)
 lunvex-mail uninstall --purge --yes # Permanently remove this stack's containers and named volumes
 ```
@@ -104,7 +105,70 @@ Every tagged release publishes exact `sha256` manifest digests in GitHub Release
 
 ---
 
-## 7. WSL2 & Windows Docker Desktop Notes (`--demo`)
+## 7. Native Windows Docker Desktop Demo (`install.ps1` & `lunvex-mail.cmd`)
 
-- Running `install.sh --demo` inside Ubuntu WSL2 binds Web UI strictly to `127.0.0.1:8080`, seeds `demo.lunvex.local` with synthetic OTP test emails, and lets you open `http://127.0.0.1:8080` directly from Windows Edge/Firefox/Chrome.
-- Inbound internet SMTP (`25`), public DNS checks, and Let's Encrypt (`80`/`443`) cannot be tested behind home/office NAT in `--demo` mode; verify public mail delivery and TLS issuance on a reachable Linux VPS (`Ubuntu 24.04` / `26.04 LTS amd64`).
+For Windows 10/11 `x64` users who already run **Docker Desktop** (in **Linux containers** mode), Lunvex Mail provides a native PowerShell installer (`install.ps1`) and CLI wrapper (`deploy/bin/lunvex-mail.ps1` + `lunvex-mail.cmd`) targeting Docker Desktop directly via `docker.exe` without launching a separate WSL distro or secondary Docker Engine.
+
+- **Supported Windows Scope:** Local `--demo` evaluation only (`http://127.0.0.1:18088`). Standalone production VPS, inbound SMTP port `25`, and Certbot ACME remain **Linux-only** (`Ubuntu 24.04 / 26.04 LTS amd64`).
+- **PowerShell Compatibility:** Verified on **Windows PowerShell 5.1** and compatible with **PowerShell 7+**. Does not change global Execution Policy, does not call `wsl.exe`, and pins `desktop-linux` via `--context` on every invocation without altering your active `docker context`.
+- **Default Paths & Security:** Stack files and secrets live in `%LOCALAPPDATA%\LunvexMail\demo` with strict NTFS ACLs (current user + `SYSTEM` only). Inside Linux containers, `/run/secrets/*` are staged cleanly to `/run/lunvex-secrets/*` (`0440 root:lunvex`) without world-readable modes or root web workers.
+
+### Quick Start & Inspect-First Verification (Windows)
+
+```powershell
+# Direct one-liner (defaults to http://127.0.0.1:18088)
+irm https://raw.githubusercontent.com/taminum/lunvex-mail/v1.4.2/install.ps1 | iex
+
+# With custom options without opening browser automatically:
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/taminum/lunvex-mail/v1.4.2/install.ps1))) -Port 18089 -NoBrowser
+
+# Or inspect locally before running:
+Invoke-WebRequest -Uri https://raw.githubusercontent.com/taminum/lunvex-mail/v1.4.2/install.ps1 -OutFile install.ps1
+Get-Content .\install.ps1 | more
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+### Windows CLI Operations (`lunvex-mail.cmd`)
+
+The installer places `lunvex-mail.cmd` + `lunvex-mail.ps1` in `%LOCALAPPDATA%\LunvexMail\bin` and registers it in your user `PATH`:
+
+```powershell
+lunvex-mail status
+lunvex-mail doctor
+lunvex-mail logs -f web
+lunvex-mail backup -Mode full
+lunvex-mail restore --from=/var/backups/lunvex-mail/local/<archive>.tar.gz --dry-run
+lunvex-mail restore --from=/var/backups/lunvex-mail/local/<archive>.tar.gz --wipe -Yes
+lunvex-mail update -Tag 1.4.2
+lunvex-mail rollback [-RestoreDb] [-Yes]
+lunvex-mail uninstall            # Stops containers; preserves data volumes and secrets
+lunvex-mail uninstall -Purge     # Confirms and deletes ONLY this demo stack & its volumes
+```
+
+### Windows Troubleshooting
+- **Docker Desktop not running / Windows containers active:** Start Docker Desktop, wait for `Engine running`, and ensure the tray menu is in **Linux containers** mode.
+- **Port conflict (`18088` busy):** `install.ps1` detects active listeners, does not terminate other apps, and prints the next free port (`-Port 18089`).
+
+---
+
+## 8. Removing a Legacy Ubuntu WSL Demo & Safely Compacting `ext4.vhdx`
+
+If you previously tested an older `install.sh --demo` inside a separate Ubuntu WSL distro (`docker.io` / separate Engine) and now use Windows Docker Desktop (`install.ps1`), your old Ubuntu containers remain untouched in that WSL Engine. To reclaim space **without deleting unrelated projects or Docker Desktop volumes**:
+
+1. **Remove ONLY the old `lunvex-mail-demo` stack inside Ubuntu WSL** (skip this if your Ubuntu WSL Engine has nothing important or stop after inspecting `docker ps -a`):
+   ```bash
+   # Inside Ubuntu WSL terminal (if lunvex-mail CLI is installed):
+   lunvex-mail uninstall --purge --yes
+   # Or manually targeting ONLY the lunvex-mail-demo project:
+   docker compose -p lunvex-mail-demo down -v --remove-orphans
+   docker ps -a   # verify your other WSL containers remain untouched
+   ```
+2. **Optional — Compact WSL2 `ext4.vhdx` disk image cleanly:**
+   - First close all Ubuntu WSL shells and run `wsl --shutdown` in elevated PowerShell.
+   - Check which distro owns the VHDX under `%LOCALAPPDATA%\Packages\CanonicalGroupLimited...\LocalState\ext4.vhdx` (back it up first if it holds irreplaceable data).
+   - Compact safely (Windows Pro/Enterprise Hyper-V cmdlet, or `diskpart` on Home editions):
+     ```powershell
+     # Run as Administrator AFTER `wsl --shutdown`:
+     Optimize-VHD -Path "$env:LOCALAPPDATA\Packages\CanonicalGroupLimited.Ubuntu24.04LTS_*\LocalState\ext4.vhdx" -Mode Full
+     ```
+     Or via `diskpart`: `select vdisk file="<full_path_to_ext4.vhdx>"`, `attach vdisk readonly`, `compact vdisk`, `detach vdisk`. Do **not** shrink `docker_data.vhdx` while Docker Desktop is running (`Quit Docker Desktop` first if compacting Docker Desktop storage).

@@ -199,9 +199,9 @@ GRANT SELECT ON \`${db_name}\`.v_active_postfix_domains TO '${postfix_user}'@'%'
 GRANT SELECT ON \`${db_name}\`.v_active_postfix_recipients TO '${postfix_user}'@'%';
 
 FLUSH PRIVILEGES;
-SHOW GRANTS FOR '${app_user}'@'%';
-SHOW GRANTS FOR '${migrator_user}'@'%';
 SQL
+    MYSQL_PWD="${root_pass}" mariadb -h"${db_host}" -P"${db_port}" -uroot -Nse "SHOW GRANTS FOR '${app_user}'@'%'; SHOW GRANTS FOR '${migrator_user}'@'%';" \
+        | sed -E "s/IDENTIFIED BY PASSWORD '[^']*'/IDENTIFIED BY PASSWORD '[REDACTED]'/g"
     echo "[migrate] Completed cleanly."
 }
 

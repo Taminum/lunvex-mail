@@ -4,7 +4,7 @@ set -euo pipefail
 # Lunvex Mail Docker operational CLI wrapper
 # Safe stack-scoped lifecycle management without global docker prunes or secret leaks.
 
-VERSION="1.4.2-rc.4"
+VERSION="1.4.2-rc.5"
 STACK_DIR="${LUNVEX_STACK_DIR:-}"
 
 die() {
@@ -113,9 +113,12 @@ Commands:
          [--test-remote]         Verify cloud rclone target connectivity
          [--retention-dry-run]   Preview retention rotation plan safely
   restore [args...]              Run backup inspection/restore CLI in isolated app container
+                                 (--wipe requires confirmation unless --yes is also passed)
   owner <username>               Create owner account or reset password via stdin/prompt
-  update [--tag <tag>]           Backup DB, pull images, run isolated migration, restart
-  rollback                       Restore previous image tag / lockfile saved before update
+  update [--tag <tag>] [--lockfile <file>]
+                                 Run verified full backup + DB snapshot, update images/migrate, verify doctor
+  rollback [--restore-db] [--yes]
+                                 Revert to previous image tag / lockfile saved before last update
   doctor                         Run container preflight, TLS, DNS, and port checks
   tls [status|renew]             Inspect TLS certificates or run Certbot webroot renewal
   uninstall [--purge --yes]      Stop stack safely (data preserved unless --purge --yes)
@@ -132,7 +135,7 @@ cmd_status() {
     primary="$(read_env_var MAIL_PRIMARY_DOMAIN "")"
     tls_mode="$(read_env_var TLS_MODE "certbot")"
     demo_mode="$(read_env_var LUNVEX_DEMO_MODE "false")"
-    tag="$(read_env_var LUNVEX_IMAGE_TAG "1.4.2-rc.4")"
+    tag="$(read_env_var LUNVEX_IMAGE_TAG "1.4.2-rc.5")"
 
     echo "Stack directory : ${STACK_DIR}"
     echo "Application URL : ${app_url}"
@@ -212,7 +215,32 @@ cmd_backup() {
 }
 
 cmd_restore() {
-    dc_ni run --rm -T app cli /app/bin/restore.php "$@"
+    local has_wipe=0 yes=0 ans="" forward_args=() arg
+    for arg in "$@"; do
+        case "$arg" in
+            --yes|-y)
+                yes=1
+                ;;
+            --wipe)
+                has_wipe=1
+                forward_args+=("$arg")
+                ;;
+            *)
+                forward_args+=("$arg")
+                ;;
+        esac
+    done
+
+    if [[ "$has_wipe" -eq 1 && "$yes" -ne 1 ]]; then
+        if [[ -r /dev/tty ]]; then
+            read -r -p "DESTRUCTIVE RESTORE (--wipe) will overwrite database tables and storage files. Type RESTORE to confirm: " ans </dev/tty
+            [[ "$ans" == "RESTORE" ]] || die "Restore cancelled."
+        else
+            die "Refusing destructive restore (--wipe) without --yes confirmation."
+        fi
+    fi
+
+    dc_ni run --rm -T app cli /app/bin/restore.php "${forward_args[@]}"
 }
 
 wait_for_healthy() {
@@ -252,11 +280,15 @@ cmd_owner() {
 
 cmd_update() {
     resolve_stack_dir
-    local new_tag=""
+    local new_tag="" new_lockfile=""
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --tag)
                 new_tag="${2:-}"
+                shift 2
+                ;;
+            --lockfile)
+                new_lockfile="${2:-}"
                 shift 2
                 ;;
             *)
@@ -265,8 +297,12 @@ cmd_update() {
         esac
     done
 
+    if [[ -n "$new_lockfile" && ! -f "$new_lockfile" ]]; then
+        die "Lockfile not found: ${new_lockfile}"
+    fi
+
     local cur_tag ts dump_dir dump_file db_name root_pw_file root_pw
-    cur_tag="$(read_env_var LUNVEX_IMAGE_TAG "1.4.2-rc.4")"
+    cur_tag="$(read_env_var LUNVEX_IMAGE_TAG "1.4.2-rc.5")"
     ts="$(date -u +%Y%m%dT%H%M%SZ)"
     dump_dir="${STACK_DIR}/pre-update-dumps"
     mkdir -p "$dump_dir"
@@ -277,21 +313,42 @@ cmd_update() {
     [[ -r "$root_pw_file" ]] || die "Missing root secret: ${root_pw_file}"
     root_pw="$(tr -d '\r\n' < "$root_pw_file")"
 
+    info "Running verified full application backup before update..."
+    cmd_backup --mode full
+
     info "Saving rollback state (tag=${cur_tag}) and taking pre-update MariaDB snapshot..."
     printf 'PREV_TAG=%s\nTIMESTAMP=%s\nDUMP_FILE=%s\n' "$cur_tag" "$ts" "$dump_file" > "${STACK_DIR}/.rollback-state"
     chmod 0600 "${STACK_DIR}/.rollback-state"
     if [[ -f "${STACK_DIR}/compose.release-lock.yml" ]]; then
         cp "${STACK_DIR}/compose.release-lock.yml" "${STACK_DIR}/.rollback-lock.yml"
         chmod 0600 "${STACK_DIR}/.rollback-lock.yml"
+    else
+        rm -f "${STACK_DIR}/.rollback-lock.yml"
     fi
 
     dc exec -T db sh -c "MYSQL_PWD=$(printf '%q' "$root_pw") mariadb-dump -uroot --single-transaction --routines --triggers $(printf '%q' "$db_name")" | gzip -c > "$dump_file"
+    [[ -s "$dump_file" ]] || die "Pre-update MariaDB snapshot is empty: ${dump_file}"
     chmod 0600 "$dump_file"
     info "Database snapshot written: ${dump_file}"
 
     if [[ -n "$new_tag" ]]; then
         [[ "$new_tag" =~ ^[A-Za-z0-9._-]+$ ]] || die "Invalid image tag format: ${new_tag}"
         set_env_var LUNVEX_IMAGE_TAG "$new_tag"
+    fi
+
+    if [[ -n "$new_lockfile" ]]; then
+        cp "$new_lockfile" "${STACK_DIR}/compose.release-lock.yml"
+        chmod 0644 "${STACK_DIR}/compose.release-lock.yml"
+    elif [[ -n "$new_tag" && "$new_tag" != "$cur_tag" && -f "${STACK_DIR}/compose.release-lock.yml" ]]; then
+        local target_ref="v${new_tag#v}"
+        if command -v curl >/dev/null 2>&1 && curl -fsSL "https://github.com/taminum/lunvex-mail/releases/download/${target_ref}/compose.release-lock.yml" -o "${STACK_DIR}/compose.release-lock.yml.tmp" 2>/dev/null && grep -q 'services:' "${STACK_DIR}/compose.release-lock.yml.tmp"; then
+            mv "${STACK_DIR}/compose.release-lock.yml.tmp" "${STACK_DIR}/compose.release-lock.yml"
+            chmod 0644 "${STACK_DIR}/compose.release-lock.yml"
+            info "Updated compose.release-lock.yml from release ${target_ref}."
+        else
+            rm -f "${STACK_DIR}/compose.release-lock.yml.tmp" "${STACK_DIR}/compose.release-lock.yml"
+            info "Removed previous tag digest lockfile so tag '${new_tag}' takes effect."
+        fi
     fi
 
     info "Pulling container images..."
@@ -302,7 +359,7 @@ cmd_update() {
 
     info "Restarting stack services..."
     dc_ni up -d --remove-orphans
-    wait_for_healthy || true
+    wait_for_healthy || die "Updated services did not become healthy in time."
     cmd_doctor
 }
 
@@ -310,21 +367,52 @@ cmd_rollback() {
     resolve_stack_dir
     [[ -f "${STACK_DIR}/.rollback-state" ]] || die "No previous update rollback state found in ${STACK_DIR}/.rollback-state"
 
-    local prev_tag
+    local restore_db=0 yes=0 ans=""
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --restore-db) restore_db=1; shift ;;
+            --yes|-y) yes=1; shift ;;
+            *) die "Unknown rollback option: $1" ;;
+        esac
+    done
+
+    local prev_tag dump_file db_name root_pw_file root_pw
     prev_tag="$(grep -E '^PREV_TAG=' "${STACK_DIR}/.rollback-state" | cut -d= -f2-)"
+    dump_file="$(grep -E '^DUMP_FILE=' "${STACK_DIR}/.rollback-state" | cut -d= -f2- || true)"
     [[ -n "$prev_tag" ]] || die "Rollback state missing PREV_TAG."
 
     info "Rolling back LUNVEX_IMAGE_TAG to ${prev_tag}..."
-    info "NOTE: If the failed update already executed irreversible DB schema changes, restore from your pre-update dump or verified backup."
+    info "WARNING: Forward DB schema migrations are NOT automatically downgraded. If schema changes were incompatible, restore from pre-update backup/snapshot (--restore-db or 'lunvex-mail restore --wipe'); any data written after the update would be lost."
     set_env_var LUNVEX_IMAGE_TAG "$prev_tag"
     if [[ -f "${STACK_DIR}/.rollback-lock.yml" ]]; then
         cp "${STACK_DIR}/.rollback-lock.yml" "${STACK_DIR}/compose.release-lock.yml"
+        chmod 0644 "${STACK_DIR}/compose.release-lock.yml"
+    else
+        rm -f "${STACK_DIR}/compose.release-lock.yml"
+    fi
+
+    if [[ "$restore_db" -eq 1 ]]; then
+        [[ -n "$dump_file" && -f "$dump_file" ]] || die "Pre-update dump file not found: ${dump_file}"
+        if [[ "$yes" -ne 1 ]]; then
+            if [[ -r /dev/tty ]]; then
+                read -r -p "Restoring pre-update DB snapshot '${dump_file}' overwrites data created after update. Type RESTORE to confirm: " ans </dev/tty
+                [[ "$ans" == "RESTORE" ]] || die "Rollback DB restore cancelled."
+            else
+                die "Refusing --restore-db without --yes confirmation."
+            fi
+        fi
+        db_name="$(read_env_var DB_NAME "lunvex_mail")"
+        root_pw_file="${STACK_DIR}/secrets/db_root_password"
+        root_pw="$(tr -d '\r\n' < "$root_pw_file")"
+        gzip -dc "$dump_file" | dc_ni exec -T db sh -c "MYSQL_PWD=$(printf '%q' "$root_pw") mariadb -uroot $(printf '%q' "$db_name")"
+        info "Pre-update database snapshot restored from ${dump_file}."
     fi
 
     dc_ni pull
     dc_ni up -d --remove-orphans
-    wait_for_healthy || true
+    wait_for_healthy || die "Rolled-back services did not become healthy in time."
     cmd_status
+    cmd_doctor
 }
 
 host_resolve_ip() {

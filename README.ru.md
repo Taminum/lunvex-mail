@@ -14,20 +14,20 @@ Lunvex Mail — это управляемый владельцем почтов�
 
 ## Быстрый старт
 
-### Вариант A — Быстрое локальное знакомство (`--demo`, Linux и Windows WSL2 `amd64`)
+### Вариант A — Быстрое локальное знакомство (`http://127.0.0.1:18088`)
 
-Запустите Lunvex Mail за минуту на `http://127.0.0.1:8080` без домена, DNS, внешнего SMTP-порта `25` и TLS (с готовыми тестовыми OTP-письмами):
+Без домена, DNS, внешнего SMTP-порта `25` и TLS (с готовыми тестовыми OTP-письмами):
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/taminum/lunvex-mail/v1.4.2/install.sh | bash -s -- --demo
-```
+- **Windows 10/11 `x64` (PowerShell + Docker Desktop в режиме Linux-контейнеров):**
+  ```powershell
+  irm https://raw.githubusercontent.com/taminum/lunvex-mail/v1.4.2/install.ps1 | iex
+  ```
+- **Linux / Ubuntu WSL2 (`amd64`):**
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/taminum/lunvex-mail/v1.4.2/install.sh | bash -s -- --demo
+  ```
 
-После запуска установщик выведет адрес `http://127.0.0.1:8080` и сгенерированный пароль администратора. Управление и удаление:
-
-```bash
-lunvex-mail status
-lunvex-mail uninstall --purge
-```
+После запуска установщик выведет адрес `http://127.0.0.1:18088` и сгенерированный пароль администратора. Управление и удаление: `lunvex-mail status` и `lunvex-mail uninstall -Purge` (Windows) / `lunvex-mail uninstall --purge` (Linux).
 
 ### Вариант B — Развёртывание на VPS (`Ubuntu 24.04 / 26.04 LTS`, `amd64`)
 
@@ -37,17 +37,7 @@ lunvex-mail uninstall --purge
 curl -fsSL https://raw.githubusercontent.com/taminum/lunvex-mail/v1.4.2/install.sh | sudo bash
 ```
 
-Если хотите сначала проверить скрипт перед запуском с правами `root`:
-
-```bash
-curl -fsSLO https://raw.githubusercontent.com/taminum/lunvex-mail/v1.4.2/install.sh
-less install.sh
-sudo bash install.sh
-```
-
-Установщик проверит систему и конфликты портов, при необходимости установит официальный Docker (после подтверждения), создаст изолированные секреты, выведет нужные DNS-записи (`A`, `MX`) и порты (`25`, `80`, `443`), выполнит изолированную миграцию БД, настроит fail-closed TLS и выдаст данные для первого входа. Если на сервере уже есть Nginx/Caddy/Traefik, используйте флаг `--external-proxy`.
-
-Подробнее об управлении (`lunvex-mail doctor`, `backup`, `update`, `rollback`, `tls`), шифрованных облачных бэкапах, UFW и проверке digest-ов — в **[docs/docker-operations.md](docs/docker-operations.md)**.
+Если хотите сначала проверить скрипт перед запуском, скачайте `install.sh` (Linux) или `install.ps1` (Windows). Подробные параметры, команды Windows CLI (`lunvex-mail.cmd`), шифрованные облачные бэкапы, настройка UFW, проверка digest-ов и диагностика вынесены в **[docs/docker-operations.md](docs/docker-operations.md)**.
 
 ### Вариант C — Ручная нативная установка (без Docker)
 
@@ -103,7 +93,7 @@ node scripts/build.mjs
 
 ## Системные требования
 
-- **Рекомендуемый путь (Docker):** Docker Engine + Docker Compose v2 на `Ubuntu 24.04 / 26.04 LTS` (`linux/amd64`), или Linux / Windows WSL2 (`amd64`) для `--demo`
+- **Рекомендуемый путь (Docker):** Docker Engine + Docker Compose v2 на `Ubuntu 24.04 / 26.04 LTS` (`linux/amd64`), или **Windows 10/11 x64 + Docker Desktop** (Linux-контейнеры) для локального `--demo`
 - **Альтернативный путь (без Docker):** Linux (`Ubuntu 24.04 / 26.04 LTS`), **PHP 8.3+** (`pdo_mysql`, `mbstring`, `fileinfo`, `xml`, `intl`, `json`; проверено на PHP 8.3 и 8.5), **MariaDB 10.11+ / 11.x**, **Nginx + PHP-FPM**, **Postfix** (`postfix-mysql`), **Composer 2**
 - *Опционально:* **Node.js 20+** (только для сборки Companion), **rclone** (шифрованные облачные бэкапы), **Rspamd**
 

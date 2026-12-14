@@ -7,11 +7,11 @@ set -euo pipefail
 #   - Production: Ubuntu 24.04 / 26.04 LTS amd64 with isolated Docker Compose stack
 #
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/taminum/lunvex-mail/v1.4.2-rc.4/install.sh | bash -s -- --demo
-#   curl -fsSL https://raw.githubusercontent.com/taminum/lunvex-mail/v1.4.2-rc.4/install.sh | sudo bash
+#   curl -fsSL https://raw.githubusercontent.com/taminum/lunvex-mail/v1.4.2-rc.5/install.sh | bash -s -- --demo
+#   curl -fsSL https://raw.githubusercontent.com/taminum/lunvex-mail/v1.4.2-rc.5/install.sh | sudo bash
 
-INSTALLER_VERSION="1.4.2-rc.4"
-DEFAULT_REF="v1.4.2-rc.4"
+INSTALLER_VERSION="1.4.2-rc.5"
+DEFAULT_REF="v1.4.2-rc.5"
 GITHUB_REPO="taminum/lunvex-mail"
 
 MODE="production"
@@ -21,10 +21,11 @@ PRIMARY_DOMAIN=""
 MAIL_HOST=""
 ACME_EMAIL=""
 OWNER_USER="owner"
-DEMO_PORT="8080"
+DEMO_PORT="18088"
 PROXY_PORT="8080"
+PORT_EXPLICIT=0
 STACK_DIR=""
-IMAGE_TAG="${LUNVEX_IMAGE_TAG:-1.4.2-rc.4}"
+IMAGE_TAG="${LUNVEX_IMAGE_TAG:-1.4.2-rc.5}"
 INSTALL_REF="${LUNVEX_INSTALL_REF:-$DEFAULT_REF}"
 LOCAL_IMAGES=0
 DRY_RUN=0
@@ -49,7 +50,7 @@ trap cleanup EXIT
 
 usage() {
     cat <<'EOF'
-Lunvex Mail One-Command Installer (v1.4.2-rc.4)
+Lunvex Mail One-Command Installer (v1.4.2-rc.5)
 
 Usage:
   install.sh [options]
@@ -65,10 +66,10 @@ Options:
   --mail-host <hostname>    MX mail server hostname (e.g. mail.example.com)
   --email <email>           Email address for Let's Encrypt notifications (optional)
   --owner <username>        Initial admin username (default: owner)
-  --port <port>             Local bind port for --demo or --external-proxy (default: 8080)
+  --port <port>             Local bind port for --demo (default: 18088) or --external-proxy (default: 8080)
   --stack-dir <path>        Target directory for Compose stack, .env, and secrets
-  --tag <image-tag>         Docker image tag to deploy (default: 1.4.2-rc.4)
-  --ref <git-ref>           Release tag/ref used when downloading payload via curl|bash (default: v1.4.2-rc.4)
+  --tag <image-tag>         Docker image tag to deploy (default: 1.4.2-rc.5)
+  --ref <git-ref>           Release tag/ref used when downloading payload via curl|bash (default: v1.4.2-rc.5)
   --with-rspamd             Enable optional Rspamd container profile
   --local-images            Use already-loaded local Docker images instead of pulling from GHCR
   --require-tls             Exit non-zero if Let's Encrypt certificate cannot be issued right away
@@ -87,7 +88,7 @@ while [[ $# -gt 0 ]]; do
         --mail-host) MAIL_HOST="${2:-}"; shift 2 ;;
         --email) ACME_EMAIL="${2:-}"; shift 2 ;;
         --owner) OWNER_USER="${2:-}"; shift 2 ;;
-        --port) DEMO_PORT="${2:-}"; PROXY_PORT="${2:-}"; shift 2 ;;
+        --port) DEMO_PORT="${2:-}"; PROXY_PORT="${2:-}"; PORT_EXPLICIT=1; shift 2 ;;
         --stack-dir) STACK_DIR="${2:-}"; shift 2 ;;
         --tag) IMAGE_TAG="${2:-}"; shift 2 ;;
         --ref) INSTALL_REF="${2:-}"; shift 2 ;;
@@ -192,7 +193,7 @@ check_platform() {
     arch="$(uname -m)"
 
     [[ "$kernel" == "Linux" ]] || die "Unsupported OS '${kernel}'. Linux x86_64/amd64 is required (macOS is not supported)."
-    [[ "$arch" == "x86_64" || "$arch" == "amd64" ]] || die "Unsupported architecture '${arch}'. Only x86_64 / amd64 is officially supported in v1.4.2."
+    [[ "$arch" == "x86_64" || "$arch" == "amd64" ]] || die "Unsupported architecture '${arch}'. Only x86_64 / amd64 is officially supported in v1.4.2-rc.5."
 
     if [[ -r /etc/os-release ]]; then
         # shellcheck disable=SC1091
@@ -299,6 +300,17 @@ finally:
     return 1
 }
 
+find_next_free_port() {
+    local start="$1" candidate
+    for candidate in $(seq "$((start + 1))" "$((start + 50))"); do
+        if ! is_port_in_use "$candidate"; then
+            printf '%s' "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+
 check_ports() {
     local project="$1"
     local ports_to_check=()
@@ -310,12 +322,19 @@ check_ports() {
         ports_to_check=(80 443 25)
     fi
 
-    local p
+    local p suggested retry_cmd
     for p in "${ports_to_check[@]}"; do
         if is_port_in_use "$p"; then
             if is_port_owned_by_project "$p" "$project"; then
                 log "Port ${p} is currently held by existing Lunvex Mail Docker project '${project}' (idempotent update)."
             else
+                if [[ "$MODE" == "demo" || "$TLS_MODE" == "external_proxy" ]]; then
+                    suggested="$(find_next_free_port "$p" || true)"
+                    if [[ -n "$suggested" ]]; then
+                        retry_cmd="bash install.sh $( [[ "$MODE" == "demo" ]] && echo "--demo " || echo "--external-proxy " )--port ${suggested}"
+                        die "TCP port ${p} is already bound by another process on this host. Suggested free port: ${suggested}. Re-run with: ${retry_cmd}"
+                    fi
+                fi
                 die "TCP port ${p} is already bound by another process on this host. Free port ${p} (or use --port / --external-proxy) before installing."
             fi
         fi
@@ -419,6 +438,13 @@ collect_inputs() {
         PRIMARY_DOMAIN="${PRIMARY_DOMAIN:-demo.lunvex.local}"
         MAIL_HOST="${MAIL_HOST:-mail.demo.lunvex.local}"
         OWNER_USER="${OWNER_USER:-owner}"
+        if [[ "$PORT_EXPLICIT" -eq 0 && -f "${STACK_DIR}/.env" && -f "${STACK_DIR}/.lunvex-docker-install" ]]; then
+            local existing_port
+            existing_port="$(grep -E '^LUNVEX_DEMO_PORT=' "${STACK_DIR}/.env" | tail -n 1 | cut -d= -f2- | tr -d '"\r\n' || true)"
+            if [[ "$existing_port" =~ ^[0-9]+$ ]] && (( existing_port >= 1 && existing_port <= 65535 )); then
+                DEMO_PORT="$existing_port"
+            fi
+        fi
         APP_URL="http://127.0.0.1:${DEMO_PORT}"
         return 0
     fi
@@ -524,6 +550,11 @@ else
 fi
 
 check_native_install_conflict
+if [[ -d "$STACK_DIR" && ! -f "${STACK_DIR}/.lunvex-docker-install" ]]; then
+    if find "$STACK_DIR" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null | grep -q .; then
+        die "Target directory '${STACK_DIR}' is non-empty and not a Lunvex Mail stack. Refusing to overwrite."
+    fi
+fi
 collect_inputs
 check_disk_space
 check_ports "$PROJECT_NAME"
@@ -566,14 +597,22 @@ generate_secret_if_missing "${STACK_DIR}/secrets/db_postfix_password" 32 alnum
 generate_secret_if_missing "${STACK_DIR}/secrets/db_root_password" 32 alnum
 
 INITIAL_OWNER_PASSWORD=""
-if [[ ! -s "${STACK_DIR}/secrets/initial_owner_password" ]]; then
-    generate_secret_if_missing "${STACK_DIR}/secrets/initial_owner_password" 20 alnum
-    INITIAL_OWNER_PASSWORD="$(tr -d '\r\n' < "${STACK_DIR}/secrets/initial_owner_password")"
-fi
 if [[ "$MODE" == "demo" ]]; then
-    cp "${STACK_DIR}/secrets/initial_owner_password" "${STACK_DIR}/secrets/demo_owner_password"
-    chmod 0600 "${STACK_DIR}/secrets/demo_owner_password"
-    rm -f "${STACK_DIR}/secrets/initial_owner_password"
+    if [[ -s "${STACK_DIR}/secrets/demo_owner_password" ]]; then
+        chmod 0600 "${STACK_DIR}/secrets/demo_owner_password"
+    else
+        if [[ ! -s "${STACK_DIR}/secrets/initial_owner_password" ]]; then
+            generate_secret_if_missing "${STACK_DIR}/secrets/initial_owner_password" 20 alnum
+        fi
+        cp "${STACK_DIR}/secrets/initial_owner_password" "${STACK_DIR}/secrets/demo_owner_password"
+        chmod 0600 "${STACK_DIR}/secrets/demo_owner_password"
+        rm -f "${STACK_DIR}/secrets/initial_owner_password"
+    fi
+else
+    if [[ ! -s "${STACK_DIR}/secrets/initial_owner_password" ]]; then
+        generate_secret_if_missing "${STACK_DIR}/secrets/initial_owner_password" 20 alnum
+        INITIAL_OWNER_PASSWORD="$(tr -d '\r\n' < "${STACK_DIR}/secrets/initial_owner_password")"
+    fi
 fi
 
 OVERRIDES=""
@@ -694,7 +733,15 @@ print(" ".join(bad))
 done
 
 if [[ "$MODE" == "demo" ]]; then
-    curl -fsS "http://127.0.0.1:${DEMO_PORT}/api/session" >/dev/null || die "Local web UI did not respond cleanly on http://127.0.0.1:${DEMO_PORT}"
+    local_ok=0
+    for _ in $(seq 1 15); do
+        if curl -fsS "http://127.0.0.1:${DEMO_PORT}/api/session" 2>/dev/null | grep -q '"authenticated":false'; then
+            local_ok=1
+            break
+        fi
+        sleep 2
+    done
+    [[ "$local_ok" -eq 1 ]] || die "Local web UI did not respond with healthy session JSON on http://127.0.0.1:${DEMO_PORT}"
     DEMO_PW="$(tr -d '\r\n' < "${STACK_DIR}/secrets/demo_owner_password")"
     cat <<EOF
 

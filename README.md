@@ -14,20 +14,20 @@ Lunvex Mail is an owner-managed, **receive-only** mail portal for creating dispo
 
 ## Quick Start
 
-### Option A — Instant Local Demo (Linux & Windows WSL2, `amd64`)
+### Option A — Instant Local Demo (`http://127.0.0.1:18088`)
 
-Try Lunvex Mail in seconds on `http://127.0.0.1:8080` with zero domain, DNS, SMTP port `25`, or TLS setup (pre-seeded with synthetic OTP messages):
+Zero domain, DNS, SMTP port `25`, or TLS setup (pre-seeded with synthetic OTP messages):
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/taminum/lunvex-mail/v1.4.2/install.sh | bash -s -- --demo
-```
+- **Windows 10/11 `x64` (PowerShell + Docker Desktop in Linux containers mode):**
+  ```powershell
+  irm https://raw.githubusercontent.com/taminum/lunvex-mail/v1.4.2/install.ps1 | iex
+  ```
+- **Linux / Ubuntu WSL2 (`amd64`):**
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/taminum/lunvex-mail/v1.4.2/install.sh | bash -s -- --demo
+  ```
 
-At completion, the installer prints the local URL (`http://127.0.0.1:8080`) and generated login credentials. Manage or clean up anytime:
-
-```bash
-lunvex-mail status
-lunvex-mail uninstall --purge
-```
+At completion, the installer prints `http://127.0.0.1:18088` and generated login credentials. Manage or remove anytime with `lunvex-mail status` and `lunvex-mail uninstall -Purge` (Windows) / `lunvex-mail uninstall --purge` (Linux).
 
 ### Option B — Production VPS Setup (`Ubuntu 24.04 / 26.04 LTS`, `amd64`)
 
@@ -37,17 +37,7 @@ One-command installation using prebuilt GHCR containers (`Nginx + PHP-FPM + Post
 curl -fsSL https://raw.githubusercontent.com/taminum/lunvex-mail/v1.4.2/install.sh | sudo bash
 ```
 
-Prefer inspecting before running as `root`? Download and verify first:
-
-```bash
-curl -fsSLO https://raw.githubusercontent.com/taminum/lunvex-mail/v1.4.2/install.sh
-less install.sh
-sudo bash install.sh
-```
-
-The installer checks prerequisites, installs official Docker Engine (if needed, after confirmation), generates isolated secrets, displays the exact DNS records (`A`, `MX`) and firewall ports (`25`, `80`, `443`), boots MariaDB with isolated migration privileges, activates fail-closed TLS issuance, and prints your initial admin login. Behind an existing reverse proxy, pass `--external-proxy`.
-
-See **[docs/docker-operations.md](docs/docker-operations.md)** for `lunvex-mail` CLI operations (`status`, `doctor`, `backup`, `update`, `rollback`, `tls`), encrypted Google Drive backups, firewall notes, and digest pinning.
+Prefer inspecting before running? Download `install.sh` (Linux) or `install.ps1` (Windows) first — see **[docs/docker-operations.md](docs/docker-operations.md)** for full flags, Windows CLI syntax, encrypted Google Drive backups, UFW firewall notes, digest pinning, and troubleshooting.
 
 ### Option C — Manual Native Linux Installation
 
@@ -103,7 +93,7 @@ node scripts/build.mjs
 
 ## Requirements
 
-- **Recommended (Docker):** Docker Engine + Docker Compose v2 on `Ubuntu 24.04 / 26.04 LTS` (`linux/amd64`), or Linux / Windows WSL2 (`amd64`) for `--demo`
+- **Recommended (Docker):** Docker Engine + Docker Compose v2 on `Ubuntu 24.04 / 26.04 LTS` (`linux/amd64`), or **Windows 10/11 x64 + Docker Desktop** (Linux containers) for local `--demo`
 - **Native Alternative:** Linux (`Ubuntu 24.04 / 26.04 LTS`), **PHP 8.3+** (`pdo_mysql`, `mbstring`, `fileinfo`, `xml`, `intl`, `json`; verified on PHP 8.3 & 8.5), **MariaDB 10.11+ / 11.x**, **Nginx + PHP-FPM**, **Postfix** (`postfix-mysql`), **Composer 2**
 - *Optional:* **Node.js 20+** (only for building Companion), **rclone** (encrypted remote backups), **Rspamd**
 

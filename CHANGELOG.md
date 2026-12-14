@@ -9,6 +9,19 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 - Project is in **Maintenance & Real-world Usage** mode (security patches, bug fixes, and operational refinements only).
 
+## [1.4.2-rc.5] - 2026-12-14
+
+### Added & Changed (`Windows Docker Desktop Native UX & Safety`)
+- **Native Windows Installer & CLI Wrapper ([install.ps1](install.ps1), [deploy/bin/lunvex-mail.ps1](deploy/bin/lunvex-mail.ps1), [deploy/bin/lunvex-mail.cmd](deploy/bin/lunvex-mail.cmd)):**
+  - Added single-command PowerShell installer (`Windows 10/11 x64`, PowerShell 5.1 & 7+) targeting the host's existing **Docker Desktop** Linux containers context (`desktop-linux`, pinned per call via `--context`, never changing global context or calling `wsl.exe` / launching an extra Ubuntu Engine).
+  - Supports SHA-256 verification of downloaded release assets (`lunvex-mail-v<ver>.tar.gz`, `compose.release-lock.yml`, `SHA256SUMS.txt`), paths with spaces and Cyrillic characters, strict NTFS ACLs on `./secrets`, host TCP port conflict detection with next-free-port recommendation, health + host HTTP `200` verification before printing `READY`, and auto-browser open (`-NoBrowser` to skip).
+  - Provided full Windows CLI parity (`status`, `logs`, `restart`, `doctor`, `backup`, `restore`, `owner`, `update`, `rollback`, `uninstall`) using native `docker.exe` against the stack's pinned context.
+- **Installation Safety, Demo Port `18088` & Upgrade Fixes ([install.sh](install.sh), [deploy/bin/lunvex-mail](deploy/bin/lunvex-mail), [deploy/docker/app/entrypoint.sh](deploy/docker/app/entrypoint.sh)):**
+  - Changed clean `--demo` default port on both Linux and Windows from `8080` to **`18088`** ([compose.demo.yml](deploy/docker/compose.demo.yml), [lunvex.env.template](deploy/docker/lunvex.env.template)) while preserving existing stack ports on re-runs.
+  - Redacted MariaDB `IDENTIFIED BY PASSWORD '...'` hashes from `SHOW GRANTS` migration output ([deploy/docker/app/entrypoint.sh](deploy/docker/app/entrypoint.sh)).
+  - Enforced explicit confirmation (`RESTORE` or `--yes`/`-Yes`) for destructive `restore --wipe`, verified pre-update full backup + MariaDB snapshot in `update`, stale digest lockfile refresh when switching tags via `update --tag`, and explicit schema-downgrade warning + `-RestoreDb` option in `rollback`.
+  - Updated [README.md](README.md), [README.ru.md](README.ru.md), [docs/docker-operations.md](docs/docker-operations.md) (including targeted Ubuntu WSL demo cleanup & VHDX compaction guide), and [docs/release-checklist.md](docs/release-checklist.md) (**Release Distribution Standard**).
+
 ## [1.4.2] - 2026-12-13
 
 ### Added (`One-Command Installation & Docker Distribution`)

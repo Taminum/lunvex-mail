@@ -8,7 +8,7 @@ services:
       TLS_MODE: disabled
       LUNVEX_DEMO_MODE: "true"
     ports: !override
-      - "127.0.0.1:${LUNVEX_DEMO_PORT:-8080}:80"
+      - "127.0.0.1:${LUNVEX_DEMO_PORT:-18088}:80"
 
   postfix:
     # Keep internal container port 25 reachable for healthcheck/queue-probe without exposing SMTP on the host.
