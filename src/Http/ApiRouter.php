@@ -949,6 +949,7 @@ final class ApiRouter
                 'warningItems' => $health['warningItems'],
                 'system' => [
                     'phpVersion' => PHP_VERSION,
+                    'runtimeMode' => $sysSummary['runtimeMode'] ?? 'native',
                     'phpFpmUnit' => $sysSummary['phpFpmUnit'],
                     'systemdAvailable' => $sysSummary['systemdAvailable'],
                     'postfixUnit' => $sysSummary['postfixUnit'],
@@ -961,6 +962,7 @@ final class ApiRouter
                     'collectedAtUtc' => $sysSummary['collectedAtUtc'],
                     'postfixQueue' => $sysSummary['postfixQueue'],
                     'services' => $sysSummary['services'],
+                    'tls' => $sysSummary['tls'] ?? null,
                     'lastReceivedAtUtc' => $m['last_received_at'] !== null ? str_replace(' ', 'T', explode('.', (string) $m['last_received_at'])[0]) . 'Z' : null,
                     'lastBackup' => $lastBackup,
                     'lastCleanup' => $lastCleanup,

@@ -1,13 +1,29 @@
-# Lunvex Mail `v1.4.1` — Production Upgrade & Rollback Guide
+# Lunvex Mail `v1.4.2` — Upgrade & Rollback Guide
 
-This guide covers upgrading an existing Lunvex Mail deployment (`v1.4.0` / `v1.4.0-rc.*` -> `v1.4.1`, or `v1.3.0` -> `v1.4.1`) cleanly with zero dropped mail and verified rollback.
+This guide covers upgrading both **Docker Compose deployments** (recommended default) and **native Ubuntu deployments** (`v1.4.0` / `v1.4.1` -> `v1.4.2`, or `v1.3.0` -> `v1.4.2`) cleanly with zero dropped mail and verified rollback.
 
-> **Schema, Nginx & Extension Summary (`v1.4.1`):**
-> - **Migration `007_v140_browser_integration.sql`:** Already applied on all `v1.4.0*` deployments (`appliedMigrations: []`). Only upgrades coming from `v1.3.0` need temporary DDL privileges to create the 5 additive `api_*` tables.
-> - **Database Privileges (`v1.4.0*` -> `v1.4.1`):** Zero DDL changes; keep `lunvex_app` strictly CRUD-only (`SELECT, INSERT, UPDATE, DELETE`) without granting DDL permissions.
-> - **Ingest & Postfix Roles Unchanged:** `lunvex_ingest` and `lunvex_postfix` require no new grants and no Postfix configuration changes.
+## Docker Compose Upgrade (`v1.4.2+`)
+
+1. Run an automated snapshot + pull + isolated `lunvex_migrator` migration + restart + health verification:
+   ```bash
+   lunvex-mail update --tag 1.4.2
+   ```
+   (Saves `.rollback-state`, creates a pre-update MariaDB snapshot in `<stack_dir>/pre-update-dumps/`, runs `migrate` under temporary DDL privileges with `EXIT` trap lock/revoke, restarts containers, and executes `lunvex-mail doctor`.)
+2. To revert image tags/lockfiles if needed (note schema caveats if future migrations change tables):
+   ```bash
+   lunvex-mail rollback
+   ```
+
+---
+
+## Native Linux Upgrade (`v1.4.1` -> `v1.4.2`)
+
+> **Schema, Nginx & Extension Summary (`v1.4.2`):**
+> - **Migration `007_v140_browser_integration.sql`:** Already applied on all `v1.4.0` / `v1.4.1` deployments (`appliedMigrations: []`). Only upgrades coming from `v1.3.0` need temporary DDL privileges to create the 5 additive `api_*` tables.
+> - **Database Privileges (`v1.4.1` -> `v1.4.2`):** Zero DDL changes; keep `lunvex_app` strictly CRUD-only (`SELECT, INSERT, UPDATE, DELETE`) without granting DDL permissions.
+> - **Ingest & Postfix Roles Unchanged:** `lunvex_ingest` and `lunvex_postfix` require no new grants and no native Postfix configuration changes (`bin/lmtp-ingest.php` is used by the Docker stack while native installs keep `bin/ingest.php` pipe).
 > - **Nginx `/downloads/extensions/` Location:** Verify the read-only `location ^~ /downloads/extensions/` block from [deploy/nginx/lunvex-mail.conf.template](deploy/nginx/lunvex-mail.conf.template) is present (`autoindex off`, `application/x-xpinstall xpi`, `application/zip zip`, `application/json json`, `X-Content-Type-Options "nosniff" always`, `Cache-Control "no-cache"`, `try_files $uri =404`, and zero `Content-Disposition: attachment` on `.xpi`).
-> - **Public Archive vs. Self-Built Companion Artifacts:** The public `lunvex-mail-v1.4.1.tar.gz` release archive ships clean server + extension source code without prebuilt `.xpi`/`.zip` binaries. After unpacking `v1.4.1`, copy your existing/newly built `public/downloads/extensions/*` artifacts (`.xpi`, `.zip`, `catalog.json`, `updates.json`) into the new release's `public/downloads/extensions/` directory (or apply your private extension build overlay) if you distribute Companion from your server.
+> - **Public Archive vs. Self-Built Companion Artifacts:** The public `lunvex-mail-v1.4.2.tar.gz` release archive ships clean server + extension source code without prebuilt `.xpi`/`.zip` binaries. After unpacking `v1.4.2`, copy your existing/newly built `public/downloads/extensions/*` artifacts (`.xpi`, `.zip`, `catalog.json`, `updates.json`) into the new release's `public/downloads/extensions/` directory if you distribute Companion from your server.
 
 ---
 
@@ -113,7 +129,7 @@ sudo systemctl start lunvex-queue-probe.service lunvex-collector.service
 
 # Smoke-check your instance (replace mail.example.com with your APP_URL host)
 curl -fsSI https://mail.example.com/
-curl -fsSS https://mail.example.com/sw.js | grep -F 'lunvex-shell-v1.4.1'
+curl -fsSS https://mail.example.com/sw.js | grep -F 'lunvex-shell-v1.4.2'
 curl -o /dev/null -s -w "%{http_code}\n" https://mail.example.com/downloads/extensions/        # expect 404
 curl -o /dev/null -s -w "%{http_code}\n" https://mail.example.com/downloads/extensions/test.php  # expect 404
 ```

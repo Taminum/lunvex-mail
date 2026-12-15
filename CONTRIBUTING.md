@@ -59,10 +59,12 @@ Before proposing features or large refactors, keep these architectural boundarie
    node scripts/build.mjs
    ```
 
-5. **Full containerized E2E host:**
+5. **Docker distribution smoke & installer checks:**
    ```bash
+   ./install.sh --dry-run --non-interactive --web-host mail.example.test --domain example.test --mail-host mx.example.test
    docker compose -f docker/compose.test.yml up -d --build
    ```
+   See [docs/release-checklist.md](docs/release-checklist.md) for the permanent **Release Distribution Standard** governing every tagged release.
 
 ## Pull Request Checklist
 

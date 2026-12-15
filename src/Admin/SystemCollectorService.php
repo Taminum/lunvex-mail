@@ -20,6 +20,8 @@ final class SystemCollectorService
     private ?\Closure $commandRunner;
     /** @var null|(\Closure(): ?bool) */
     private ?\Closure $smtpProbe;
+    /** @var null|(\Closure(string): ?bool) */
+    private ?\Closure $httpProbe;
     /** @var null|(\Closure(): int) */
     private ?\Closure $clock;
 
@@ -27,6 +29,7 @@ final class SystemCollectorService
      * @param null|callable(list<string>): array{exitCode: int, stdout: string, stderr: string} $commandRunner
      * @param null|callable(): ?bool $smtpProbe
      * @param null|callable(): int $clock
+     * @param null|callable(string): ?bool $httpProbe
      */
     public function __construct(
         private readonly PDO $pdo,
@@ -37,10 +40,12 @@ final class SystemCollectorService
         private readonly ?string $runtimeMajorMinor = null,
         ?callable $smtpProbe = null,
         ?callable $clock = null,
+        ?callable $httpProbe = null,
     ) {
         $this->commandRunner = $commandRunner !== null ? \Closure::fromCallable($commandRunner) : null;
         $this->smtpProbe = $smtpProbe !== null ? \Closure::fromCallable($smtpProbe) : null;
         $this->clock = $clock !== null ? \Closure::fromCallable($clock) : null;
+        $this->httpProbe = $httpProbe !== null ? \Closure::fromCallable($httpProbe) : null;
     }
 
     public function resolvePhpFpmUnit(): string
@@ -81,12 +86,18 @@ final class SystemCollectorService
     {
         $postfixLimit = $this->readPostfixMessageSizeLimit();
         $queue = $this->readPostfixQueueSummary();
-        $serviceProbe = $this->probeServiceDetails();
+        $serviceProbe = $this->config->runtimeMode === 'docker'
+            ? $this->probeDockerServiceDetails($queue)
+            : $this->probeServiceDetails();
+        $tlsProbe = $this->probeTlsState();
         $gitCommit = $this->readGitCommitShort();
-        $phpFpmUnit = $this->resolvePhpFpmUnit();
+        $phpFpmUnit = $this->config->runtimeMode === 'docker'
+            ? ('php ' . PHP_MAJOR_VERSION . '.' . PHP_MINOR_VERSION . ' container')
+            : $this->resolvePhpFpmUnit();
 
         $payload = [
             'version' => AppVersion::VERSION,
+            'runtimeMode' => $this->config->runtimeMode,
             'gitCommit' => $gitCommit,
             'phpVersion' => PHP_VERSION,
             'phpFpmUnit' => $phpFpmUnit,
@@ -98,6 +109,7 @@ final class SystemCollectorService
             'postfixMessageSizeLimitBytes' => $postfixLimit,
             'postfixQueue' => $queue,
             'services' => $serviceProbe['services'],
+            'tls' => $tlsProbe,
             'collectedAtUtc' => gmdate('Y-m-d\TH:i:s\Z', $this->nowUnix()),
         ];
 
@@ -141,8 +153,9 @@ final class SystemCollectorService
         $collectorAgeSeconds = ($collectorAvailable && $collectedTs !== false) ? max(0, $now - $collectedTs) : null;
         $collectorStale = $collectorAvailable && ($collectorTsInvalid = ($collectedTs === false) || ($collectorAgeSeconds ?? 0) > $this->config->telemetryStaleSeconds);
         unset($collectorTsInvalid);
+        $runtimeMode = (string) ($host['runtimeMode'] ?? $this->config->runtimeMode);
         $systemdAvailable = $collectorAvailable
-            ? (array_key_exists('systemdAvailable', $host) ? (bool) $host['systemdAvailable'] : true)
+            ? (array_key_exists('systemdAvailable', $host) ? (bool) $host['systemdAvailable'] : ($runtimeMode !== 'docker'))
             : false;
 
         $dbSizeBytes = $this->queryDatabaseSizeBytes();
@@ -176,13 +189,26 @@ final class SystemCollectorService
             'error' => null,
         ]);
 
+        $dockerHasUnknown = $runtimeMode === 'docker' && in_array('unknown', array_values(array_intersect_key(
+            is_array($services) ? $services : [],
+            array_flip(['mariadb', 'nginx', 'phpFpm', 'postfix', 'cleanupTimer', 'backupWorkerTimer', 'queueProbeTimer'])
+        )), true);
+        $telemetryStatus = !$collectorAvailable
+            ? 'unavailable'
+            : ($collectorStale
+                ? 'stale'
+                : ($runtimeMode === 'docker'
+                    ? ($dockerHasUnknown ? 'partial' : 'healthy')
+                    : ($systemdAvailable ? 'healthy' : 'partial')));
+
         return [
             'version' => AppVersion::VERSION,
+            'runtimeMode' => $runtimeMode,
             'gitCommit' => $host['gitCommit'] ?? $this->readGitCommitShort(),
             'phpVersion' => PHP_VERSION,
-            'phpFpmUnit' => $host['phpFpmUnit'] ?? $this->resolvePhpFpmUnit(),
+            'phpFpmUnit' => $host['phpFpmUnit'] ?? ($runtimeMode === 'docker' ? ('php ' . PHP_MAJOR_VERSION . '.' . PHP_MINOR_VERSION . ' container') : $this->resolvePhpFpmUnit()),
             'systemdAvailable' => $systemdAvailable,
-            'postfixUnit' => $host['postfixUnit'] ?? 'postfix@-.service',
+            'postfixUnit' => $host['postfixUnit'] ?? ($runtimeMode === 'docker' ? 'postfix (container)' : 'postfix@-.service'),
             'postfixSubState' => $host['postfixSubState'] ?? null,
             'smtpPort25Listening' => $host['smtpPort25Listening'] ?? null,
             'dbVersion' => $dbVersion,
@@ -190,11 +216,12 @@ final class SystemCollectorService
             'collectorAvailable' => $collectorAvailable,
             'collectorStale' => $collectorStale,
             'collectorAgeSeconds' => $collectorAgeSeconds,
-            'telemetryStatus' => !$collectorAvailable ? 'unavailable' : ($collectorStale ? 'stale' : ($systemdAvailable ? 'healthy' : 'partial')),
+            'telemetryStatus' => $telemetryStatus,
             'collectedAtUtc' => $collectedAtUtc,
             'postfixMessageSizeLimitBytes' => $host['postfixMessageSizeLimitBytes'] ?? $this->config->postfixMessageSizeLimitBytes,
             'postfixQueue' => $queue,
             'services' => $services,
+            'tls' => $host['tls'] ?? $this->probeTlsState(),
             'paths' => [
                 'storagePath' => $this->config->storagePath,
                 'backupsPath' => $this->config->backupsPath,
@@ -264,6 +291,7 @@ final class SystemCollectorService
             }
         }
 
+        $isDocker = (($sysSummary['runtimeMode'] ?? 'native') === 'docker');
         $collectorAvailable = !empty($sysSummary['collectorAvailable']);
         $collectorStale = !empty($sysSummary['collectorStale']);
         $systemdAvailable = array_key_exists('systemdAvailable', $sysSummary)
@@ -273,8 +301,8 @@ final class SystemCollectorService
         if (!$collectorAvailable) {
             $addWarning('TELEMETRY_UNAVAILABLE', 'warning', 'Host telemetry snapshot unavailable; run lunvex-collector.timer to verify live services.', [], true);
         } elseif ($collectorStale) {
-            $addWarning('TELEMETRY_STALE', 'warning', 'Host telemetry snapshot is stale (lunvex-collector.timer may be stopped or delayed).', [], true);
-        } elseif (!$systemdAvailable) {
+            $addWarning('TELEMETRY_STALE', 'warning', 'Host telemetry snapshot is stale (scheduler or collector may be stopped or delayed).', [], true);
+        } elseif (!$isDocker && !$systemdAvailable) {
             $addWarning('SYSTEMD_UNAVAILABLE', 'warning', 'Systemd service telemetry is unavailable in this environment (non-systemd container or restricted host); live DB and SMTP checks remain active.', [], true);
         }
 
@@ -296,11 +324,11 @@ final class SystemCollectorService
             $svcLabel = $serviceLabels[$svcKey] ?? $svcKey;
             if (in_array($st, ['inactive', 'failed', 'unavailable', 'deactivating', 'degraded'], true)) {
                 $addWarning('SERVICE_DOWN', 'critical', sprintf('Core service %s is %s.', $svcLabel, $st), ['service' => $svcKey, 'status' => $st]);
-            } elseif ($st === 'unknown' && $collectorAvailable && $systemdAvailable) {
+            } elseif ($st === 'unknown' && $collectorAvailable && ($systemdAvailable || $isDocker)) {
                 $addWarning('SERVICE_UNKNOWN', 'warning', sprintf('Telemetry for core service %s is unavailable.', $svcLabel), ['service' => $svcKey, 'status' => $st], true);
             }
         }
-        if (($sysSummary['smtpPort25Listening'] ?? null) === false && ($services['postfix'] ?? '') !== 'degraded') {
+        if (($sysSummary['smtpPort25Listening'] ?? null) === false && ($services['postfix'] ?? '') !== 'degraded' && !in_array((string) ($services['postfix'] ?? ''), ['unavailable', 'inactive', 'failed'], true)) {
             $addWarning('SMTP_DOWN', 'critical', 'Local SMTP :25 listener is unreachable.', ['port' => 25]);
         }
         foreach ($timerMandatory as $timerKey) {
@@ -308,8 +336,26 @@ final class SystemCollectorService
             $timerLabel = $serviceLabels[$timerKey] ?? $timerKey;
             if (in_array($st, ['inactive', 'failed', 'unavailable', 'deactivating', 'degraded'], true)) {
                 $addWarning('TIMER_INACTIVE', 'warning', sprintf('Scheduled timer %s is %s.', $timerLabel, $st), ['service' => $timerKey, 'status' => $st]);
-            } elseif ($st === 'unknown' && $collectorAvailable && $systemdAvailable) {
+            } elseif ($isDocker && $st === 'stale') {
+                $addWarning('TIMER_STALE', 'warning', sprintf('Container job %s heartbeat is stale.', $timerLabel), ['service' => $timerKey, 'status' => $st], true);
+            } elseif ($isDocker && $st === 'pending' && $timerKey !== 'queueProbeTimer') {
+                $addWarning('TIMER_PENDING', 'warning', sprintf('Container job %s is pending initial heartbeat.', $timerLabel), ['service' => $timerKey, 'status' => $st], true);
+            } elseif ($st === 'unknown' && $collectorAvailable && ($systemdAvailable || $isDocker)) {
                 $addWarning('TIMER_UNKNOWN', 'warning', sprintf('Telemetry for scheduled timer %s is unavailable.', $timerLabel), ['service' => $timerKey, 'status' => $st], true);
+            }
+        }
+
+        $tls = is_array($sysSummary['tls'] ?? null) ? $sysSummary['tls'] : null;
+        if ($tls !== null && ($tls['mode'] ?? '') === 'certbot') {
+            $tlsStatus = (string) ($tls['status'] ?? 'unknown');
+            if ($tlsStatus === 'expired') {
+                $addWarning('TLS_CERT_EXPIRED', 'critical', 'TLS certificate has expired.', $tls);
+            } elseif ($tlsStatus === 'error') {
+                $addWarning('TLS_CERT_ERROR', 'critical', (string) ($tls['error'] ?? 'TLS certificate validation error.'), $tls);
+            } elseif ($tlsStatus === 'missing') {
+                $addWarning('TLS_CERT_MISSING', 'warning', 'TLS certificate has not been issued yet; HTTPS web access remains gated.', $tls);
+            } elseif ($tlsStatus === 'expiring') {
+                $addWarning('TLS_CERT_EXPIRING', 'warning', sprintf('TLS certificate expires in %d days.', (int) ($tls['daysRemaining'] ?? 0)), $tls);
             }
         }
 
@@ -596,6 +642,162 @@ final class SystemCollectorService
         return $fallbackCandidate ?? ['status' => 'unknown', 'unit' => 'postfix@-.service', 'subState' => null];
     }
 
+    /**
+     * Collects live container health without systemd or Docker socket access.
+     *
+     * @param array<string, mixed> $queue
+     * @return array{services: array<string, string>, postfixUnit: string, postfixSubState: ?string, smtpPort25Listening: ?bool, systemdAvailable: bool}
+     */
+    private function probeDockerServiceDetails(array $queue): array
+    {
+        $smtpListening = $this->probeLocalSmtpPort25IfAvailable();
+        $nginxOk = $this->probeHttpEndpoint($this->config->webProbeUrl);
+        $fpmOk = $this->probeHttpEndpoint($this->config->fpmProbeUrl);
+
+        $qStatus = (string) ($queue['status'] ?? 'unknown');
+        $queueTimerStatus = match ($qStatus) {
+            'empty', 'queued' => 'active',
+            'pending' => 'pending',
+            'stale' => 'stale',
+            'error' => 'degraded',
+            default => 'unknown',
+        };
+
+        $states = [
+            'mariadb' => $this->readDbVersion() !== null ? 'active' : 'unavailable',
+            'nginx' => $nginxOk === true ? 'active' : ($nginxOk === false ? 'unavailable' : 'unknown'),
+            'phpFpm' => $fpmOk === true ? 'active' : ($fpmOk === false ? 'unavailable' : 'unknown'),
+            'postfix' => $smtpListening === true ? 'active' : ($smtpListening === false ? 'unavailable' : 'unknown'),
+            'cleanupTimer' => $this->probeHeartbeatStatus($this->config->schedulerHeartbeatPath),
+            'backupWorkerTimer' => $this->probeHeartbeatStatus($this->config->workerHeartbeatPath),
+            'queueProbeTimer' => $queueTimerStatus,
+            'rspamd' => $this->rspamd !== null ? $this->rspamd->probeHealth()['status'] : 'not_configured',
+        ];
+
+        return [
+            'services' => $states,
+            'postfixUnit' => 'postfix (container)',
+            'postfixSubState' => $smtpListening === true ? 'smtp:25' : ($smtpListening === false ? 'unreachable' : null),
+            'smtpPort25Listening' => $smtpListening,
+            'systemdAvailable' => false,
+        ];
+    }
+
+    private function probeHeartbeatStatus(string $path): string
+    {
+        if (trim($path) === '' || !is_file($path)) {
+            return 'pending';
+        }
+        if (!is_readable($path)) {
+            return 'unavailable';
+        }
+        $raw = @file_get_contents($path);
+        $decoded = is_string($raw) ? json_decode($raw, true) : null;
+        if (!is_array($decoded)) {
+            return 'degraded';
+        }
+        $tsStr = is_string($decoded['collectedAtUtc'] ?? null) ? (string) $decoded['collectedAtUtc'] : null;
+        $ts = $tsStr !== null ? strtotime($tsStr) : false;
+        if ($ts === false) {
+            return 'degraded';
+        }
+        if (($this->nowUnix() - $ts) > $this->config->telemetryStaleSeconds) {
+            return 'stale';
+        }
+        return 'active';
+    }
+
+    private function probeHttpEndpoint(?string $url): ?bool
+    {
+        if ($url === null || trim($url) === '') {
+            return null;
+        }
+        if ($this->httpProbe !== null) {
+            $res = ($this->httpProbe)($url);
+            return is_bool($res) ? $res : null;
+        }
+        $parts = parse_url(trim($url));
+        if (!is_array($parts) || !isset($parts['host'])) {
+            return false;
+        }
+        $scheme = strtolower((string) ($parts['scheme'] ?? 'http'));
+        if ($scheme !== 'http' && $scheme !== 'https') {
+            return false;
+        }
+        $host = (string) $parts['host'];
+        $port = isset($parts['port']) ? (int) $parts['port'] : ($scheme === 'https' ? 443 : 80);
+        $path = (string) ($parts['path'] ?? '/');
+        if ($path === '') {
+            $path = '/';
+        }
+        if (isset($parts['query']) && $parts['query'] !== '') {
+            $path .= '?' . $parts['query'];
+        }
+        $transport = ($scheme === 'https' ? 'ssl://' : 'tcp://') . $host . ':' . $port;
+        $ctx = stream_context_create([
+            'ssl' => [
+                'verify_peer' => false,
+                'verify_peer_name' => false,
+            ],
+        ]);
+        $fp = @stream_socket_client($transport, $errno, $errstr, 2.0, STREAM_CLIENT_CONNECT, $ctx);
+        if (!is_resource($fp)) {
+            return false;
+        }
+        stream_set_timeout($fp, 2);
+        $hostHeader = isset($parts['port']) ? ($host . ':' . $port) : $host;
+        @fwrite($fp, "GET {$path} HTTP/1.0\r\nHost: {$hostHeader}\r\nConnection: close\r\n\r\n");
+        $statusLine = (string) @fgets($fp, 256);
+        @fclose($fp);
+        return preg_match('/^HTTP\/\S+\s+2\d\d\b/', $statusLine) === 1;
+    }
+
+    /**
+     * @return array{mode: string, status: string, expiresAtUtc: ?string, daysRemaining: ?int, error: ?string}
+     */
+    private function probeTlsState(): array
+    {
+        $mode = $this->config->tlsMode;
+        if ($mode === 'disabled' || $mode === 'external_proxy') {
+            return ['mode' => $mode, 'status' => $mode, 'expiresAtUtc' => null, 'daysRemaining' => null, 'error' => null];
+        }
+
+        $certPaths = array_values(array_filter([$this->config->tlsCertPath, $this->config->tlsMailCertPath], static fn (?string $p): bool => $p !== null && trim($p) !== ''));
+        if ($mode !== 'certbot' && $certPaths === []) {
+            return ['mode' => $mode, 'status' => 'not_configured', 'expiresAtUtc' => null, 'daysRemaining' => null, 'error' => null];
+        }
+        if ($certPaths === []) {
+            return ['mode' => $mode, 'status' => 'missing', 'expiresAtUtc' => null, 'daysRemaining' => null, 'error' => 'TLS_CERT_PATH is not configured.'];
+        }
+
+        $earliestExpiry = null;
+        foreach ($certPaths as $path) {
+            if (!is_file($path) || !is_readable($path)) {
+                return ['mode' => $mode, 'status' => 'missing', 'expiresAtUtc' => null, 'daysRemaining' => null, 'error' => sprintf('TLS certificate file "%s" not found.', basename($path))];
+            }
+            $pem = @file_get_contents($path);
+            $parsed = is_string($pem) ? @openssl_x509_parse($pem) : false;
+            if (!is_array($parsed) || !isset($parsed['validTo_time_t']) || !is_numeric($parsed['validTo_time_t'])) {
+                return ['mode' => $mode, 'status' => 'error', 'expiresAtUtc' => null, 'daysRemaining' => null, 'error' => sprintf('Failed to parse X.509 certificate "%s".', basename($path))];
+            }
+            $validTo = (int) $parsed['validTo_time_t'];
+            if ($earliestExpiry === null || $validTo < $earliestExpiry) {
+                $earliestExpiry = $validTo;
+            }
+        }
+
+        $now = $this->nowUnix();
+        $daysRemaining = (int) floor(($earliestExpiry - $now) / 86400);
+        $expiresAtUtc = gmdate('Y-m-d\TH:i:s\Z', $earliestExpiry);
+        if ($earliestExpiry <= $now) {
+            return ['mode' => $mode, 'status' => 'expired', 'expiresAtUtc' => $expiresAtUtc, 'daysRemaining' => $daysRemaining, 'error' => 'TLS certificate is expired.'];
+        }
+        if ($daysRemaining <= 14) {
+            return ['mode' => $mode, 'status' => 'expiring', 'expiresAtUtc' => $expiresAtUtc, 'daysRemaining' => $daysRemaining, 'error' => null];
+        }
+        return ['mode' => $mode, 'status' => 'valid', 'expiresAtUtc' => $expiresAtUtc, 'daysRemaining' => $daysRemaining, 'error' => null];
+    }
+
     private function probeLocalSmtpPort25IfAvailable(): ?bool
     {
         if ($this->smtpProbe !== null) {
@@ -608,7 +810,8 @@ final class SystemCollectorService
         }
         $errno = 0;
         $errstr = '';
-        $sock = @stream_socket_client('tcp://127.0.0.1:25', $errno, $errstr, 1.0);
+        $target = sprintf('tcp://%s:%d', $this->config->smtpProbeHost, $this->config->smtpProbePort);
+        $sock = @stream_socket_client($target, $errno, $errstr, 1.5);
         if (!is_resource($sock)) {
             return false;
         }

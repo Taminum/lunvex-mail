@@ -69,31 +69,40 @@ stream_set_blocking($pipes[1], false);
 stream_set_blocking($pipes[2], false);
 $stdout = '';
 $stderr = '';
+$reapedExitCode = null;
+$timedOut = false;
 $deadline = microtime(true) + 5.0;
 while (microtime(true) < $deadline) {
     $status = proc_get_status($proc);
     $stdout .= (string) stream_get_contents($pipes[1]);
     $stderr .= (string) stream_get_contents($pipes[2]);
     if (!$status['running']) {
+        $reapedExitCode = (int) $status['exitcode'];
         break;
     }
     usleep(20_000);
 }
-$status = proc_get_status($proc);
-$timedOut = $status['running'];
-if ($timedOut) {
-    proc_terminate($proc);
+if ($reapedExitCode === null) {
+    $status = proc_get_status($proc);
+    $timedOut = $status['running'];
+    if ($timedOut) {
+        proc_terminate($proc);
+    } elseif ($status['exitcode'] !== -1) {
+        $reapedExitCode = (int) $status['exitcode'];
+    }
 }
 $stdout .= (string) stream_get_contents($pipes[1]);
 $stderr .= (string) stream_get_contents($pipes[2]);
 fclose($pipes[1]);
 fclose($pipes[2]);
-$exitCode = proc_close($proc);
+$closeCode = proc_close($proc);
+$exitCode = ($reapedExitCode !== null && $reapedExitCode !== -1) ? $reapedExitCode : $closeCode;
 
 if ($timedOut || $exitCode !== 0) {
     $rawErr = trim($stderr) !== '' ? trim($stderr) : ($timedOut ? 'postqueue timed out' : sprintf('postqueue exited with code %d', $exitCode));
     // Sanitize: keep only generic Postfix error line without ever leaking queue IDs or email-like strings
-    $safeErr = mb_substr(preg_replace('/[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+/', '[redacted]', $rawErr) ?? 'postqueue probe failed', 0, 220);
+    $sanitized = preg_replace('/[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+/', '[redacted]', $rawErr) ?? 'postqueue probe failed';
+    $safeErr = function_exists('mb_substr') ? mb_substr($sanitized, 0, 220) : substr($sanitized, 0, 220);
     $writeAtomically($outputPath, [
         'status' => 'error',
         'count' => null,

@@ -1,5 +1,7 @@
 # Deployment Guide (Linux / Ubuntu 24.04 LTS)
 
+> **Recommended Default (`v1.4.2+`):** Most operators should use the one-command Docker installation (`curl -fsSL https://raw.githubusercontent.com/taminum/lunvex-mail/v1.4.2/install.sh | sudo bash`) documented in [README.md](../README.md) and [docs/docker-operations.md](docker-operations.md). The steps below remain fully supported for native non-containerized Ubuntu installations.
+
 Lunvex Mail is designed to run cleanly alongside other websites on a standard Linux VPS using Nginx, PHP-FPM, MariaDB, and Postfix without requiring Docker, Redis, or Node.js in production.
 
 ## 1. System Packages & User Isolation

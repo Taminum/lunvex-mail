@@ -1,0 +1,628 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Lunvex Mail Docker operational CLI wrapper
+# Safe stack-scoped lifecycle management without global docker prunes or secret leaks.
+
+VERSION="1.4.2"
+STACK_DIR="${LUNVEX_STACK_DIR:-}"
+
+die() {
+    echo "[lunvex-mail] ERROR: $*" >&2
+    exit 1
+}
+
+info() {
+    echo "[lunvex-mail] $*"
+}
+
+resolve_stack_dir() {
+    if [[ -n "$STACK_DIR" ]]; then
+        return 0
+    fi
+    if [[ -f /etc/lunvex-mail/stack-path ]]; then
+        STACK_DIR="$(tr -d '\r\n' < /etc/lunvex-mail/stack-path)"
+    elif [[ -f "${XDG_CONFIG_HOME:-${HOME:-/root}/.config}/lunvex-mail/stack-path" ]]; then
+        STACK_DIR="$(tr -d '\r\n' < "${XDG_CONFIG_HOME:-${HOME:-/root}/.config}/lunvex-mail/stack-path")"
+    elif [[ -d /opt/lunvex-mail/stack ]]; then
+        STACK_DIR="/opt/lunvex-mail/stack"
+    elif [[ -d "${XDG_DATA_HOME:-${HOME:-/root}/.local/share}/lunvex-mail/stack" ]]; then
+        STACK_DIR="${XDG_DATA_HOME:-${HOME:-/root}/.local/share}/lunvex-mail/stack"
+    else
+        die "Could not locate Lunvex Mail stack directory. Pass --stack-dir <path> or set LUNVEX_STACK_DIR."
+    fi
+    [[ -d "$STACK_DIR" ]] || die "Stack directory does not exist: ${STACK_DIR}"
+    [[ -f "${STACK_DIR}/compose.yml" && -f "${STACK_DIR}/.env" ]] || die "Invalid stack directory (missing compose.yml or .env): ${STACK_DIR}"
+}
+
+read_env_var() {
+    local key="$1"
+    local default_val="${2:-}"
+    local line val
+    line="$(grep -E "^${key}=" "${STACK_DIR}/.env" | tail -n 1 || true)"
+    if [[ -z "$line" ]]; then
+        printf '%s' "$default_val"
+        return 0
+    fi
+    val="${line#*=}"
+    val="${val%$'\r'}"
+    if [[ "${val}" == \"*\" && "${val}" == *\" ]]; then
+        val="${val:1:${#val}-2}"
+    fi
+    printf '%s' "$val"
+}
+
+set_env_var() {
+    local key="$1"
+    local val="$2"
+    local tmp
+    tmp="$(mktemp "${STACK_DIR}/.env.tmp.XXXXXX")"
+    awk -v k="$key" -v v="$val" '
+        BEGIN { updated = 0 }
+        $0 ~ ("^" k "=") { print k "=" v; updated = 1; next }
+        { print }
+        END { if (!updated) print k "=" v }
+    ' "${STACK_DIR}/.env" > "$tmp"
+    chmod 0640 "$tmp" 2>/dev/null || true
+    mv "$tmp" "${STACK_DIR}/.env"
+}
+
+build_compose_cmd() {
+    resolve_stack_dir
+    local project overrides item
+    project="$(read_env_var LUNVEX_PROJECT_NAME lunvex-mail)"
+    DC_CMD=(docker compose -p "$project" --env-file "${STACK_DIR}/.env" -f "${STACK_DIR}/compose.yml")
+
+    overrides="$(read_env_var LUNVEX_COMPOSE_OVERRIDES "")"
+    if [[ -n "$overrides" ]]; then
+        IFS=',' read -r -a override_arr <<< "$overrides"
+        for item in "${override_arr[@]}"; do
+            item="${item// /}"
+            if [[ -n "$item" && -f "${STACK_DIR}/${item}" ]]; then
+                DC_CMD+=(-f "${STACK_DIR}/${item}")
+            fi
+        done
+    fi
+    if [[ -f "${STACK_DIR}/compose.release-lock.yml" && ",${overrides}," != *",compose.release-lock.yml,"* ]]; then
+        DC_CMD+=(-f "${STACK_DIR}/compose.release-lock.yml")
+    fi
+}
+
+dc() {
+    build_compose_cmd
+    "${DC_CMD[@]}" "$@"
+}
+
+dc_ni() {
+    build_compose_cmd
+    "${DC_CMD[@]}" "$@" </dev/null
+}
+
+usage() {
+    cat <<'EOF'
+Lunvex Mail CLI (Docker Stack Manager)
+
+Usage:
+  lunvex-mail [--stack-dir <path>] <command> [options]
+
+Commands:
+  status                         Show containers, URL, mode, and version
+  logs [service] [--tail N] [-f] Tail container logs
+  restart [service]              Restart all services or a single service
+  backup [--mode essential|full] Trigger an immediate coordinated backup
+         [--test-remote]         Verify cloud rclone target connectivity
+         [--retention-dry-run]   Preview retention rotation plan safely
+  restore [args...]              Run backup inspection/restore CLI in isolated app container
+                                 (--wipe requires confirmation unless --yes is also passed)
+  owner <username>               Create owner account or reset password via stdin/prompt
+  update [--tag <tag>] [--lockfile <file>]
+                                 Run verified full backup + DB snapshot, update images/migrate, verify doctor
+  rollback [--restore-db] [--yes]
+                                 Revert to previous image tag / lockfile saved before last update
+  doctor                         Run container preflight, TLS, DNS, and port checks
+  tls [status|renew]             Inspect TLS certificates or run Certbot webroot renewal
+  uninstall [--purge --yes]      Stop stack safely (data preserved unless --purge --yes)
+  version                        Print CLI version
+EOF
+}
+
+cmd_status() {
+    resolve_stack_dir
+    local app_url web_host mail_host primary tls_mode demo_mode tag
+    app_url="$(read_env_var APP_URL "")"
+    web_host="$(read_env_var LUNVEX_WEB_HOST "")"
+    mail_host="$(read_env_var MAIL_HOST "")"
+    primary="$(read_env_var MAIL_PRIMARY_DOMAIN "")"
+    tls_mode="$(read_env_var TLS_MODE "certbot")"
+    demo_mode="$(read_env_var LUNVEX_DEMO_MODE "false")"
+    tag="$(read_env_var LUNVEX_IMAGE_TAG "1.4.2")"
+
+    echo "Stack directory : ${STACK_DIR}"
+    echo "Application URL : ${app_url}"
+    echo "Primary domain  : ${primary} (MX: ${mail_host}, Web: ${web_host})"
+    echo "Image tag       : ${tag}"
+    echo "Mode / TLS      : demo=${demo_mode}, tls=${tls_mode}"
+    echo
+    dc_ni ps
+}
+
+cmd_logs() {
+    local follow=0 tail_lines=100 svc=""
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            -f|--follow)
+                follow=1
+                shift
+                ;;
+            --tail)
+                tail_lines="${2:-100}"
+                shift 2
+                ;;
+            *)
+                svc="$1"
+                shift
+                ;;
+        esac
+    done
+    local args=(logs "--tail=${tail_lines}")
+    if [[ "$follow" -eq 1 ]]; then
+        args+=(-f)
+    fi
+    if [[ -n "$svc" ]]; then
+        args+=("$svc")
+    fi
+    dc "${args[@]}"
+}
+
+cmd_restart() {
+    dc restart "$@"
+}
+
+cmd_backup() {
+    local mode="essential" action="run-now"
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --mode)
+                mode="${2:-essential}"
+                shift 2
+                ;;
+            --test-remote)
+                action="test-remote"
+                shift
+                ;;
+            --retention-dry-run)
+                action="retention-dry-run"
+                shift
+                ;;
+            *)
+                die "Unknown backup option: $1"
+                ;;
+        esac
+    done
+
+    case "$action" in
+        run-now)
+            [[ "$mode" == "essential" || "$mode" == "full" ]] || die "Invalid --mode '${mode}' (expected essential or full)"
+            dc_ni exec -T backup-worker /usr/local/bin/lunvex-app-entrypoint.sh cli-backup /app/bin/worker.php --run-now "--mode=${mode}"
+            ;;
+        test-remote)
+            dc_ni exec -T backup-worker /usr/local/bin/lunvex-app-entrypoint.sh cli-backup /app/bin/worker.php --test-remote
+            ;;
+        retention-dry-run)
+            dc_ni exec -T backup-worker /usr/local/bin/lunvex-app-entrypoint.sh cli-backup /app/bin/worker.php --retention-dry-run
+            ;;
+    esac
+}
+
+cmd_restore() {
+    local has_wipe=0 yes=0 ans="" forward_args=() arg
+    for arg in "$@"; do
+        case "$arg" in
+            --yes|-y)
+                yes=1
+                ;;
+            --wipe)
+                has_wipe=1
+                forward_args+=("$arg")
+                ;;
+            *)
+                forward_args+=("$arg")
+                ;;
+        esac
+    done
+
+    if [[ "$has_wipe" -eq 1 && "$yes" -ne 1 ]]; then
+        if [[ -r /dev/tty ]]; then
+            read -r -p "DESTRUCTIVE RESTORE (--wipe) will overwrite database tables and storage files. Type RESTORE to confirm: " ans </dev/tty
+            [[ "$ans" == "RESTORE" ]] || die "Restore cancelled."
+        else
+            die "Refusing destructive restore (--wipe) without --yes confirmation."
+        fi
+    fi
+
+    dc_ni run --rm -T app cli /app/bin/restore.php "${forward_args[@]}"
+}
+
+wait_for_healthy() {
+    info "Waiting for services to report healthy (up to 90s)..."
+    local i not_ready
+    for i in $(seq 1 45); do
+        not_ready="$(dc_ni ps --format json | python3 -c '
+import sys, json
+bad = []
+for line in sys.stdin:
+    line = line.strip()
+    if not line: continue
+    c = json.loads(line)
+    if c.get("Service") in ("demo-seed", "migrate"): continue
+    if c.get("State") != "running" or (c.get("Health") and c.get("Health") != "healthy"):
+        bad.append(f"{c.get(\"Service\")}:{c.get(\"State\")}/{c.get(\"Health\")}")
+print(" ".join(bad))
+' 2>/dev/null || echo pending)"
+        if [[ -z "$not_ready" ]]; then
+            return 0
+        fi
+        sleep 2
+    done
+    echo "[WARN] Timed out waiting for services to become healthy: ${not_ready}" >&2
+    return 1
+}
+
+cmd_owner() {
+    local username="${1:-}"
+    [[ -n "$username" ]] || die "Usage: lunvex-mail owner <username>"
+    if [[ -t 0 ]]; then
+        dc exec app /usr/local/bin/lunvex-app-entrypoint.sh cli /app/bin/owner.php "--username=${username}"
+    else
+        dc exec -T app /usr/local/bin/lunvex-app-entrypoint.sh cli /app/bin/owner.php "--username=${username}"
+    fi
+}
+
+cmd_update() {
+    resolve_stack_dir
+    local new_tag="" new_lockfile=""
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --tag)
+                new_tag="${2:-}"
+                shift 2
+                ;;
+            --lockfile)
+                new_lockfile="${2:-}"
+                shift 2
+                ;;
+            *)
+                die "Unknown update option: $1"
+                ;;
+        esac
+    done
+
+    if [[ -n "$new_lockfile" && ! -f "$new_lockfile" ]]; then
+        die "Lockfile not found: ${new_lockfile}"
+    fi
+
+    local cur_tag ts dump_dir dump_file db_name root_pw_file root_pw
+    cur_tag="$(read_env_var LUNVEX_IMAGE_TAG "1.4.2")"
+    ts="$(date -u +%Y%m%dT%H%M%SZ)"
+    dump_dir="${STACK_DIR}/pre-update-dumps"
+    mkdir -p "$dump_dir"
+    chmod 0700 "$dump_dir"
+    dump_file="${dump_dir}/db-pre-update-${cur_tag}-${ts}.sql.gz"
+    db_name="$(read_env_var DB_NAME "lunvex_mail")"
+    root_pw_file="${STACK_DIR}/secrets/db_root_password"
+    [[ -r "$root_pw_file" ]] || die "Missing root secret: ${root_pw_file}"
+    root_pw="$(tr -d '\r\n' < "$root_pw_file")"
+
+    info "Running verified full application backup before update..."
+    cmd_backup --mode full
+
+    info "Saving rollback state (tag=${cur_tag}) and taking pre-update MariaDB snapshot..."
+    printf 'PREV_TAG=%s\nTIMESTAMP=%s\nDUMP_FILE=%s\n' "$cur_tag" "$ts" "$dump_file" > "${STACK_DIR}/.rollback-state"
+    chmod 0600 "${STACK_DIR}/.rollback-state"
+    if [[ -f "${STACK_DIR}/compose.release-lock.yml" ]]; then
+        cp "${STACK_DIR}/compose.release-lock.yml" "${STACK_DIR}/.rollback-lock.yml"
+        chmod 0600 "${STACK_DIR}/.rollback-lock.yml"
+    else
+        rm -f "${STACK_DIR}/.rollback-lock.yml"
+    fi
+
+    dc exec -T db sh -c "MYSQL_PWD=$(printf '%q' "$root_pw") mariadb-dump -uroot --single-transaction --routines --triggers $(printf '%q' "$db_name")" | gzip -c > "$dump_file"
+    [[ -s "$dump_file" ]] || die "Pre-update MariaDB snapshot is empty: ${dump_file}"
+    chmod 0600 "$dump_file"
+    info "Database snapshot written: ${dump_file}"
+
+    if [[ -n "$new_tag" ]]; then
+        [[ "$new_tag" =~ ^[A-Za-z0-9._-]+$ ]] || die "Invalid image tag format: ${new_tag}"
+        set_env_var LUNVEX_IMAGE_TAG "$new_tag"
+    fi
+
+    if [[ -n "$new_lockfile" ]]; then
+        cp "$new_lockfile" "${STACK_DIR}/compose.release-lock.yml"
+        chmod 0644 "${STACK_DIR}/compose.release-lock.yml"
+    elif [[ -n "$new_tag" && "$new_tag" != "$cur_tag" && -f "${STACK_DIR}/compose.release-lock.yml" ]]; then
+        local target_ref="v${new_tag#v}"
+        if command -v curl >/dev/null 2>&1 && curl -fsSL "https://github.com/taminum/lunvex-mail/releases/download/${target_ref}/compose.release-lock.yml" -o "${STACK_DIR}/compose.release-lock.yml.tmp" 2>/dev/null && grep -q 'services:' "${STACK_DIR}/compose.release-lock.yml.tmp"; then
+            mv "${STACK_DIR}/compose.release-lock.yml.tmp" "${STACK_DIR}/compose.release-lock.yml"
+            chmod 0644 "${STACK_DIR}/compose.release-lock.yml"
+            info "Updated compose.release-lock.yml from release ${target_ref}."
+        else
+            rm -f "${STACK_DIR}/compose.release-lock.yml.tmp" "${STACK_DIR}/compose.release-lock.yml"
+            info "Removed previous tag digest lockfile so tag '${new_tag}' takes effect."
+        fi
+    fi
+
+    info "Pulling container images..."
+    dc_ni pull
+
+    info "Running isolated database migrations..."
+    dc_ni run --rm -T migrate
+
+    info "Restarting stack services..."
+    dc_ni up -d --remove-orphans
+    wait_for_healthy || die "Updated services did not become healthy in time."
+    cmd_doctor
+}
+
+cmd_rollback() {
+    resolve_stack_dir
+    [[ -f "${STACK_DIR}/.rollback-state" ]] || die "No previous update rollback state found in ${STACK_DIR}/.rollback-state"
+
+    local restore_db=0 yes=0 ans=""
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --restore-db) restore_db=1; shift ;;
+            --yes|-y) yes=1; shift ;;
+            *) die "Unknown rollback option: $1" ;;
+        esac
+    done
+
+    local prev_tag dump_file db_name root_pw_file root_pw
+    prev_tag="$(grep -E '^PREV_TAG=' "${STACK_DIR}/.rollback-state" | cut -d= -f2-)"
+    dump_file="$(grep -E '^DUMP_FILE=' "${STACK_DIR}/.rollback-state" | cut -d= -f2- || true)"
+    [[ -n "$prev_tag" ]] || die "Rollback state missing PREV_TAG."
+
+    info "Rolling back LUNVEX_IMAGE_TAG to ${prev_tag}..."
+    info "WARNING: Forward DB schema migrations are NOT automatically downgraded. If schema changes were incompatible, restore from pre-update backup/snapshot (--restore-db or 'lunvex-mail restore --wipe'); any data written after the update would be lost."
+    set_env_var LUNVEX_IMAGE_TAG "$prev_tag"
+    if [[ -f "${STACK_DIR}/.rollback-lock.yml" ]]; then
+        cp "${STACK_DIR}/.rollback-lock.yml" "${STACK_DIR}/compose.release-lock.yml"
+        chmod 0644 "${STACK_DIR}/compose.release-lock.yml"
+    else
+        rm -f "${STACK_DIR}/compose.release-lock.yml"
+    fi
+
+    if [[ "$restore_db" -eq 1 ]]; then
+        [[ -n "$dump_file" && -f "$dump_file" ]] || die "Pre-update dump file not found: ${dump_file}"
+        if [[ "$yes" -ne 1 ]]; then
+            if [[ -r /dev/tty ]]; then
+                read -r -p "Restoring pre-update DB snapshot '${dump_file}' overwrites data created after update. Type RESTORE to confirm: " ans </dev/tty
+                [[ "$ans" == "RESTORE" ]] || die "Rollback DB restore cancelled."
+            else
+                die "Refusing --restore-db without --yes confirmation."
+            fi
+        fi
+        db_name="$(read_env_var DB_NAME "lunvex_mail")"
+        root_pw_file="${STACK_DIR}/secrets/db_root_password"
+        root_pw="$(tr -d '\r\n' < "$root_pw_file")"
+        gzip -dc "$dump_file" | dc_ni exec -T db sh -c "MYSQL_PWD=$(printf '%q' "$root_pw") mariadb -uroot $(printf '%q' "$db_name")"
+        info "Pre-update database snapshot restored from ${dump_file}."
+    fi
+
+    dc_ni pull
+    dc_ni up -d --remove-orphans
+    wait_for_healthy || die "Rolled-back services did not become healthy in time."
+    cmd_status
+    cmd_doctor
+}
+
+host_resolve_ip() {
+    local host="$1"
+    python3 -c '
+import socket, sys
+try:
+    infos = socket.getaddrinfo(sys.argv[1], None, socket.AF_INET)
+    ips = sorted({i[4][0] for i in infos})
+    print(" ".join(ips))
+except Exception:
+    pass
+' "$host" 2>/dev/null || true
+}
+
+cmd_doctor() {
+    resolve_stack_dir
+    local web_host mail_host tls_mode demo_mode failures=0
+    web_host="$(read_env_var LUNVEX_WEB_HOST "")"
+    mail_host="$(read_env_var MAIL_HOST "")"
+    tls_mode="$(read_env_var TLS_MODE "certbot")"
+    demo_mode="$(read_env_var LUNVEX_DEMO_MODE "false")"
+
+    info "Checking Docker daemon and Compose stack..."
+    docker info >/dev/null 2>&1 || die "Docker daemon is not reachable."
+    dc_ni ps --format 'table {{.Service}}\t{{.State}}\t{{.Status}}'
+
+    local bad_svcs
+    bad_svcs="$(dc_ni ps --format json | python3 -c '
+import sys, json
+bad = []
+for line in sys.stdin:
+    line = line.strip()
+    if not line: continue
+    c = json.loads(line)
+    if c.get("State") != "running" or (c.get("Health") and c.get("Health") != "healthy"):
+        svc = c.get("Service")
+        st = c.get("State")
+        hl = c.get("Health")
+        bad.append(f"{svc}:{st}/{hl}")
+print(" ".join(bad))
+' 2>/dev/null || echo "parse_error")"
+
+    if [[ -n "$bad_svcs" ]]; then
+        echo "[WARN] Unhealthy or stopped services: ${bad_svcs}" >&2
+        failures=$((failures + 1))
+    else
+        info "All running services report healthy."
+    fi
+
+    info "Running application & DB preflight inside app container..."
+    if ! dc_ni exec -T app /usr/local/bin/lunvex-app-entrypoint.sh cli /app/bin/preflight.php --verify-db; then
+        echo "[WARN] Application preflight reported issues." >&2
+        failures=$((failures + 1))
+    fi
+
+    info "Running backup worker preflight inside backup-worker container..."
+    if ! dc_ni exec -T backup-worker /usr/local/bin/lunvex-app-entrypoint.sh cli-backup /app/bin/preflight.php --verify-worker; then
+        echo "[WARN] Backup worker preflight reported issues." >&2
+        failures=$((failures + 1))
+    fi
+
+    if [[ "$demo_mode" != "true" ]]; then
+        local web_ips mail_ips
+        web_ips="$(host_resolve_ip "$web_host")"
+        mail_ips="$(host_resolve_ip "$mail_host")"
+        echo "Host DNS check  : ${web_host} -> [${web_ips:-UNRESOLVED}] | ${mail_host} -> [${mail_ips:-UNRESOLVED}]"
+        if [[ "$tls_mode" == "certbot" ]]; then
+            cmd_tls status || failures=$((failures + 1))
+        fi
+    fi
+
+    if [[ "$failures" -gt 0 ]]; then
+        return 1
+    fi
+    info "Doctor passed cleanly."
+}
+
+cmd_tls() {
+    resolve_stack_dir
+    local sub="${1:-status}"
+    local web_host tls_mode tls_dir
+    web_host="$(read_env_var LUNVEX_WEB_HOST "")"
+    tls_mode="$(read_env_var TLS_MODE "certbot")"
+    tls_dir="$(read_env_var LUNVEX_TLS_CERT_DIR "$web_host")"
+
+    case "$sub" in
+        status)
+            echo "TLS mode: ${tls_mode}"
+            if [[ "$tls_mode" != "certbot" ]]; then
+                echo "Certbot lifecycle inactive (TLS handled via mode=${tls_mode})."
+                return 0
+            fi
+            if dc_ni exec -T web test -f "/etc/letsencrypt/live/${tls_dir}/fullchain.pem" 2>/dev/null; then
+                dc_ni exec -T web openssl x509 -in "/etc/letsencrypt/live/${tls_dir}/fullchain.pem" -noout -subject -dates -ext subjectAltName
+            else
+                echo "STATUS: PENDING_TLS — Certificate not yet present at /etc/letsencrypt/live/${tls_dir}/fullchain.pem."
+                echo "Nginx is running in fail-closed acme-bootstrap mode (HTTP 503 except ACME HTTP-01 challenges)."
+                return 1
+            fi
+            ;;
+        issue|renew)
+            [[ "$tls_mode" == "certbot" ]] || die "TLS ${sub} is only available when TLS_MODE=certbot (current=${tls_mode})."
+            local mail_host acme_email domains_args email_flag
+            mail_host="$(read_env_var MAIL_HOST "")"
+            acme_email="$(read_env_var LUNVEX_ACME_EMAIL "")"
+            if dc_ni exec -T web test -f "/etc/letsencrypt/live/${tls_dir}/fullchain.pem" 2>/dev/null; then
+                dc_ni --profile tls run --rm -T --entrypoint certbot certbot renew --webroot -w /var/www/acme --non-interactive
+            else
+                domains_args=(-d "$web_host")
+                if [[ -n "$mail_host" && "$mail_host" != "$web_host" ]]; then
+                    domains_args+=(-d "$mail_host")
+                fi
+                if [[ -n "$acme_email" ]]; then
+                    email_flag=(--email "$acme_email")
+                else
+                    email_flag=(--register-unsafely-without-email)
+                fi
+                dc_ni --profile tls run --rm -T --entrypoint certbot certbot certonly --webroot -w /var/www/acme \
+                    "${domains_args[@]}" --cert-name "$web_host" --key-type ecdsa --non-interactive --agree-tos "${email_flag[@]}"
+            fi
+            ;;
+        *)
+            die "Unknown tls subcommand: ${sub} (expected status, issue, or renew)"
+            ;;
+    esac
+}
+
+cmd_uninstall() {
+    resolve_stack_dir
+    local purge=0 yes=0 ans=""
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --purge)
+                purge=1
+                shift
+                ;;
+            --yes|-y)
+                yes=1
+                shift
+                ;;
+            *)
+                die "Unknown uninstall option: $1"
+                ;;
+        esac
+    done
+
+    if [[ "$purge" -eq 1 ]]; then
+        if [[ "$yes" -ne 1 ]]; then
+            if [[ -r /dev/tty ]]; then
+                read -r -p "PERMANENTLY DELETE Lunvex Mail containers, database, emails, backups, TLS certs, and ${STACK_DIR}? Type DELETE to confirm: " ans </dev/tty
+                [[ "$ans" == "DELETE" ]] || die "Purge cancelled."
+            else
+                die "Refusing --purge without --yes confirmation."
+            fi
+        fi
+        info "Purging Lunvex Mail stack and volumes in ${STACK_DIR}..."
+        dc_ni down -v --remove-orphans
+        rm -rf "$STACK_DIR"
+        if [[ -f /etc/lunvex-mail/stack-path ]] && [[ "$(cat /etc/lunvex-mail/stack-path 2>/dev/null)" == "$STACK_DIR" ]]; then
+            rm -f /etc/lunvex-mail/stack-path
+        fi
+        if [[ -f "${XDG_CONFIG_HOME:-${HOME:-/root}/.config}/lunvex-mail/stack-path" ]] && [[ "$(cat "${XDG_CONFIG_HOME:-${HOME:-/root}/.config}/lunvex-mail/stack-path" 2>/dev/null)" == "$STACK_DIR" ]]; then
+            rm -f "${XDG_CONFIG_HOME:-${HOME:-/root}/.config}/lunvex-mail/stack-path"
+        fi
+        info "Stack purged cleanly."
+    else
+        info "Stopping Lunvex Mail containers and removing compose networks (data volumes & secrets preserved)..."
+        dc_ni down --remove-orphans
+        info "Data preserved cleanly in ${STACK_DIR} and named Docker volumes."
+        info "To completely remove all data and volumes later, run: lunvex-mail uninstall --purge --yes"
+    fi
+}
+
+# Parse top-level flags before subcommand
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --stack-dir)
+            STACK_DIR="${2:-}"
+            shift 2
+            ;;
+        --help|-h)
+            usage
+            exit 0
+            ;;
+        version|--version|-v)
+            echo "lunvex-mail ${VERSION}"
+            exit 0
+            ;;
+        *)
+            break
+            ;;
+    esac
+done
+
+SUBCMD="${1:-}"
+shift || true
+
+case "$SUBCMD" in
+    status) cmd_status "$@" ;;
+    logs) cmd_logs "$@" ;;
+    restart) cmd_restart "$@" ;;
+    backup) cmd_backup "$@" ;;
+    restore) cmd_restore "$@" ;;
+    owner) cmd_owner "$@" ;;
+    update) cmd_update "$@" ;;
+    rollback) cmd_rollback "$@" ;;
+    doctor) cmd_doctor "$@" ;;
+    tls) cmd_tls "$@" ;;
+    uninstall) cmd_uninstall "$@" ;;
+    "") usage; exit 1 ;;
+    *) die "Unknown command '${SUBCMD}'. Run 'lunvex-mail --help'." ;;
+esac

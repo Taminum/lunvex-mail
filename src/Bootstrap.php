@@ -19,9 +19,9 @@ final class Bootstrap
         return dirname(__DIR__);
     }
 
-    public static function loadConfig(): AppConfig
+    public static function loadConfig(bool $ingestOnly = false): AppConfig
     {
-        return AppConfig::loadFromProject(self::projectRoot());
+        return AppConfig::loadFromProject(self::projectRoot(), $ingestOnly);
     }
 
     public static function createAppPdo(AppConfig $config): PDO

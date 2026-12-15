@@ -6,9 +6,42 @@
 
 Lunvex Mail is an owner-managed, **receive-only** mail portal for creating disposable or permanent email aliases across your own domains. Incoming mail arrives directly through Postfix, opens safely with external trackers blocked, and works across isolated user accounts, encrypted backups, and the optional **Lunvex Mail Companion** browser extension.
 
-> **Status:** **Maintenance & Real-world Usage** (`v1.4.1`). Core feature development is complete; ongoing updates focus on reliability, security, and bug fixes.
+> **Status:** **Maintenance & Real-world Usage** (`v1.4.2`). Core feature development is complete; v1.4.2 introduces one-command Docker deployment on Ubuntu VPS (`install.sh`) with prebuilt GHCR images, plus an isolated local `--demo` mode (including an optional Windows Docker Desktop demo via `install.ps1`).
 
 ![Lunvex Mail Desktop Inbox and Reader](docs/screenshots/desktop-dark-en.png)
+
+---
+
+## Quick Start
+
+### Option A — Production VPS Setup (`Ubuntu 24.04 / 26.04 LTS`, `amd64`) — Recommended
+
+Primary one-command installation using prebuilt GHCR containers (`Nginx + PHP-FPM + Postfix + Internal LMTP + MariaDB + Certbot`):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/taminum/lunvex-mail/v1.4.2/install.sh | sudo bash
+```
+
+### Option B — Local Evaluation Demo (`http://127.0.0.1:18088`)
+
+Zero domain, DNS, SMTP port `25`, or TLS setup (pre-seeded with synthetic OTP messages):
+
+- **Linux / Ubuntu WSL2 (`amd64`):**
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/taminum/lunvex-mail/v1.4.2/install.sh | bash -s -- --demo
+  ```
+- **Windows 10/11 `x64` (Additional local demo option via PowerShell + existing Docker Desktop in Linux containers mode):**
+  ```powershell
+  irm https://raw.githubusercontent.com/taminum/lunvex-mail/v1.4.2/install.ps1 | iex
+  ```
+
+At completion, the installer prints `http://127.0.0.1:18088` and generated login credentials. Manage or remove anytime with `lunvex-mail status` and `lunvex-mail uninstall --purge` (Linux) / `lunvex-mail uninstall -Purge` (Windows).
+
+Prefer inspecting before running? Download `install.sh` (Linux) or `install.ps1` (Windows) first — see **[docs/docker-operations.md](docs/docker-operations.md)** for full flags, Windows CLI syntax, encrypted Google Drive backups, UFW firewall notes, digest pinning, and troubleshooting.
+
+### Option C — Manual Native Linux Installation
+
+For operators deploying directly on systemd without Docker, see **[docs/deployment.md](docs/deployment.md)** and **[DEPLOY_HANDOFF.md](DEPLOY_HANDOFF.md)**.
 
 ---
 
@@ -37,25 +70,6 @@ Lunvex Mail is an owner-managed, **receive-only** mail portal for creating dispo
 
 ---
 
-## Quick Start
-
-### Local Evaluation (Docker Compose)
-
-Spin up the test stack (`Nginx + PHP-FPM + Postfix + MariaDB`) locally with synthetic `.example.test` domains:
-
-```bash
-composer install
-docker compose -f docker/compose.test.yml up -d --build
-```
-
-Open `http://127.0.0.1:18080` (test credentials are defined in [docker/compose.test.yml](docker/compose.test.yml)).
-
-### Production VPS Setup
-
-Follow **[docs/deployment.md](docs/deployment.md)** and **[DEPLOY_HANDOFF.md](DEPLOY_HANDOFF.md)** for Linux setup, least-privilege MariaDB roles, Nginx/PHP-FPM/Postfix templates, TLS via Certbot, systemd timers, and `bin/preflight.php`.
-
----
-
 ## Browser Companion (`extension/`)
 
 Public source releases under [extension/](extension/) ship **without** prebuilt `.xpi`/`.zip` binaries or hardcoded server domains. Until you build packages for your own server, **Settings -> Browser integration** shows a neutral `Not built on this server` state.
@@ -79,9 +93,8 @@ node scripts/build.mjs
 
 ## Requirements
 
-- **Linux host** (tested on Ubuntu 24.04 / 26.04 LTS)
-- **PHP 8.3+** (`pdo_mysql`, `mbstring`, `fileinfo`, `xml`, `intl`, `json`; verified on PHP 8.3 & 8.5)
-- **MariaDB 10.11+ / 11.x**, **Nginx + PHP-FPM**, **Postfix** (`postfix-mysql`), **Composer 2**
+- **Recommended Primary (Docker):** Docker Engine + Docker Compose v2 on `Ubuntu 24.04 / 26.04 LTS` (`linux/amd64`) via [install.sh](install.sh); **Windows 10/11 `x64` + Docker Desktop** (Linux containers) is supported as an additional local `--demo` option via [install.ps1](install.ps1)
+- **Native Alternative:** Linux (`Ubuntu 24.04 / 26.04 LTS`), **PHP 8.3+** (`pdo_mysql`, `mbstring`, `fileinfo`, `xml`, `intl`, `json`; verified on PHP 8.3 & 8.5), **MariaDB 10.11+ / 11.x**, **Nginx + PHP-FPM**, **Postfix** (`postfix-mysql`), **Composer 2**
 - *Optional:* **Node.js 20+** (only for building Companion), **rclone** (encrypted remote backups), **Rspamd**
 
 ---
@@ -100,7 +113,7 @@ node scripts/build.mjs
 | --- | --- |
 | Architecture & Design | [Architecture](docs/architecture.md) · [Design System](docs/design-system.md) · [Database Schema & Roles](docs/database.md) |
 | API & Extension | [Web HTTP API](docs/api.md) · [OpenAPI v1](docs/openapi-v1.yaml) · [Browser Integration Spec](docs/v140-browser-integration-architecture.md) · [Extension Guide](extension/README.md) · [Signing](docs/extension-signing.md) · [Privacy](extension/PRIVACY.md) |
-| Deployment & Ops | [Deployment Guide](docs/deployment.md) · [Operations](docs/operations.md) · [Deploy Handoff](DEPLOY_HANDOFF.md) · [Upgrade Guide](UPDATE_HANDOFF.md) |
+| Deployment & Ops | [Docker Operations](docs/docker-operations.md) · [Native Deployment](docs/deployment.md) · [Operations](docs/operations.md) · [Deploy Handoff](DEPLOY_HANDOFF.md) · [Upgrade Guide](UPDATE_HANDOFF.md) |
 | Backups & Migration | [Encrypted Backups](docs/backups-rclone.md) · [Migration Format](docs/migration-format.md) · [Cutover & Rollback](docs/migration-cutover.md) |
 | Governance | [Acceptance Report](docs/acceptance.md) · [Release Checklist](docs/release-checklist.md) · [Changelog](CHANGELOG.md) · [Roadmap](ROADMAP.md) · [Contributing](CONTRIBUTING.md) · [Security Policy](SECURITY.md) · [Dependencies](docs/dependencies.md) · [Third-Party Notices](THIRD_PARTY_NOTICES.md) |
 

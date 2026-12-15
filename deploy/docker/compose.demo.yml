@@ -1,0 +1,42 @@
+# Lunvex Mail — Local Demo Override
+# Binds strictly to localhost (127.0.0.1), disables TLS/SMTP public exposure, and enables demo-seed.
+# Usage: docker compose -f compose.yml -f compose.demo.yml --env-file .env up -d
+
+services:
+  web:
+    environment:
+      TLS_MODE: disabled
+      LUNVEX_DEMO_MODE: "true"
+    ports: !override
+      - "127.0.0.1:${LUNVEX_DEMO_PORT:-18088}:80"
+
+  postfix:
+    # Keep internal container port 25 reachable for healthcheck/queue-probe without exposing SMTP on the host.
+    ports: !reset []
+
+  app:
+    environment:
+      TLS_MODE: disabled
+      SESSION_COOKIE_SECURE: "false"
+      SESSION_COOKIE_SAMESITE: Lax
+
+  scheduler:
+    environment:
+      TLS_MODE: disabled
+      SESSION_COOKIE_SECURE: "false"
+
+  backup-worker:
+    environment:
+      TLS_MODE: disabled
+      SESSION_COOKIE_SECURE: "false"
+
+  demo-seed:
+    environment:
+      TLS_MODE: disabled
+      SESSION_COOKIE_SECURE: "false"
+    secrets:
+      - demo_owner_password
+
+secrets:
+  demo_owner_password:
+    file: ${LUNVEX_SECRETS_DIR:-./secrets}/demo_owner_password

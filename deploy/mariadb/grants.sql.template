@@ -3,15 +3,17 @@ CREATE DATABASE IF NOT EXISTS lunvex_mail
   CHARACTER SET utf8mb4
   COLLATE utf8mb4_unicode_ci;
 
--- 1. Web / API / Cleanup / Backup-worker DB user
+-- 1. Web / API / Cleanup / Backup-worker DB user (STRICT CRUD ONLY; NEVER granted DDL)
 -- (lunvex-backup runs under a separate OS user for rclone.conf isolation, using CRUD-only DB access)
 CREATE USER IF NOT EXISTS 'lunvex_app'@'127.0.0.1' IDENTIFIED BY 'replace-with-app-password';
--- Runtime privileges (CRUD only):
 GRANT SELECT, INSERT, UPDATE, DELETE ON lunvex_mail.* TO 'lunvex_app'@'127.0.0.1';
--- Temporary DDL privileges ONLY for initial schema creation or maintenance migrations (bin/migrate.php):
-GRANT CREATE, ALTER, DROP, INDEX, REFERENCES, CREATE VIEW, SHOW VIEW ON lunvex_mail.* TO 'lunvex_app'@'127.0.0.1';
 
--- 2. Postfix pipe ingest worker user (cannot read owner password hashes or auth rate limits)
+-- 2. Dedicated migration DB account (temporary DDL ONLY during bin/migrate.php; revoke & lock in EXIT trap)
+CREATE USER IF NOT EXISTS 'lunvex_migrator'@'127.0.0.1' IDENTIFIED BY 'replace-with-migrator-password';
+GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, DROP, INDEX, REFERENCES, CREATE VIEW, SHOW VIEW
+  ON lunvex_mail.* TO 'lunvex_migrator'@'127.0.0.1';
+
+-- 3. Postfix pipe / LMTP ingest worker user (cannot read owner password hashes or auth rate limits)
 CREATE USER IF NOT EXISTS 'lunvex_ingest'@'127.0.0.1' IDENTIFIED BY 'replace-with-ingest-password';
 GRANT SELECT ON lunvex_mail.mail_domains TO 'lunvex_ingest'@'127.0.0.1';
 GRANT SELECT ON lunvex_mail.mail_addresses TO 'lunvex_ingest'@'127.0.0.1';
@@ -27,7 +29,7 @@ GRANT INSERT ON lunvex_mail.system_events TO 'lunvex_ingest'@'127.0.0.1';
 GRANT SELECT ON lunvex_mail.spam_list_entries TO 'lunvex_ingest'@'127.0.0.1';
 GRANT SELECT, UPDATE ON lunvex_mail.spam_rules TO 'lunvex_ingest'@'127.0.0.1';
 
--- 3. Postfix RCPT TO verification user (read-only on active domain & recipient views only;
+-- 4. Postfix RCPT TO verification user (read-only on active domain & recipient views only;
 -- apply after running bin/migrate.php so views exist)
 CREATE USER IF NOT EXISTS 'lunvex_postfix'@'127.0.0.1' IDENTIFIED BY 'replace-with-postfix-readonly-password';
 GRANT SELECT ON lunvex_mail.v_active_postfix_domains TO 'lunvex_postfix'@'127.0.0.1';
@@ -35,8 +37,7 @@ GRANT SELECT ON lunvex_mail.v_active_postfix_recipients TO 'lunvex_postfix'@'127
 
 FLUSH PRIVILEGES;
 
--- MANDATORY after initial bin/migrate.php or release upgrade migrations finish:
--- REVOKE temporary DDL privileges from lunvex_app so runtime web/worker processes hold CRUD-only rights.
--- (Routine bin/migrate.php runs when zero .sql files are pending succeed with CRUD-only grants.)
--- REVOKE CREATE, ALTER, DROP, INDEX, REFERENCES, CREATE VIEW, SHOW VIEW ON lunvex_mail.* FROM 'lunvex_app'@'127.0.0.1';
+-- MANDATORY after initial bin/migrate.php or release upgrade migrations finish (INCLUDING on failure):
+-- REVOKE ALL PRIVILEGES, GRANT OPTION FROM 'lunvex_migrator'@'127.0.0.1';
+-- ALTER USER 'lunvex_migrator'@'127.0.0.1' ACCOUNT LOCK;
 -- FLUSH PRIVILEGES;

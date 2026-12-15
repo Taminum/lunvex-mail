@@ -1,4 +1,6 @@
-# Lunvex Mail `v1.0.0-rc.1` — VPS Clean Installation & Switchover Handoff
+# Lunvex Mail — VPS Clean Installation & Switchover Handoff
+
+> **Recommended One-Command Docker Install (`v1.4.2+`):** For containerized deployments on Ubuntu `24.04`/`26.04 LTS` (`amd64`), use [install.sh](install.sh) and [docs/docker-operations.md](docs/docker-operations.md). Follow the manual runbook below only if you intentionally run Lunvex Mail directly on host systemd/Postfix/Nginx/PHP-FPM without Docker.
 
 This document is prepared for a dedicated deployment session operating directly on the target Linux VPS. **Legacy data migration is cancelled by owner decision; perform a clean installation of the independent Lunvex Mail codebase on the VPS.**
 

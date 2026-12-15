@@ -1,0 +1,177 @@
+server {
+    listen 80 default_server;
+    listen [::]:80 default_server;
+    listen 443 ssl default_server;
+    listen [::]:443 ssl default_server;
+    server_name _;
+    ssl_reject_handshake on;
+
+    location = /healthz {
+        allow 127.0.0.1;
+        allow 10.0.0.0/8;
+        allow 172.16.0.0/12;
+        allow 192.168.0.0/16;
+        deny all;
+        default_type text/plain;
+        return 200 "ok\n";
+    }
+
+    location = /_internal/fpm-ping {
+        allow 127.0.0.1;
+        allow 10.0.0.0/8;
+        allow 172.16.0.0/12;
+        allow 192.168.0.0/16;
+        deny all;
+        include fastcgi_params;
+        fastcgi_param SCRIPT_FILENAME /app/public/api.php;
+        fastcgi_param SCRIPT_NAME /_internal/fpm-ping;
+        fastcgi_pass app:9000;
+    }
+
+    location / {
+        return 444;
+    }
+}
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name __WEB_HOST__;
+    server_tokens off;
+
+    location = /healthz {
+        allow 127.0.0.1;
+        allow 10.0.0.0/8;
+        allow 172.16.0.0/12;
+        allow 192.168.0.0/16;
+        deny all;
+        default_type text/plain;
+        return 200 "ok\n";
+    }
+
+    location = /_internal/fpm-ping {
+        allow 127.0.0.1;
+        allow 10.0.0.0/8;
+        allow 172.16.0.0/12;
+        allow 192.168.0.0/16;
+        deny all;
+        include fastcgi_params;
+        fastcgi_param SCRIPT_FILENAME /app/public/api.php;
+        fastcgi_param SCRIPT_NAME /_internal/fpm-ping;
+        fastcgi_pass app:9000;
+    }
+
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/acme;
+        default_type text/plain;
+        try_files $uri =404;
+    }
+
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on;
+    server_name __WEB_HOST__;
+
+    ssl_certificate /etc/letsencrypt/live/__TLS_CERT_DIR__/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/__TLS_CERT_DIR__/privkey.pem;
+    ssl_session_timeout 1d;
+    ssl_session_cache shared:SSL:10m;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_prefer_server_ciphers off;
+
+    server_tokens off;
+    root /app/public;
+    index index.php;
+
+    client_max_body_size 16m;
+
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+    add_header X-Frame-Options "DENY" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "no-referrer" always;
+    add_header Permissions-Policy "geolocation=(), microphone=(), camera=()" always;
+    add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none';" always;
+
+    location ~ /\.(?!well-known) {
+        return 404;
+    }
+
+    location = /favicon.ico {
+        log_not_found off;
+        access_log off;
+        return 204;
+    }
+
+    location = /sw.js {
+        add_header Cache-Control "no-cache" always;
+        try_files $uri =404;
+    }
+
+    location ^~ /downloads/extensions/ {
+        autoindex off;
+        types {
+            application/x-xpinstall xpi;
+            application/zip zip;
+            application/json json;
+        }
+        default_type application/octet-stream;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Cache-Control "no-cache" always;
+        location ~ \.php$ {
+            return 404;
+        }
+        try_files $uri =404;
+    }
+
+    location ^~ /assets/ {
+        expires 7d;
+        add_header Cache-Control "public, max-age=604800" always;
+        location ~ \.php$ {
+            return 404;
+        }
+        try_files $uri =404;
+    }
+
+    location = /api {
+        return 404;
+    }
+
+    location ^~ /api/ {
+        fastcgi_hide_header X-Content-Type-Options;
+        fastcgi_hide_header X-Frame-Options;
+        fastcgi_hide_header Referrer-Policy;
+        fastcgi_hide_header Permissions-Policy;
+        fastcgi_hide_header Content-Security-Policy;
+
+        include fastcgi_params;
+        fastcgi_param SCRIPT_FILENAME /app/public/api.php;
+        fastcgi_param PATH_INFO "";
+        fastcgi_param HTTP_X_FORWARDED_PROTO $scheme;
+        fastcgi_pass app:9000;
+        fastcgi_read_timeout 30s;
+    }
+
+    location = / {
+        fastcgi_hide_header X-Content-Type-Options;
+        fastcgi_hide_header X-Frame-Options;
+        fastcgi_hide_header Referrer-Policy;
+        fastcgi_hide_header Permissions-Policy;
+        fastcgi_hide_header Content-Security-Policy;
+
+        include fastcgi_params;
+        fastcgi_param SCRIPT_FILENAME /app/public/index.php;
+        fastcgi_param HTTP_X_FORWARDED_PROTO $scheme;
+        fastcgi_pass app:9000;
+        fastcgi_read_timeout 30s;
+    }
+
+    location / {
+        return 404;
+    }
+}

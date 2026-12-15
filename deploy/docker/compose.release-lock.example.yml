@@ -1,0 +1,21 @@
+# Example immutable digest lockfile override for Lunvex Mail v1.4.2
+# Replace sha256:... values with published GHCR manifest digests from the release notes
+# (or generate automatically via deploy/scripts/pin-compose-digests.sh).
+#
+# Usage: docker compose -f compose.yml -f compose.release-lock.yml --env-file .env up -d
+
+services:
+  migrate:
+    image: ghcr.io/taminum/lunvex-mail@sha256:0000000000000000000000000000000000000000000000000000000000000000
+  app:
+    image: ghcr.io/taminum/lunvex-mail@sha256:0000000000000000000000000000000000000000000000000000000000000000
+  web:
+    image: ghcr.io/taminum/lunvex-mail-web@sha256:0000000000000000000000000000000000000000000000000000000000000000
+  ingest:
+    image: ghcr.io/taminum/lunvex-mail@sha256:0000000000000000000000000000000000000000000000000000000000000000
+  postfix:
+    image: ghcr.io/taminum/lunvex-mail-postfix@sha256:0000000000000000000000000000000000000000000000000000000000000000
+  scheduler:
+    image: ghcr.io/taminum/lunvex-mail@sha256:0000000000000000000000000000000000000000000000000000000000000000
+  backup-worker:
+    image: ghcr.io/taminum/lunvex-mail@sha256:0000000000000000000000000000000000000000000000000000000000000000
