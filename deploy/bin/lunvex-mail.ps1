@@ -19,7 +19,7 @@ try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 } catch {}
 
-$Version = "1.4.2-rc.6"
+$Version = "1.4.2"
 $GitHubRepo = "taminum/lunvex-mail"
 $StackDir = $env:LUNVEX_STACK_DIR
 $script:LastDockerExitCode = 0

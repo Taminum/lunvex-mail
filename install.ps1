@@ -6,9 +6,9 @@
     using an existing Docker Desktop installation (without creating or starting
     any separate WSL distro or secondary Docker Engine).
 .EXAMPLE
-    irm https://raw.githubusercontent.com/taminum/lunvex-mail/v1.4.2-rc.6/install.ps1 | iex
+    irm https://raw.githubusercontent.com/taminum/lunvex-mail/v1.4.2/install.ps1 | iex
 .EXAMPLE
-    & ([scriptblock]::Create((irm https://raw.githubusercontent.com/taminum/lunvex-mail/v1.4.2-rc.6/install.ps1))) -Port 18089 -NoBrowser
+    & ([scriptblock]::Create((irm https://raw.githubusercontent.com/taminum/lunvex-mail/v1.4.2/install.ps1))) -Port 18089 -NoBrowser
 #>
 [CmdletBinding()]
 param(
@@ -36,8 +36,8 @@ try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 } catch {}
 
-$InstallerVersion = "1.4.2-rc.6"
-$DefaultRef = "v1.4.2-rc.6"
+$InstallerVersion = "1.4.2"
+$DefaultRef = "v1.4.2"
 $GitHubRepo = "taminum/lunvex-mail"
 $ProjectName = "lunvex-mail-demo"
 $DefaultDemoPort = 18088

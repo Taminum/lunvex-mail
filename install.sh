@@ -7,11 +7,11 @@ set -euo pipefail
 #   - Production: Ubuntu 24.04 / 26.04 LTS amd64 with isolated Docker Compose stack
 #
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/taminum/lunvex-mail/v1.4.2-rc.6/install.sh | bash -s -- --demo
-#   curl -fsSL https://raw.githubusercontent.com/taminum/lunvex-mail/v1.4.2-rc.6/install.sh | sudo bash
+#   curl -fsSL https://raw.githubusercontent.com/taminum/lunvex-mail/v1.4.2/install.sh | bash -s -- --demo
+#   curl -fsSL https://raw.githubusercontent.com/taminum/lunvex-mail/v1.4.2/install.sh | sudo bash
 
-INSTALLER_VERSION="1.4.2-rc.6"
-DEFAULT_REF="v1.4.2-rc.6"
+INSTALLER_VERSION="1.4.2"
+DEFAULT_REF="v1.4.2"
 GITHUB_REPO="taminum/lunvex-mail"
 
 MODE="production"
@@ -25,7 +25,7 @@ DEMO_PORT="18088"
 PROXY_PORT="8080"
 PORT_EXPLICIT=0
 STACK_DIR=""
-IMAGE_TAG="${LUNVEX_IMAGE_TAG:-1.4.2-rc.6}"
+IMAGE_TAG="${LUNVEX_IMAGE_TAG:-1.4.2}"
 INSTALL_REF="${LUNVEX_INSTALL_REF:-$DEFAULT_REF}"
 LOCAL_IMAGES=0
 DRY_RUN=0
@@ -50,7 +50,7 @@ trap cleanup EXIT
 
 usage() {
     cat <<'EOF'
-Lunvex Mail One-Command Installer (v1.4.2-rc.6)
+Lunvex Mail One-Command Installer (v1.4.2)
 
 Usage:
   install.sh [options]
@@ -68,8 +68,8 @@ Options:
   --owner <username>        Initial admin username (default: owner)
   --port <port>             Local bind port for --demo (default: 18088) or --external-proxy (default: 8080)
   --stack-dir <path>        Target directory for Compose stack, .env, and secrets
-  --tag <image-tag>         Docker image tag to deploy (default: 1.4.2-rc.6)
-  --ref <git-ref>           Release tag/ref used when downloading payload via curl|bash (default: v1.4.2-rc.6)
+  --tag <image-tag>         Docker image tag to deploy (default: 1.4.2)
+  --ref <git-ref>           Release tag/ref used when downloading payload via curl|bash (default: v1.4.2)
   --with-rspamd             Enable optional Rspamd container profile
   --local-images            Use already-loaded local Docker images instead of pulling from GHCR
   --require-tls             Exit non-zero if Let's Encrypt certificate cannot be issued right away
@@ -193,7 +193,7 @@ check_platform() {
     arch="$(uname -m)"
 
     [[ "$kernel" == "Linux" ]] || die "Unsupported OS '${kernel}'. Linux x86_64/amd64 is required (macOS is not supported)."
-    [[ "$arch" == "x86_64" || "$arch" == "amd64" ]] || die "Unsupported architecture '${arch}'. Only x86_64 / amd64 is officially supported in v1.4.2-rc.6."
+    [[ "$arch" == "x86_64" || "$arch" == "amd64" ]] || die "Unsupported architecture '${arch}'. Only x86_64 / amd64 is officially supported in v1.4.2."
 
     if [[ -r /etc/os-release ]]; then
         # shellcheck disable=SC1091

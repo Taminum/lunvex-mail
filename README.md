@@ -6,7 +6,7 @@
 
 Lunvex Mail is an owner-managed, **receive-only** mail portal for creating disposable or permanent email aliases across your own domains. Incoming mail arrives directly through Postfix, opens safely with external trackers blocked, and works across isolated user accounts, encrypted backups, and the optional **Lunvex Mail Companion** browser extension.
 
-> **Status:** **Maintenance & Real-world Usage** (`v1.4.2`). Core feature development is complete; v1.4.2 introduces one-command Docker installation (`install.sh`), prebuilt GHCR images, and an isolated `--demo` evaluation mode.
+> **Status:** **Maintenance & Real-world Usage** (`v1.4.2`). Core feature development is complete; v1.4.2 introduces one-command Docker deployment on Ubuntu VPS (`install.sh`) with prebuilt GHCR images, plus an isolated local `--demo` mode (including an optional Windows Docker Desktop demo via `install.ps1`).
 
 ![Lunvex Mail Desktop Inbox and Reader](docs/screenshots/desktop-dark-en.png)
 
@@ -14,28 +14,28 @@ Lunvex Mail is an owner-managed, **receive-only** mail portal for creating dispo
 
 ## Quick Start
 
-### Option A — Instant Local Demo (`http://127.0.0.1:18088`)
+### Option A — Production VPS Setup (`Ubuntu 24.04 / 26.04 LTS`, `amd64`) — Recommended
 
-Zero domain, DNS, SMTP port `25`, or TLS setup (pre-seeded with synthetic OTP messages):
-
-- **Windows 10/11 `x64` (PowerShell + Docker Desktop in Linux containers mode):**
-  ```powershell
-  irm https://raw.githubusercontent.com/taminum/lunvex-mail/v1.4.2/install.ps1 | iex
-  ```
-- **Linux / Ubuntu WSL2 (`amd64`):**
-  ```bash
-  curl -fsSL https://raw.githubusercontent.com/taminum/lunvex-mail/v1.4.2/install.sh | bash -s -- --demo
-  ```
-
-At completion, the installer prints `http://127.0.0.1:18088` and generated login credentials. Manage or remove anytime with `lunvex-mail status` and `lunvex-mail uninstall -Purge` (Windows) / `lunvex-mail uninstall --purge` (Linux).
-
-### Option B — Production VPS Setup (`Ubuntu 24.04 / 26.04 LTS`, `amd64`)
-
-One-command installation using prebuilt GHCR containers (`Nginx + PHP-FPM + Postfix + Internal LMTP + MariaDB + Certbot`):
+Primary one-command installation using prebuilt GHCR containers (`Nginx + PHP-FPM + Postfix + Internal LMTP + MariaDB + Certbot`):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/taminum/lunvex-mail/v1.4.2/install.sh | sudo bash
 ```
+
+### Option B — Local Evaluation Demo (`http://127.0.0.1:18088`)
+
+Zero domain, DNS, SMTP port `25`, or TLS setup (pre-seeded with synthetic OTP messages):
+
+- **Linux / Ubuntu WSL2 (`amd64`):**
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/taminum/lunvex-mail/v1.4.2/install.sh | bash -s -- --demo
+  ```
+- **Windows 10/11 `x64` (Additional local demo option via PowerShell + existing Docker Desktop in Linux containers mode):**
+  ```powershell
+  irm https://raw.githubusercontent.com/taminum/lunvex-mail/v1.4.2/install.ps1 | iex
+  ```
+
+At completion, the installer prints `http://127.0.0.1:18088` and generated login credentials. Manage or remove anytime with `lunvex-mail status` and `lunvex-mail uninstall --purge` (Linux) / `lunvex-mail uninstall -Purge` (Windows).
 
 Prefer inspecting before running? Download `install.sh` (Linux) or `install.ps1` (Windows) first — see **[docs/docker-operations.md](docs/docker-operations.md)** for full flags, Windows CLI syntax, encrypted Google Drive backups, UFW firewall notes, digest pinning, and troubleshooting.
 
@@ -93,7 +93,7 @@ node scripts/build.mjs
 
 ## Requirements
 
-- **Recommended (Docker):** Docker Engine + Docker Compose v2 on `Ubuntu 24.04 / 26.04 LTS` (`linux/amd64`), or **Windows 10/11 x64 + Docker Desktop** (Linux containers) for local `--demo`
+- **Recommended Primary (Docker):** Docker Engine + Docker Compose v2 on `Ubuntu 24.04 / 26.04 LTS` (`linux/amd64`) via [install.sh](install.sh); **Windows 10/11 `x64` + Docker Desktop** (Linux containers) is supported as an additional local `--demo` option via [install.ps1](install.ps1)
 - **Native Alternative:** Linux (`Ubuntu 24.04 / 26.04 LTS`), **PHP 8.3+** (`pdo_mysql`, `mbstring`, `fileinfo`, `xml`, `intl`, `json`; verified on PHP 8.3 & 8.5), **MariaDB 10.11+ / 11.x**, **Nginx + PHP-FPM**, **Postfix** (`postfix-mysql`), **Composer 2**
 - *Optional:* **Node.js 20+** (only for building Companion), **rclone** (encrypted remote backups), **Rspamd**
 

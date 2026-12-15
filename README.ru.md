@@ -6,7 +6,7 @@
 
 Lunvex Mail — это управляемый владельцем почтовый портал (**только приём почты**) для создания одноразовых и постоянных алиасов на ваших доменах. Входящие письма принимаются через Postfix, открываются изолированно без внешних трекеров и работают с раздельными учётными записями, шифрованными бэкапами и опциональным расширением **Lunvex Mail Companion**.
 
-> **Статус:** **Maintenance & Real-world Usage** (`v1.4.2`). Активная разработка функциональности завершена; в `v1.4.2` добавлены однокомандный установщик (`install.sh`), готовые GHCR-образы и локальный режим `--demo`.
+> **Статус:** **Maintenance & Real-world Usage** (`v1.4.2`). Активная разработка функциональности завершена; в `v1.4.2` добавлена однокомандная установка на Ubuntu VPS в Docker (`install.sh`), готовые GHCR-образы и изолированный режим `--demo` (включая дополнительный локальный demo-вариант для Windows Docker Desktop через `install.ps1`).
 
 ![Lunvex Mail — десктопный ящик и ридер](docs/screenshots/desktop-dark-ru.png)
 
@@ -14,28 +14,28 @@ Lunvex Mail — это управляемый владельцем почтов�
 
 ## Быстрый старт
 
-### Вариант A — Быстрое локальное знакомство (`http://127.0.0.1:18088`)
-
-Без домена, DNS, внешнего SMTP-порта `25` и TLS (с готовыми тестовыми OTP-письмами):
-
-- **Windows 10/11 `x64` (PowerShell + Docker Desktop в режиме Linux-контейнеров):**
-  ```powershell
-  irm https://raw.githubusercontent.com/taminum/lunvex-mail/v1.4.2/install.ps1 | iex
-  ```
-- **Linux / Ubuntu WSL2 (`amd64`):**
-  ```bash
-  curl -fsSL https://raw.githubusercontent.com/taminum/lunvex-mail/v1.4.2/install.sh | bash -s -- --demo
-  ```
-
-После запуска установщик выведет адрес `http://127.0.0.1:18088` и сгенерированный пароль администратора. Управление и удаление: `lunvex-mail status` и `lunvex-mail uninstall -Purge` (Windows) / `lunvex-mail uninstall --purge` (Linux).
-
-### Вариант B — Развёртывание на VPS (`Ubuntu 24.04 / 26.04 LTS`, `amd64`)
+### Вариант A — Развёртывание на VPS (`Ubuntu 24.04 / 26.04 LTS`, `amd64`) — Основной способ
 
 Установка одной командой из готовых GHCR-образов (`Nginx + PHP-FPM + Postfix + внутренний LMTP + MariaDB + Certbot`):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/taminum/lunvex-mail/v1.4.2/install.sh | sudo bash
 ```
+
+### Вариант B — Быстрое локальное знакомство (`http://127.0.0.1:18088`)
+
+Без домена, DNS, внешнего SMTP-порта `25` и TLS (с готовыми тестовыми OTP-письмами):
+
+- **Linux / Ubuntu WSL2 (`amd64`):**
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/taminum/lunvex-mail/v1.4.2/install.sh | bash -s -- --demo
+  ```
+- **Windows 10/11 `x64` (дополнительный demo-вариант через PowerShell + Docker Desktop в режиме Linux-контейнеров):**
+  ```powershell
+  irm https://raw.githubusercontent.com/taminum/lunvex-mail/v1.4.2/install.ps1 | iex
+  ```
+
+После запуска установщик выведет адрес `http://127.0.0.1:18088` и сгенерированный пароль администратора. Управление и удаление: `lunvex-mail status` и `lunvex-mail uninstall --purge` (Linux) / `lunvex-mail uninstall -Purge` (Windows).
 
 Если хотите сначала проверить скрипт перед запуском, скачайте `install.sh` (Linux) или `install.ps1` (Windows). Подробные параметры, команды Windows CLI (`lunvex-mail.cmd`), шифрованные облачные бэкапы, настройка UFW, проверка digest-ов и диагностика вынесены в **[docs/docker-operations.md](docs/docker-operations.md)**.
 
@@ -93,7 +93,7 @@ node scripts/build.mjs
 
 ## Системные требования
 
-- **Рекомендуемый путь (Docker):** Docker Engine + Docker Compose v2 на `Ubuntu 24.04 / 26.04 LTS` (`linux/amd64`), или **Windows 10/11 x64 + Docker Desktop** (Linux-контейнеры) для локального `--demo`
+- **Рекомендуемый путь (Docker):** Docker Engine + Docker Compose v2 на `Ubuntu 24.04 / 26.04 LTS` (`linux/amd64`) через [install.sh](install.sh); **Windows 10/11 `x64` + Docker Desktop** (Linux-контейнеры) поддерживается как дополнительный локальный `--demo` вариант через [install.ps1](install.ps1)
 - **Альтернативный путь (без Docker):** Linux (`Ubuntu 24.04 / 26.04 LTS`), **PHP 8.3+** (`pdo_mysql`, `mbstring`, `fileinfo`, `xml`, `intl`, `json`; проверено на PHP 8.3 и 8.5), **MariaDB 10.11+ / 11.x**, **Nginx + PHP-FPM**, **Postfix** (`postfix-mysql`), **Composer 2**
 - *Опционально:* **Node.js 20+** (только для сборки Companion), **rclone** (шифрованные облачные бэкапы), **Rspamd**
 
